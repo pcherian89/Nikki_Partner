@@ -5,7 +5,7 @@ import { rebuildPlanMeetings } from "../planOps.js";
 import { addDays, currentInstant, localNow, localToUtc, toMinutes } from "../time.js";
 import { logActivity } from "../system/activity.js";
 import { accessToken, googleAccount, markNeedsReconnect, usableAccounts, type GoogleAccount } from "./accounts.js";
-import { callReadTool, GoogleError } from "./mcp.js";
+import { arr, callReadTool, GoogleError } from "./mcp.js";
 
 /**
  * Google Calendar, read-only. Events from the chosen calendars (the main calendar by default) for yesterday to 31
@@ -56,7 +56,7 @@ export async function refreshCalendarList(db: DB, acc: GoogleAccount): Promise<C
   let pageToken: string | undefined;
   for (let i = 0; i < 4; i++) {
     const r = await call(db, acc, "list_calendars", { pageSize: 250, ...(pageToken ? { pageToken } : {}) });
-    items.push(...((r.calendars ?? r.items ?? []) as { id: string; summary?: string }[]).filter((c) => c && typeof c.id === "string"));
+    items.push(...arr<{ id: string; summary?: string }>(r.calendars ?? r.items).filter((c) => c && typeof c.id === "string"));
     pageToken = r.nextPageToken;
     if (!pageToken) break;
   }
@@ -106,7 +106,7 @@ const SKIP_TYPES = new Set(["WORKING_LOCATION", "BIRTHDAY", "workingLocation", "
 export function convertEvent(ev: GEvent, tz: string, from: Date, to: Date): { kind: "timed"; date: string; start: string; end: string; startIso: string; title: string }[] | { kind: "allday"; date: string; title: string }[] {
   if (!ev?.id || (ev.status ?? "").toLowerCase() === "cancelled") return [];
   if (ev.eventType && SKIP_TYPES.has(ev.eventType)) return [];
-  if (ev.attendees?.some((a) => a.self && (a.responseStatus ?? "").toLowerCase() === "declined")) return [];
+  if (arr<{ self?: boolean; responseStatus?: string }>(ev.attendees).some((a) => a && a.self && (a.responseStatus ?? "").toLowerCase() === "declined")) return [];
   if ((ev.transparency ?? "").toLowerCase() === "transparent" || /free/i.test(ev.availability ?? "")) return [];
   const title = (ev.summary || "Busy").trim().slice(0, 200);
   if (ev.start?.date && !ev.start.dateTime) {
@@ -122,7 +122,8 @@ export function convertEvent(ev: GEvent, tz: string, from: Date, to: Date): { ki
   const e = instant(ev.end, tz);
   if (!s || !e || !(e > s)) return [];
   let starts: { s: Date; e: Date }[] = [{ s, e }];
-  if (ev.recurrence?.length && !ev.recurringEventId) starts = expandRecurrence(ev.recurrence, s, e, from, to);
+  const rec = arr<string>(ev.recurrence).filter((x) => typeof x === "string");
+  if (rec.length && !ev.recurringEventId) starts = expandRecurrence(rec, s, e, from, to);
   const out: { kind: "timed"; date: string; start: string; end: string; startIso: string; title: string }[] = [];
   for (const o of starts) {
     if (o.e.getTime() - o.s.getTime() > 16 * 3_600_000 || o.e < from || o.s > to) continue;
@@ -196,7 +197,7 @@ async function doSync(db: DB, accountId: string, tz: string): Promise<SyncResult
           orderBy: "startTime",
           ...(pageToken ? { pageToken } : {}),
         });
-        for (const ev of (r.events ?? r.items ?? []) as GEvent[]) {
+        for (const ev of arr<GEvent>(r.events ?? r.items).filter((e) => e && typeof e === "object")) {
           for (const o of convertEvent(ev, tz, from, to)) {
             if (o.kind === "timed") timed.push({ mid: meetingId(acc.id, cal.id, ev.id, o.startIso), cal, ev, date: o.date, start: o.start, end: o.end, title: o.title });
             else allDay.push({ mid: meetingId(acc.id, cal.id, ev.id, `${o.date}`), cal, ev, date: o.date, title: o.title });
