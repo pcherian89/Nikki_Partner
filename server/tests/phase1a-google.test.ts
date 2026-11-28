@@ -45,6 +45,8 @@ const google = {
   calendarForbidden: false,
   acceptVersions: null as string[] | null,
   oddShapes: false,
+  allHeld: false,
+  wrapped: false,
   sendSupported: true,
   versionsSeen: [] as string[],
   tools: [] as string[],
@@ -93,9 +95,12 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
       const thread = (id: string, from: string, subject: string, date: string, labels: string[]) => ({ id, viewUrl: `https://mail.google.com/mail/u/0/#all/${id}`, messageCount: 1, messages: [{ id: `m${id}`, sender: from, subject, date, snippet: "Hello there", labelIds: labels, toRecipients: ["pothen.test@gmail.com"] }] });
       // An SSE answer, as Streamable HTTP servers may send.
       const result: Record<string, unknown> = { threads: [thread("t1abcdef", "Asha Rao <asha@example.com>", "Venue contract", "2026-11-27T10:00:00Z", ["INBOX", "UNREAD", "IMPORTANT"]), thread("t2abcdef", "Bank <alerts@bank.example>", "Statement", "2026-11-28T02:00:00Z", ["INBOX"])], resultCountEstimate: 2 };
+      if (google.wrapped) return reply({ response: { items: [{ threadId: "t9abcdef", messages: [{ id: "m9", sender: "Ravi <ravi@example.com>", subject: "Wrapped", date: "2026-11-28T03:00:00Z", labelIds: ["INBOX"] }] }] } });
+      if (google.allHeld) return reply({ resultCountEstimate: "4", omittedContent: { omittedReasonCounts: [{ reason: "SUSPICIOUS_CONTENT", omittedCount: 3 }, { reason: "SPAM", omittedCount: 1 }] } });
       if (google.oddShapes) {
-        // Shapes seen from the real Gmail server: "filtered" isn't a list, and fields may be single values.
-        result.filtered = { reason: "PROMPT_INJECTION_SUSPECTED", count: 1 };
+        // Shapes seen from the real Gmail server: omittedContent is an object (not a list), fields may be single values.
+        result.omittedContent = { omittedReasonCounts: [{ reason: "PROMPT_INJECTION_SUSPECTED", omittedCount: 1 }] };
+        result.resultCountEstimate = "3";
         (result.threads as any[])[1].filtered = "PROMPT_INJECTION_SUSPECTED";
         (result.threads as any[])[0].messages[0].toRecipients = "pothen.test@gmail.com";
       }
@@ -459,8 +464,20 @@ test("Gmail answers still work when Google's reply uses unexpected shapes (filte
     assert.ok(g?.items?.length >= 1, mail.json.state.messages.at(-1).text);
     const bank = g.items.find((i: any) => i.subject === "Statement");
     assert.equal(bank.flagged, true, "a thread Google marked as filtered has its preview hidden");
+    assert.match(mail.json.state.messages.at(-1).text, /Google held back 1 conversation for safety \(hidden instructions suspected\)/);
+    google.oddShapes = false;
+    google.allHeld = true;
+    const none = await api("POST", "/api/messages", { text: "Show me my unread emails" });
+    const t = none.json.state.messages.at(-1).text;
+    assert.match(t, /Google held back 4 conversations for safety \(suspicious content, spam\)/, t);
+    google.allHeld = false;
+    google.wrapped = true;
+    const w = await api("POST", "/api/messages", { text: "Any emails from Ravi?" });
+    assert.equal(w.json.state.messages.at(-1).meta.google.items[0]?.subject, "Wrapped", w.json.state.messages.at(-1).text);
   } finally {
     google.oddShapes = false;
+    google.allHeld = false;
+    google.wrapped = false;
   }
 });
 

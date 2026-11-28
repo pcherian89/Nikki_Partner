@@ -164,6 +164,52 @@ export interface SearchResult {
   estimate: number | null;
   fetchedAt: string;
   gmailSearchUrl: string;
+  /** Conversations Google held back for safety or policy (spam, suspicious, prompt injection…), by reason. */
+  omitted: { reason: string; count: number }[];
+  /** Only when no conversations could be read: the names of the fields Google sent (no content), to diagnose. */
+  shape?: string;
+}
+
+const REASONS: Record<string, string> = {
+  SPAM: "spam",
+  CONFIDENTIAL: "confidential",
+  ENCRYPTED: "encrypted",
+  SUSPICIOUS_SENDER: "suspicious sender",
+  SUSPICIOUS_CONTENT: "suspicious content",
+  PROMPT_INJECTION_SUSPECTED: "hidden instructions suspected",
+  DATA_PROTECTION_POLICY: "data protection policy",
+};
+export const reasonText = (r: string) => REASONS[r] ?? "other";
+
+/** Google's OmittedContentSummary: {omittedReasonCounts: [{reason, omittedCount}]}. */
+function omittedCounts(x: unknown): { reason: string; count: number }[] {
+  const list = arr<Record<string, any>>((x as any)?.omittedReasonCounts ?? (Array.isArray(x) ? x : []));
+  return list
+    .filter((o) => o && typeof o === "object")
+    .map((o) => ({ reason: String(o.reason ?? "OMISSION_REASON_UNSPECIFIED"), count: Number(o.omittedCount ?? o.count ?? 0) || 0 }))
+    .filter((o) => o.count > 0);
+}
+
+/** Finds the list of conversations in Google's reply, even if it's wrapped or named differently. */
+function findThreads(r: Record<string, any>, depth = 0): Record<string, any>[] {
+  if (!r || typeof r !== "object" || depth > 2) return [];
+  if (Array.isArray(r.threads)) return r.threads;
+  const looksLikeThreads = (v: unknown) => Array.isArray(v) && v.length > 0 && v.every((t) => t && typeof t === "object" && ("messages" in t || "snippet" in t || "threadId" in t));
+  for (const v of Object.values(r)) if (looksLikeThreads(v)) return v as Record<string, any>[];
+  for (const v of Object.values(r)) if (v && typeof v === "object" && !Array.isArray(v)) {
+    const found = findThreads(v as Record<string, any>, depth + 1);
+    if (found.length) return found;
+  }
+  return [];
+}
+
+/** Field names and types only (never content), e.g. "threads:list(0), omittedContent:object". */
+function shapeOf(r: unknown): string {
+  if (!r || typeof r !== "object") return typeof r;
+  return Object.entries(r as Record<string, unknown>)
+    .slice(0, 12)
+    .map(([k, v]) => `${k.replace(/[^\w]/g, "").slice(0, 30)}:${Array.isArray(v) ? `list(${v.length})` : v === null ? "null" : typeof v}`)
+    .join(", ");
 }
 
 /** Searches one account's mail with Gmail's own search syntax. Drafts are not included (Google leaves them out). */
@@ -175,9 +221,22 @@ export async function searchEmail(db: DB, opts: { accountId?: string; query: str
     `${acc.id}|s|${query}|${limit}`,
     async () => {
       const r = await call(db, acc, "search_threads", { query, pageSize: limit });
-      const filtered = filteredIds(r.filtered ?? r.omittedContent);
-      const threads = arr<Record<string, any>>(r.threads).map((t) => summarise(acc, t, filtered)).filter((t): t is EmailSummary => !!t);
-      return { account: { id: acc.id, email: acc.email }, query, threads, more: !!r.nextPageToken, estimate: typeof r.resultCountEstimate === "number" ? r.resultCountEstimate : null, fetchedAt: new Date().toISOString(), gmailSearchUrl: gmailSearchLink(acc.email, query) };
+      const filtered = filteredIds(r.filtered);
+      const raw = findThreads(r);
+      const threads = raw.map((t) => summarise(acc, t, filtered)).filter((t): t is EmailSummary => !!t);
+      const omitted = omittedCounts(r.omittedContent ?? r.omitted);
+      const est = Number(r.resultCountEstimate);
+      return {
+        account: { id: acc.id, email: acc.email },
+        query,
+        threads,
+        more: !!r.nextPageToken,
+        estimate: Number.isFinite(est) ? est : null,
+        fetchedAt: new Date().toISOString(),
+        gmailSearchUrl: gmailSearchLink(acc.email, query),
+        omitted,
+        ...(threads.length ? {} : { shape: shapeOf(r) }),
+      };
     },
     opts.fresh,
   );

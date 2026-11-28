@@ -5,7 +5,7 @@ import { listSpaces } from "../system/spaces.js";
 import { listGoogleAccounts, usableAccounts } from "./accounts.js";
 import { eventsBetween, STALE_MS, syncGoogleCalendar, UNAVAILABLE_RETRY_MS } from "./calendarSync.js";
 import { getFeeds } from "../calendar.js";
-import { searchEmail, type EmailSummary } from "./gmail.js";
+import { reasonText, searchEmail, type EmailSummary } from "./gmail.js";
 import { GoogleError } from "./mcp.js";
 
 /**
@@ -208,12 +208,18 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
     }
     const results: EmailSummary[] = [];
     const errors: string[] = [];
+    const omitted: { reason: string; count: number }[] = [];
+    const shapes: string[] = [];
+    let estimate = 0;
     let more = false;
     let searchUrl = "";
     for (const a of accounts.slice(0, 3)) {
       try {
         const r = await searchEmail(db, { accountId: a.id, query: intent.query, limit: intent.limit });
         results.push(...r.threads);
+        omitted.push(...r.omitted);
+        estimate += r.estimate ?? 0;
+        if (r.shape) shapes.push(r.shape);
         more ||= r.more;
         searchUrl ||= r.gmailSearchUrl;
       } catch (e) {
@@ -237,12 +243,15 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
     }));
     const where = accounts.length === 1 ? ` (${accounts[0].email})` : "";
     let text: string;
+    const held = omitted.reduce((n, o) => n + o.count, 0);
+    const heldText = held ? ` Google held back ${held} conversation${held === 1 ? "" : "s"} for safety (${[...new Set(omitted.map((o) => reasonText(o.reason)))].join(", ")}), so I can't see ${held === 1 ? "it" : "them"}; open Gmail to check.` : "";
     if (errors.length && !items.length) text = `I couldn't search Gmail just now. ${errors[0]}`;
-    else if (!items.length) text = `I didn't find any emails for that${where}. I searched Gmail for: ${intent.query}`;
+    else if (!items.length) text = `I didn't find any emails for that${where}. I searched Gmail for: ${intent.query}.${heldText}${!held && shapes.length ? ` (Google's reply contained: ${shapes.join(" | ")}${estimate ? `; it estimated ${estimate} match${estimate === 1 ? "" : "es"}` : ""}.)` : ""}`;
     else {
       const top = items.slice(0, 3).map((i) => `• ${i.sender}: “${i.subject}”${i.date ? ` (${fmtWhen(i.date, tz)})` : ""}`).join("\n");
       text = `${intent.label}${where}: ${items.length}${more ? "+" : ""} conversation${items.length === 1 ? "" : "s"}.\n${top}${items.length > 3 ? "\n…and more below." : ""}`;
     }
+    if (items.length && held) text += `\n(${heldText.trim()})`;
     if (errors.length && items.length) text += `\n(Couldn't reach ${errors.length} account${errors.length === 1 ? "" : "s"}.)`;
     return {
       text,
