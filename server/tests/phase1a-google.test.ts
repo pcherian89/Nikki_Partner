@@ -43,6 +43,9 @@ const google = {
   scope: "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly",
   refreshFails: false,
   calendarForbidden: false,
+  acceptVersions: null as string[] | null,
+  sendSupported: true,
+  versionsSeen: [] as string[],
   tools: [] as string[],
   revoked: [] as string[],
   tokenBodies: [] as URLSearchParams[],
@@ -76,6 +79,11 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
   const rpc = JSON.parse(body);
   assert.equal((init?.headers as Record<string, string>).authorization?.startsWith("Bearer ya29."), true);
   const name = rpc.params?.name as string;
+  const ver = (init?.headers as Record<string, string>)["mcp-protocol-version"];
+  google.versionsSeen.push(ver);
+  if (google.acceptVersions && !google.acceptVersions.includes(ver)) {
+    return json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32602, message: "Unsupported protocol version", data: google.sendSupported ? { supported: google.acceptVersions, requested: ver } : undefined } }, 400);
+  }
   google.tools.push(name);
   const reply = (result: unknown) => json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: JSON.stringify(result) }] } });
   if (url.pathname === "/gmail/mcp/v1self") {
@@ -416,6 +424,24 @@ test("a second account keeps its own identity, token, permissions and data, and 
   assert.ok(db().prepare("SELECT 1 FROM secrets WHERE key = ?").get(`account:${a1.id}`), "first account's token kept");
   assert.equal(googleMeetings(), before, "first account's calendar copy kept");
   await api("DELETE", `/api/google/accounts/${a2.id}`);
+});
+
+test("Nikki agrees a protocol version Google accepts, with or without Google's list of supported versions", async () => {
+  try {
+    google.acceptVersions = ["2025-06-18"];
+    google.versionsSeen = [];
+    const r = await api("POST", `/api/google/accounts/${accountId}/sync`, {});
+    assert.equal(r.json.result.calendar.ok, true, JSON.stringify(r.json.result));
+    assert.equal(google.versionsSeen.at(-1), "2025-06-18");
+    google.acceptVersions = ["2025-03-26"];
+    google.sendSupported = false;
+    const mail = await api("POST", "/api/messages", { text: "Show me my emails." });
+    assert.equal(mail.json.state.messages.at(-1).meta.google.items.length, 2, JSON.stringify(mail.json.state.messages.at(-1).text));
+    assert.equal(google.versionsSeen.at(-1), "2025-03-26");
+  } finally {
+    google.acceptVersions = null;
+    google.sendSupported = true;
+  }
 });
 
 test("disconnect revokes at Google, deletes the token and Nikki's copies of Google data, and keeps your own records", async () => {

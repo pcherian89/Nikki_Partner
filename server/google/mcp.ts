@@ -24,6 +24,23 @@ export const READ_TOOLS: Record<Product, readonly string[]> = {
 };
 
 export const PROTOCOL_VERSION = "2026-07-28";
+/** Versions Nikki can speak, newest first. Google's servers may only accept some of them, so Nikki negotiates. */
+export const PROTOCOL_VERSIONS = [PROTOCOL_VERSION, "2025-11-25", "2025-06-18", "2025-03-26"];
+const agreed = new Map<string, string>(); // product -> version Google accepted
+const versionFor = (product: string) => agreed.get(product) ?? PROTOCOL_VERSION;
+const UNSUPPORTED = /unsupported protocol version|protocol version.*not supported/i;
+/** Picks the next version to try after Google refused one, using Google's list of supported versions when it sends one. */
+function nextVersion(product: string, err: unknown): string | null {
+  const tried = versionFor(product);
+  const data = (err as { data?: { supported?: unknown } } | null)?.data;
+  const supported = Array.isArray(data?.supported) ? (data!.supported as unknown[]).filter((v): v is string => typeof v === "string") : [];
+  // A version Google lists that Nikki doesn't know yet is still tried last: reading a tool result is the same in all of them.
+  const known = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
+  const pick = supported.length
+    ? (PROTOCOL_VERSIONS.find((v) => supported.includes(v)) ?? [...supported].filter(known).sort().reverse()[0] ?? null)
+    : (PROTOCOL_VERSIONS[PROTOCOL_VERSIONS.indexOf(tried) + 1] ?? null);
+  return pick && pick !== tried ? pick : null;
+}
 
 export class GoogleError extends Error {
   constructor(
@@ -118,7 +135,7 @@ async function post(o: CallOpts, body: Record<string, unknown>, accessToken: str
     authorization: `Bearer ${accessToken}`,
     "content-type": "application/json",
     accept: "application/json, text/event-stream",
-    "mcp-protocol-version": PROTOCOL_VERSION,
+    "mcp-protocol-version": versionFor(o.product),
   };
   const sid = sessions.get(`${o.accountId}:${o.product}`);
   if (sid) headers["mcp-session-id"] = sid;
@@ -132,9 +149,12 @@ async function post(o: CallOpts, body: Record<string, unknown>, accessToken: str
 /** Older servers want an initialize handshake first; do it once and remember the session id. */
 async function initialize(o: CallOpts, accessToken: string) {
   const id = randomUUID();
-  const res = await post(o, { jsonrpc: "2.0", id, method: "initialize", params: { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "Nikki", version: "1.0" } } }, accessToken);
+  const res = await post(o, { jsonrpc: "2.0", id, method: "initialize", params: { protocolVersion: versionFor(o.product), capabilities: {}, clientInfo: { name: "Nikki", version: "1.0" } } }, accessToken);
   const sid = res.headers.get("mcp-session-id");
-  await readRpc(res, id).catch(() => null);
+  const reply = await readRpc(res, id).catch(() => null);
+  // The server answers with the version it will speak; use it from now on if Nikki knows it.
+  const v = reply?.result?.protocolVersion;
+  if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)) agreed.set(o.product, v);
   if (sid) sessions.set(`${o.accountId}:${o.product}`, sid);
   await post(o, { jsonrpc: "2.0", method: "notifications/initialized" }, accessToken).catch(() => null);
 }
@@ -164,6 +184,14 @@ export async function callReadTool(o: CallOpts): Promise<Record<string, any>> {
     return { res, msg };
   };
   let { res, msg } = await attempt();
+  // Google refused the protocol version: try the next one it supports (a few tries at most).
+  for (let i = 0; i < PROTOCOL_VERSIONS.length && !msg?.result && UNSUPPORTED.test(JSON.stringify(msg?.error ?? "")); i++) {
+    const v = nextVersion(o.product, msg?.error);
+    if (!v) break;
+    agreed.set(o.product, v);
+    sessions.delete(`${o.accountId}:${o.product}`);
+    ({ res, msg } = await attempt());
+  }
   if (![401, 403, 429].includes(res.status) && !msg?.result && needsHandshake(res.status, msg)) {
     await initialize(o, token);
     ({ res, msg } = await attempt());
