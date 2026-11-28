@@ -2,7 +2,7 @@ import type { DB } from "../db.js";
 import { UserFacingError } from "../errors.js";
 import { requireSpace } from "../system/spaces.js";
 import { accessToken, googleAccount, markNeedsReconnect, usableAccounts, type GoogleAccount } from "./accounts.js";
-import { callReadTool, GoogleError } from "./mcp.js";
+import { callReadTool, GoogleError, arr } from "./mcp.js";
 
 /**
  * Gmail, read-only. Nikki searches and opens conversations on request and does not keep a copy of the mailbox:
@@ -79,13 +79,31 @@ export function parseAddress(raw: unknown): { name: string; email: string | null
 
 const clean = (s: unknown, n: number) => String(s ?? "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F​-‏‪-‮⁦-⁩]/g, "").slice(0, n);
 
-function summarise(acc: GoogleAccount, t: Record<string, any>, filteredIds: Set<string>): EmailSummary | null {
-  const id = String(t?.id ?? "");
-  if (!id) return null;
-  const msgs = (Array.isArray(t.messages) ? t.messages : []) as Record<string, any>[];
+/** Thread ids Google marked as filtered (for example suspected prompt injection), whatever shape the list comes in. */
+function filteredIds(x: unknown, depth = 0): Set<string> {
+  const out = new Set<string>();
+  if (depth > 2 || x == null) return out;
+  for (const f of arr(x)) {
+    if (typeof f === "string" && /^[\w-]{6,64}$/.test(f)) out.add(f);
+    else if (f && typeof f === "object") {
+      const id = (f as any).threadId ?? (f as any).id;
+      if (typeof id === "string") out.add(id);
+      else for (const v of filteredIds(Object.values(f), depth + 1)) out.add(v);
+    }
+  }
+  return out;
+}
+
+function summarise(acc: GoogleAccount, t: Record<string, any>, filteredSet: Set<string>): EmailSummary | null {
+  const id = String(t?.id ?? t?.threadId ?? "");
+  if (!id || typeof t !== "object") return null;
+  const msgs = arr<Record<string, any>>(t.messages).filter((m) => m && typeof m === "object");
+  // Google may also mark a single thread or message as filtered.
+  const filteredIds = new Set(filteredSet);
+  if (t.filtered || msgs.some((m) => m.filtered)) filteredIds.add(id);
   const last = msgs[msgs.length - 1] ?? {};
   const first = msgs[0] ?? {};
-  const labels = new Set<string>(msgs.flatMap((m) => (Array.isArray(m.labelIds) ? m.labelIds : [])));
+  const labels = new Set<string>(msgs.flatMap((m) => arr<string>(m.labelIds).filter((l) => typeof l === "string")));
   const from = parseAddress(last.sender ?? first.sender);
   const category = [...labels].find((l) => l.startsWith("CATEGORY_"))?.slice(9).toLowerCase() ?? null;
   return {
@@ -96,7 +114,7 @@ function summarise(acc: GoogleAccount, t: Record<string, any>, filteredIds: Set<
     subject: clean(first.subject ?? last.subject, 200) || "(no subject)",
     sender: clean(from.name, 120),
     senderEmail: from.email,
-    to: ((last.toRecipients ?? []) as unknown[]).slice(0, 5).map((r) => clean(r, 120)),
+    to: arr(last.toRecipients).slice(0, 5).map((r) => clean(r, 120)),
     date: last.date ?? first.date ?? null,
     snippet: filteredIds.has(id) ? "" : clean(last.snippet ?? first.snippet, 220),
     unread: labels.has("UNREAD"),
@@ -157,8 +175,8 @@ export async function searchEmail(db: DB, opts: { accountId?: string; query: str
     `${acc.id}|s|${query}|${limit}`,
     async () => {
       const r = await call(db, acc, "search_threads", { query, pageSize: limit });
-      const filtered = new Set<string>(((r.filtered ?? r.omittedContent ?? []) as any[]).flatMap((f) => (typeof f === "object" && f ? [String(f.threadId ?? f.id ?? "")] : [])).filter(Boolean));
-      const threads = ((r.threads ?? []) as Record<string, any>[]).map((t) => summarise(acc, t, filtered)).filter((t): t is EmailSummary => !!t);
+      const filtered = filteredIds(r.filtered ?? r.omittedContent);
+      const threads = arr<Record<string, any>>(r.threads).map((t) => summarise(acc, t, filtered)).filter((t): t is EmailSummary => !!t);
       return { account: { id: acc.id, email: acc.email }, query, threads, more: !!r.nextPageToken, estimate: typeof r.resultCountEstimate === "number" ? r.resultCountEstimate : null, fetchedAt: new Date().toISOString(), gmailSearchUrl: gmailSearchLink(acc.email, query) };
     },
     opts.fresh,
@@ -171,19 +189,19 @@ export async function getConversation(db: DB, accountId: string, threadId: strin
   if (!/^[\w-]{6,64}$/.test(threadId)) throw new UserFacingError("That conversation id isn't valid.", 400, "invalid");
   return cached(`${acc.id}|t|${threadId}`, async () => {
     const t = await call(db, acc, "get_thread", { threadId, messageFormat: "PLAIN_TEXT" });
-    const msgs = ((t.messages ?? []) as Record<string, any>[]).map((m): EmailMessage => {
+    const msgs = arr<Record<string, any>>(t.messages).filter((m) => m && typeof m === "object").map((m): EmailMessage => {
       const from = parseAddress(m.sender);
-      const labels = new Set<string>(Array.isArray(m.labelIds) ? m.labelIds : []);
+      const labels = new Set<string>(arr<string>(m.labelIds));
       return {
         id: String(m.id ?? ""),
         sender: clean(from.name, 120),
         senderEmail: from.email,
-        to: ((m.toRecipients ?? []) as unknown[]).slice(0, 20).map((r) => clean(r, 160)),
-        cc: ((m.ccRecipients ?? []) as unknown[]).slice(0, 20).map((r) => clean(r, 160)),
+        to: arr(m.toRecipients).slice(0, 20).map((r) => clean(r, 160)),
+        cc: arr(m.ccRecipients).slice(0, 20).map((r) => clean(r, 160)),
         date: m.date ?? null,
         subject: clean(m.subject, 300) || "(no subject)",
         body: clean(m.plaintextBody ?? m.snippet, 60_000),
-        attachments: ((m.attachments ?? []) as Record<string, any>[]).slice(0, 20).map((a) => ({ filename: clean(a.filename, 160) || "attachment", mimeType: clean(a.mimeType, 80) })),
+        attachments: arr<Record<string, any>>(m.attachments).filter((a) => a && typeof a === "object").slice(0, 20).map((a) => ({ filename: clean(a.filename, 160) || "attachment", mimeType: clean(a.mimeType, 80) })),
         unread: labels.has("UNREAD"),
         link: safeGmailLink(m.viewUrl, gmailLink(acc.email, threadId)),
       };
@@ -203,6 +221,6 @@ export async function getConversation(db: DB, accountId: string, threadId: strin
 export async function checkGmail(db: DB, accountId: string) {
   const acc = pickAccount(db, accountId);
   const r = await call(db, acc, "list_labels", {});
-  const inbox = ((r.labels ?? []) as Record<string, any>[]).find((l) => l.labelId === "INBOX" || l.id === "INBOX");
+  const inbox = arr<Record<string, any>>(r.labels).find((l) => l.labelId === "INBOX" || l.id === "INBOX");
   return { unreadInInbox: typeof inbox?.threadsUnread === "number" ? inbox.threadsUnread : null };
 }

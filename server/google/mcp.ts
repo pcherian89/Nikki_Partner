@@ -23,6 +23,9 @@ export const READ_TOOLS: Record<Product, readonly string[]> = {
   calendar: ["list_calendars", "list_events", "get_event", "search_events", "suggest_time"],
 };
 
+/** Google's replies can use a single item, an object or nothing where a list is expected: always get a list. */
+export const arr = <T = any>(x: unknown): T[] => (Array.isArray(x) ? (x as T[]) : x == null || x === "" ? [] : typeof x === "object" ? (Object.values(x as object) as T[]) : [x as T]);
+
 export const PROTOCOL_VERSION = "2026-07-28";
 /** Versions Nikki can speak, newest first. Google's servers may only accept some of them, so Nikki negotiates. */
 export const PROTOCOL_VERSIONS = [PROTOCOL_VERSION, "2025-11-25", "2025-06-18", "2025-03-26"];
@@ -226,11 +229,11 @@ export async function callReadTool(o: CallOpts): Promise<Record<string, any>> {
   }
   if (result.isError) {
     countCall(o.db, o.product, true);
-    const text = (result.content ?? []).map((c: any) => c?.text ?? "").join(" ");
+    const text = arr(result.content).map((c: any) => c?.text ?? "").join(" ");
     throw new GoogleError(`Google couldn't do that: ${plainGoogleMessage(text) || "unknown error"}`, "server");
   }
   if (result.structuredContent && typeof result.structuredContent === "object") return result.structuredContent;
-  const text = (result.content ?? []).find((c: any) => c?.type === "text")?.text;
+  const text = arr(result.content).find((c: any) => c?.type === "text")?.text;
   if (typeof text === "string") {
     try {
       return JSON.parse(text);
