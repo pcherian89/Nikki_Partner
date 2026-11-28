@@ -50,10 +50,111 @@ export class GoogleError extends Error {
     message: string,
     public code: "not_allowed" | "auth" | "forbidden" | "quota" | "limit" | "network" | "approval_needed" | "bad_response" | "server",
     public status = 502,
+    public approval?: ApprovalRequest,
   ) {
     super(message);
   }
 }
+
+// ---------- Google's approval questions (MCP form elicitation) ----------
+// Before Gmail shares email content with an AI assistant, Google asks the person to confirm, inside the assistant.
+// Nikki never answers for you: it shows Google's question with Google's own choices, and only your tap answers it.
+
+/** What the app shows: Google's question and its choices (labels exactly as Google sent them). */
+export interface ApprovalRequest {
+  id: string;
+  accountId: string;
+  product: Product;
+  tool: string;
+  title: string;
+  message: string;
+  options: { value: string; label: string }[];
+  createdAt: string;
+}
+interface PendingApproval extends ApprovalRequest {
+  args: Record<string, unknown>;
+  requestState: string;
+  key: string;
+  prior: Record<string, unknown>;
+  at: number;
+}
+const APPROVAL_TTL_MS = 15 * 60_000;
+const pending = new Map<string, PendingApproval>();
+const approvedResults = new Map<string, { at: number; value: Record<string, any> }>();
+const resultKey = (accountId: string, product: string, tool: string, args: Record<string, unknown>) => `${accountId}|${product}|${tool}|${JSON.stringify(args)}`;
+const KNOWN_CHOICES = new Set(["ALLOW_ONCE", "DENY_ONCE", "ALLOW_TOOL_ALWAYS", "ALLOW_RESOURCE_ALWAYS", "ALLOW_AUDIENCE_ALWAYS", "ALLOW_OWNER_ALWAYS"]);
+
+function sweep() {
+  const now = Date.now();
+  for (const [k, v] of pending) if (now - v.at > APPROVAL_TTL_MS) pending.delete(k);
+  for (const [k, v] of approvedResults) if (now - v.at > 5 * 60_000) approvedResults.delete(k);
+}
+
+/** Turns Google's input_required result into a question for the person. Returns null if it isn't a form we understand. */
+function toApproval(o: CallOpts, result: Record<string, any>, prior: Record<string, unknown>): PendingApproval | null {
+  const reqs = result.inputRequests && typeof result.inputRequests === "object" ? (result.inputRequests as Record<string, any>) : {};
+  const key = Object.keys(reqs)[0];
+  const req = key ? reqs[key] : null;
+  const params = req?.params ?? {};
+  const schema = params.requestedSchema ?? {};
+  const propName = Object.keys(schema.properties ?? {})[0] ?? key;
+  const prop = schema.properties?.[propName] ?? {};
+  const values = arr<string>(prop.enum).filter((v) => typeof v === "string");
+  const names = arr<string>(prop.enumNames ?? prop.oneOf?.map?.((x: any) => x?.title));
+  const options = values
+    .map((v, i) => ({ value: v, label: String(names[i] ?? v).slice(0, 80) }))
+    .filter((x) => KNOWN_CHOICES.has(x.value));
+  if (!key || typeof result.requestState !== "string" || !options.length) return null;
+  const clip = (t: unknown, n: number) => String(t ?? "").replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim().slice(0, n);
+  return {
+    id: randomUUID(),
+    accountId: o.accountId,
+    product: o.product,
+    tool: o.tool,
+    title: clip(prop.title, 200) || "Google is asking for your permission",
+    message: clip(params.message, 600),
+    options,
+    createdAt: new Date().toISOString(),
+    args: o.args,
+    requestState: result.requestState,
+    key,
+    prior: { ...prior, __prop: propName },
+    at: Date.now(),
+  };
+}
+
+export const pendingApproval = (id: string) => {
+  sweep();
+  const p = pending.get(id);
+  return p ? ({ id: p.id, accountId: p.accountId, product: p.product, tool: p.tool, title: p.title, message: p.message, options: p.options, createdAt: p.createdAt } as ApprovalRequest) : null;
+};
+
+/**
+ * Sends the person's own choice back to Google and replays the same read. Only a choice Google offered is accepted.
+ * On success the result is kept for a few minutes so the original question can be answered straight away.
+ */
+export async function answerApproval(o: { db: DB; id: string; choice: string; token: (force: boolean) => Promise<string> }): Promise<{ allowed: boolean }> {
+  sweep();
+  const p = pending.get(o.id);
+  if (!p) throw new GoogleError("This approval has expired. Ask your question again.", "approval_needed", 410);
+  if (!p.options.some((x) => x.value === o.choice)) throw new GoogleError("That isn't one of Google's choices.", "approval_needed", 400);
+  pending.delete(o.id);
+  const prop = String(p.prior.__prop ?? p.key);
+  const prior = { ...p.prior };
+  delete prior.__prop;
+  const inputResponses = { ...prior, [p.key]: { action: "accept", content: { [prop]: o.choice } } };
+  const call = callReadTool({ db: o.db, accountId: p.accountId, product: p.product, tool: p.tool, args: p.args, token: o.token }, { requestState: p.requestState, inputResponses });
+  if (o.choice === "DENY_ONCE") {
+    await call.catch(() => undefined); // Google answers a refusal with an error; nothing was read
+    return { allowed: false };
+  }
+  const value = await call;
+  approvedResults.set(resultKey(p.accountId, p.product, p.tool, p.args), { at: Date.now(), value });
+  return { allowed: true };
+}
+
+/** Tests only. */
+export const forgetApprovals = () => (pending.clear(), approvedResults.clear());
 
 type FetchFn = typeof fetch;
 let fetchImpl: FetchFn = (...a) => fetch(...a);
@@ -168,14 +269,35 @@ const needsHandshake = (status: number, msg: Record<string, any> | null) =>
 /**
  * Calls one read tool and returns its structured result. Throws GoogleError with a plain message on any problem.
  */
-export async function callReadTool(o: CallOpts): Promise<Record<string, any>> {
+export async function callReadTool(o: CallOpts, answer?: { requestState: string; inputResponses: Record<string, unknown> }): Promise<Record<string, any>> {
   if (!isAllowedTool(o.product, o.tool)) {
     throw new GoogleError(`Nikki can only read ${o.product === "gmail" ? "Gmail" : "Google Calendar"} at this stage; "${o.tool}" isn't allowed.`, "not_allowed", 403);
   }
+  // A read you just approved: answer from that result instead of asking Google again.
+  if (!answer) {
+    sweep();
+    const k = resultKey(o.accountId, o.product, o.tool, o.args);
+    const hit = approvedResults.get(k);
+    if (hit) {
+      approvedResults.delete(k);
+      return hit.value;
+    }
+  }
   countCall(o.db, o.product);
   const id = randomUUID();
-  // Declare no elicitation capability: Nikki never approves anything on Google's side.
-  const body = { jsonrpc: "2.0", id, method: "tools/call", params: { name: o.tool, arguments: o.args } };
+  // Nikki can show Google's approval questions to you (form elicitation). It never answers them itself: an answer is
+  // only ever sent from answerApproval(), after your tap. The arguments are sent byte-identical on the retry.
+  const params = () => ({
+    name: o.tool,
+    arguments: o.args,
+    _meta: {
+      "io.modelcontextprotocol/protocolVersion": versionFor(o.product),
+      "io.modelcontextprotocol/clientInfo": { name: "Nikki", version: "1.0" },
+      "io.modelcontextprotocol/clientCapabilities": { elicitation: { form: {} } },
+    },
+    ...(answer ? { requestState: answer.requestState, inputResponses: answer.inputResponses } : {}),
+  });
+  const body: Record<string, unknown> = { jsonrpc: "2.0", id, method: "tools/call", params: params() };
   let token = await o.token(false);
   const attempt = async () => {
     let res = await post(o, body, token);
@@ -193,6 +315,7 @@ export async function callReadTool(o: CallOpts): Promise<Record<string, any>> {
     if (!v) break;
     agreed.set(o.product, v);
     sessions.delete(`${o.accountId}:${o.product}`);
+    body.params = params();
     ({ res, msg } = await attempt());
   }
   if (![401, 403, 429].includes(res.status) && !msg?.result && needsHandshake(res.status, msg)) {
@@ -224,8 +347,12 @@ export async function callReadTool(o: CallOpts): Promise<Record<string, any>> {
   }
   const result = msg.result ?? {};
   if (result.resultType === "input_required") {
-    countCall(o.db, o.product, true);
-    throw new GoogleError("Google asked for an approval before reading, so Nikki stopped and changed nothing.", "approval_needed", 409);
+    const ap = toApproval(o, result, answer?.inputResponses ?? {});
+    if (!ap) throw new GoogleError("Google asked a question Nikki can't show yet, so Nikki stopped and changed nothing.", "approval_needed", 409);
+    sweep();
+    pending.set(ap.id, ap);
+    const { args: _a, requestState: _r, key: _k, prior: _p, at: _t, ...shown } = ap;
+    throw new GoogleError("Google wants your permission before Nikki can read this.", "approval_needed", 409, shown);
   }
   if (result.isError) {
     countCall(o.db, o.product, true);

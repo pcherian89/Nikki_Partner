@@ -6,7 +6,7 @@ import { listGoogleAccounts, usableAccounts } from "./accounts.js";
 import { eventsBetween, STALE_MS, syncGoogleCalendar, UNAVAILABLE_RETRY_MS } from "./calendarSync.js";
 import { getFeeds } from "../calendar.js";
 import { reasonText, searchEmail, type EmailSummary } from "./gmail.js";
-import { GoogleError } from "./mcp.js";
+import { GoogleError, type ApprovalRequest } from "./mcp.js";
 
 /**
  * Email and calendar questions in the existing chat, answered by the app itself (no AI, no cost):
@@ -209,6 +209,7 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
     const results: EmailSummary[] = [];
     const errors: string[] = [];
     const omitted: { reason: string; count: number }[] = [];
+    const approvals: ApprovalRequest[] = [];
     const shapes: string[] = [];
     let estimate = 0;
     let more = false;
@@ -223,8 +224,17 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
         more ||= r.more;
         searchUrl ||= r.gmailSearchUrl;
       } catch (e) {
-        errors.push(`${a.email}: ${(e as Error).message}`);
+        if (e instanceof GoogleError && e.approval) approvals.push(e.approval);
+        else errors.push(`${a.email}: ${(e as Error).message}`);
       }
+    }
+    if (approvals.length && !results.length) {
+      const ap = approvals[0];
+      const who = listGoogleAccounts(db).find((a) => a.id === ap.accountId)?.email ?? "your Gmail";
+      return {
+        text: `Google wants your permission before Nikki can read ${who}. Choose below; only your tap answers Google, and Nikki stays read-only.`,
+        meta: { google: { kind: "approval", approval: ap, accountEmail: who, source: "Gmail · asked by Google · nothing was read yet" } },
+      };
     }
     results.sort((x, y) => (Date.parse(y.date ?? "") || 0) - (Date.parse(x.date ?? "") || 0));
     const items = results.slice(0, intent.limit).map((r) => ({
