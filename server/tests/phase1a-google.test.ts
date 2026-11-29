@@ -49,6 +49,7 @@ const google = {
   allHeld: false,
   wrapped: false,
   elicit: false,
+  headerMismatches: 0,
   elicitCalls: [] as Record<string, any>[],
   sendSupported: true,
   versionsSeen: [] as string[],
@@ -89,6 +90,12 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
   google.versionsSeen.push(ver);
   if (google.acceptVersions && !google.acceptVersions.includes(ver)) {
     return json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32602, message: "Unsupported protocol version", data: google.sendSupported ? { supported: google.acceptVersions, requested: ver } : undefined } }, 400);
+  }
+  // Like Google: on 2026-07-28 the routing headers must repeat the body ("Header mismatch" otherwise).
+  const hd = init?.headers as Record<string, string>;
+  if (ver === "2026-07-28" && (hd["mcp-method"] !== rpc.method || (rpc.method === "tools/call" && hd["mcp-name"] !== name))) {
+    google.headerMismatches++;
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, error: { code: -32020, message: "Header mismatch" } }), { status: 400, headers: { "content-type": "application/json" } });
   }
   google.tools.push(name);
   const reply = (result: unknown) => json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: JSON.stringify(result) }] } });
