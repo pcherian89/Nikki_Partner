@@ -5,7 +5,7 @@ import { useState } from "react";
  * replaced with a new file of the same name (square PNG, ideally 512×512).
  * If the image can't load, a styled monogram is shown instead — never a broken image.
  */
-export const AVATAR_SRC = "/nikki/nikki-avatar.png?v=2";
+export const AVATAR_SRC = "/nikki/nikki-avatar.png?v=3";
 export const FIGURE_SRC = "/nikki/nikki-cutout.webp?v=4";
 
 export function Avatar({ size = 40, className = "", glow = false }: { size?: number; className?: string; glow?: boolean }) {
