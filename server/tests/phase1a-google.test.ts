@@ -692,7 +692,7 @@ test("intent detection: look-ups route to Google, requests to do things stay wit
   assert.deepEqual([f.kind, f.date], ["free", "2026-12-04"]);
 });
 
-test("Pothen's own wording is understood without exact commands, and unclear requests get a question back", () => {
+test("Pothen's own wording is understood without exact commands, and unclear requests get a question back", async () => {
   const d = "2026-11-28";
   const i = (t: string) => detectIntent(t, d) as any;
   assert.deepEqual(i("Show me my emails."), { kind: "email", query: "in:inbox", label: "Your latest emails", limit: 10 });
@@ -719,6 +719,11 @@ test("Pothen's own wording is understood without exact commands, and unclear req
   assert.equal(i("Which is my last email").query, "in:inbox");
   assert.equal(i("pull up the latest email").query, "in:inbox");
   assert.equal(i("show me the full email").kind, "email_open");
+  // Gmail reads dates as US Pacific midnight: "today" in India becomes midnight India time, in seconds.
+  const { gmailDates } = await import("../google/chat.js");
+  assert.equal(gmailDates("in:inbox after:2026/11/30", "Asia/Kolkata"), `in:inbox after:${Date.UTC(2026, 10, 29, 18, 30) / 1000}`);
+  assert.equal(gmailDates("after:2026/11/29 before:2026/11/30", "Asia/Kolkata"), `after:${Date.UTC(2026, 10, 28, 18, 30) / 1000} before:${Date.UTC(2026, 10, 29, 18, 30) / 1000}`);
+  assert.equal(gmailDates("from:asha newer_than:7d", "Asia/Kolkata"), "from:asha newer_than:7d");
   assert.equal(i("show me the email from Asha in full").query, "from:Asha");
   // Still the planner's job:
   for (const t of ["What should I focus on today?", "Remind me to call mum", "Plan my day", "Email Asha about the invoice", "Send the bank an email", "Reply to everyone about the meeting", "Explain the plan", "Summarise my week"]) assert.equal(detectIntent(t, d), null, t);
