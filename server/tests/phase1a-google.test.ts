@@ -595,8 +595,15 @@ test("Pothen's own wording is understood without exact commands, and unclear req
   // Usual working hours shape "am I free tomorrow?"; nonsense hours are ignored.
   assert.deepEqual([detectIntent("Am I free tomorrow?", d, { workStart: "10:00", workEnd: "19:00" })].map((x: any) => [x.start, x.end]), [["10:00", "19:00"]]);
   assert.deepEqual([detectIntent("Am I free tomorrow?", d, { workStart: "25:00", workEnd: "x" })].map((x: any) => [x.start, x.end]), [["09:00", "18:00"]]);
+  // Real wording from 29 Nov: the sender before the word "email", and look-ups without a question word.
+  assert.equal(i("Can you pull up central banks last email").query, '{from:"central banks" from:"central bank"}');
+  assert.equal(i("Can you pull up central banks last email").limit, 3);
+  assert.equal(i("Email from central bank").query, 'from:"central bank"');
+  assert.equal(i("Show me Asha's latest email").query, "from:Asha");
+  assert.equal(i("Which is my last email").query, "in:inbox");
+  assert.equal(i("pull up the latest email").query, "in:inbox");
   // Still the planner's job:
-  for (const t of ["What should I focus on today?", "Remind me to call mum", "Plan my day", "Reply to Asha's email"]) assert.equal(detectIntent(t, d), null, t);
+  for (const t of ["What should I focus on today?", "Remind me to call mum", "Plan my day", "Reply to Asha's email", "Email Asha about the invoice", "Send the bank an email"]) assert.equal(detectIntent(t, d), null, t);
 });
 
 test("Google's test address can never be used on a hosted deployment", async () => {
