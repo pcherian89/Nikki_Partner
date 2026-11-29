@@ -14,6 +14,7 @@ import { googleSetup } from "./config.js";
 import { checkGmail, forgetGmailCache, getConversation, searchEmail } from "./gmail.js";
 import { answerApproval, callsToday, GoogleError, pendingApproval } from "./mcp.js";
 import { accessToken } from "./accounts.js";
+import { draftReply, EMAIL_AI_DAILY_LIMIT, emailAiCallsToday, explainEmail, forgetUnderstandCache } from "./understand.js";
 import { confirmKeySaved, recoveryStatus, runRestoreCheck } from "./recovery.js";
 
 /** Stage 1A routes. Everything under /api needs sign-in; only the Google callback (/oauth/google/callback) doesn't,
@@ -118,6 +119,7 @@ googleRouter.post("/api/google/accounts/:id/sync", h(async (req, res) => {
   personalOnly(req);
   const a = accountOr404(String(req.params.id));
   forgetGmailCache(a.id);
+  forgetUnderstandCache(a.id);
   const out: Record<string, unknown> = {};
   if (a.services.includes("calendar")) out.calendar = await syncGoogleCalendar(db(), a.id, tz());
   if (a.services.includes("gmail")) out.gmail = await checkGmail(db(), a.id).catch((e) => ({ error: (e as Error).message }));
@@ -127,6 +129,7 @@ googleRouter.post("/api/google/accounts/:id/sync", h(async (req, res) => {
 googleRouter.post("/api/google/accounts/:id/disconnect", h(async (req, res) => {
   const a = accountOr404(String(req.params.id));
   forgetGmailCache(a.id);
+  forgetUnderstandCache(a.id);
   const out = await disconnectGoogle(db(), a.id, rebuild());
   res.json({ ...status(), result: out });
 }));
@@ -180,4 +183,18 @@ googleRouter.get("/api/google/email/:accountId/threads/:threadId", h(async (req,
   personalOnly(req);
   res.setHeader("Cache-Control", "no-store");
   res.json(await getConversation(db(), String(req.params.accountId), String(req.params.threadId)));
+}));
+
+// Stage 1B: explain one conversation, or draft a reply to it. AI runs only on your tap; nothing is sent or changed.
+googleRouter.post("/api/google/email/:accountId/threads/:threadId/explain", h(async (req, res) => {
+  personalOnly(req);
+  const body = parse(z.object({ question: z.string().max(300).optional() }), req.body ?? {});
+  const r = await explainEmail(db(), { accountId: String(req.params.accountId), threadId: String(req.params.threadId), question: body.question, today: localNow(tz()).date });
+  res.json({ ...r, today: localNow(tz()).date, callsToday: emailAiCallsToday(db()), dailyLimit: EMAIL_AI_DAILY_LIMIT });
+}));
+googleRouter.post("/api/google/email/:accountId/threads/:threadId/draft", h(async (req, res) => {
+  personalOnly(req);
+  const body = parse(z.object({ instruction: z.string().max(500).optional() }), req.body ?? {});
+  const r = await draftReply(db(), { accountId: String(req.params.accountId), threadId: String(req.params.threadId), instruction: body.instruction, today: localNow(tz()).date });
+  res.json({ ...r, callsToday: emailAiCallsToday(db()), dailyLimit: EMAIL_AI_DAILY_LIMIT });
 }));

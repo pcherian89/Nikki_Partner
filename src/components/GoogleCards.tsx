@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { AppActions } from "../App";
 import { api, ApiError } from "../api";
 import { fmtMailDate, openEmailThread } from "./Email";
+import { EmailDraftView, EmailInsightView } from "./EmailAI";
 
 /** Chat cards for email and calendar answers (Phase 1A): the facts, their source, and how fresh they are. */
 
@@ -93,6 +94,33 @@ export function GoogleCard({ g, tz, actions }: { g: Any; tz: string; actions: Ap
           {g.source}
           {(g.sources ?? []).map((s: Any) => ` · ${s.label}${s.ok ? `, updated ${ago(s.updatedAt)}` : ", not available"}`).join("")}
         </p>
+      </div>
+    );
+  }
+  if (g.kind === "email_explain" && g.insight) {
+    return (
+      <div className="g-card">
+        <EmailInsightView
+          insight={g.insight}
+          subject={g.subject}
+          sender={g.sender}
+          today={g.today}
+          actions={actions}
+          showSummary={false}
+          onDraft={(say) => actions.send(say ? `Reply to it saying ${say}` : "Draft a reply to it")}
+        />
+        <p className="g-source small muted">
+          {g.source} ·{" "}
+          <button className="link" onClick={() => openEmailThread(actions, g.accountId, g.threadId)}>open the email</button>
+        </p>
+      </div>
+    );
+  }
+  if (g.kind === "email_draft" && g.draft) {
+    return (
+      <div className="g-card">
+        <EmailDraftView draft={g.draft} link={g.link} />
+        <p className="g-source small muted">{g.source}</p>
       </div>
     );
   }

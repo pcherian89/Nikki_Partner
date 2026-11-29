@@ -7,6 +7,8 @@ import { eventsBetween, STALE_MS, syncGoogleCalendar, UNAVAILABLE_RETRY_MS } fro
 import { getFeeds } from "../calendar.js";
 import { reasonText, searchEmail, type EmailSummary } from "./gmail.js";
 import { GoogleError, type ApprovalRequest } from "./mcp.js";
+import { UserFacingError } from "../errors.js";
+import { draftReply, explainEmail } from "./understand.js";
 
 /**
  * Email and calendar questions in the existing chat, answered by the app itself (no AI, no cost):
@@ -22,6 +24,8 @@ export type Intent =
   | { kind: "access" }
   | { kind: "clarify"; text: string }
   | { kind: "email"; query: string; label: string; limit: number }
+  | { kind: "email_explain"; query: string | null; question: string; label: string }
+  | { kind: "email_draft"; query: string | null; instruction: string; label: string }
   | { kind: "calendar"; from: string; to: string; label: string }
   | { kind: "next_event" }
   | { kind: "free"; date: string; start: string; end: string; label: string };
@@ -126,6 +130,181 @@ export function emailIntent(text: string, today: string): Extract<Intent, { kind
   return { kind: "email", query: parts.join(" "), label, limit };
 }
 
+// ---------- Stage 1B: explain an email, or draft a reply ----------
+
+/** "it", "that email", "this one", "the first one": the email Nikki showed last. */
+const LAST_REF = /^(?:it|this|that|these|those|this one|that one|the (?:first|top|last|latest)(?: one)?|(?:this|that|the) (?:e-?mail|mail|message|one))$/i;
+const EXPLAIN_LEAD = /^(?:hey\s+)?(?:nikki[,!]?\s+)?(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:summari[sz]e|explain|read(?: me)?|go through|break down|tl;?dr)\s+(.+?)[?.!\s]*$/i;
+const WHAT_SAY = /^(?:hey\s+)?(?:nikki[,!]?\s+)?(?:so\s+)?what\s+(?:does|did|do)\s+(.+?)\s+(?:say|said|want|mean|ask(?: for)?|need|write|wrote|tell me|say about .+)[?.!\s]*$/i;
+const WHATS_IN = /^(?:hey\s+)?(?:nikki[,!]?\s+)?what(?:'s| is| was)\s+(?:in|inside)\s+(.+?)[?.!\s]*$/i;
+const NEED_TO = /^(?:hey\s+)?(?:nikki[,!]?\s+)?(?:do|should|must)\s+i\s+(?:need to\s+)?(?:do anything|do something|reply|respond|answer|act|take action|worry)(?:\s+(?:about|to|on|for|regarding))?\s+(.+?)[?.!\s]*$/i;
+const DRAFT_LEAD = /^(?:hey\s+)?(?:nikki[,!]?\s+)?(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:(?:draft|write|prepare|suggest)\s+(?:me\s+)?(?:a\s+|an\s+)?(?:short\s+|quick\s+|polite\s+)?(?:reply|response|answer)(?:\s+(?:to|for))?|(?:help me\s+)?(?:reply|respond|answer)(?:\s+to)?)\s+(.+?)$/i;
+const SAYING = /\s+(?:saying|to say|and say|that says|telling (?:them|him|her)|and tell (?:them|him|her)|that|:)\s+(.+)$/i;
+
+/** Turns "the central bank email", "Asha's last email", "Ravi" into a Gmail search, or null for "it/that email". */
+function targetQuery(target: string, today: string): { query: string | null; who: string } | null {
+  const t = target.trim().replace(/[?.!,]+$/, "").replace(/^(?:to|about|on|regarding)\s+/i, "");
+  if (!t) return null;
+  if (LAST_REF.test(t)) return { query: null, who: "" };
+  if (/\b(e-?mails?|mails?|messages?)\b/i.test(t)) {
+    const i = emailIntent(`show ${t}`, today);
+    if (i?.kind === "email" && i.query !== "in:inbox") return { query: i.query, who: i.label.replace(/^Emails\s*/, "") };
+    if (i?.kind === "email") return { query: "in:inbox", who: "" };
+    return null;
+  }
+  // A bare name or company: "what did Ravi say?"
+  if (/^[A-Za-z0-9][\w.&@'’-]*(?:\s+[A-Za-z0-9][\w.&@'’-]*){0,3}$/.test(t) && !/\b(?:about|on|for|with|regarding|and|or|to|in|at|my|your|our|everyone|everybody|all|team|them|him|her|you|me|i|day|week|plan|tasks?|calendar|schedule|today|tomorrow|yesterday)\b/i.test(t)) {
+    const who = t.replace(/['’]s$/, "");
+    return { query: `from:${quote(who)}`, who: `from ${who}` };
+  }
+  return null;
+}
+
+/** "What does the central bank email say?", "Summarise Asha's email", "Draft a reply to it saying I'll confirm Monday". */
+export function understandIntent(text: string, today: string): Extract<Intent, { kind: "email_explain" | "email_draft" }> | null {
+  const t = text.trim();
+  if (t.length > 300) return null;
+  const d = DRAFT_LEAD.exec(t);
+  if (d) {
+    let target = d[1];
+    let instruction = "";
+    const s = SAYING.exec(target);
+    if (s) {
+      instruction = s[1].trim();
+      target = target.slice(0, s.index);
+    }
+    // "reply to Asha" needs an email to reply to; "reply to everyone about X" stays with the planner.
+    const q = targetQuery(target, today);
+    if (!q) return null;
+    return { kind: "email_draft", query: q.query, instruction, label: q.who ? `Reply to the email ${q.who}` : "Reply" };
+  }
+  const m = EXPLAIN_LEAD.exec(t) ?? WHAT_SAY.exec(t) ?? WHATS_IN.exec(t) ?? NEED_TO.exec(t);
+  if (!m) return null;
+  const target = m[1];
+  // "what does Nikki/this app/my day…" isn't about an email: only an email, a sender, or "it" after an email.
+  const q = targetQuery(target, today);
+  if (!q) return null;
+  if (q.query && !/\b(e-?mails?|mails?|messages?|inbox)\b/i.test(t) && !WHAT_SAY.test(t) && !NEED_TO.test(t)) return null;
+  if (!q.query && m.input === t && !/\b(e-?mails?|mails?|messages?)\b/i.test(t) && !EXPLAIN_LEAD.test(t) && !WHAT_SAY.test(t) && !NEED_TO.test(t)) return null;
+  return { kind: "email_explain", query: q.query, question: t, label: q.who ? `Email ${q.who}` : q.query ? "Your latest email" : "That email" };
+}
+
+function notConnected(db: DB): ChatAnswer {
+  const waiting = listGoogleAccounts(db).find((a) => a.status === "needs_reconnect");
+  return {
+    text: waiting ? `Google needs you to sign in again before I can read ${waiting.email}. Open Context → Accounts and tap Reconnect.` : "Gmail isn't connected yet, so I can't look at your email. You can connect it in Context → Accounts.",
+    meta: { google: { kind: "notice", link: "/?view=context#accounts" } },
+  };
+}
+
+function approvalAnswer(db: DB, ap: ApprovalRequest): ChatAnswer {
+  const who = listGoogleAccounts(db).find((a) => a.id === ap.accountId)?.email ?? "your Gmail";
+  return {
+    text: `Google wants your permission before Nikki can read ${who}. Choose below; only your tap answers Google, and Nikki stays read-only.`,
+    meta: { google: { kind: "approval", approval: ap, accountEmail: who, source: "Gmail · asked by Google · nothing was read yet" } },
+  };
+}
+
+/** The email Nikki showed or explained most recently in chat, for "what does it say?" and "reply to it". */
+export function lastShownEmail(db: DB): { accountId: string; threadId: string } | null {
+  const rows = db.prepare("SELECT meta FROM messages WHERE role = 'assistant' AND meta LIKE '%\"google\"%' ORDER BY created_at DESC, rowid DESC LIMIT 15").all() as { meta: string }[];
+  for (const r of rows) {
+    let g: Record<string, any> | undefined;
+    try {
+      g = JSON.parse(r.meta)?.google;
+    } catch {
+      continue;
+    }
+    if (!g) continue;
+    if ((g.kind === "email_explain" || g.kind === "email_draft") && g.accountId && g.threadId) return { accountId: g.accountId, threadId: g.threadId };
+    if (g.kind === "email" && Array.isArray(g.items) && g.items[0]?.accountId && g.items[0]?.threadId) return { accountId: g.items[0].accountId, threadId: g.items[0].threadId };
+  }
+  return null;
+}
+
+const fmtDay = (d: string, today: string) =>
+  d === today ? "today" : d === addDays(today, 1) ? "tomorrow" : new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).format(new Date(`${d}T12:00:00Z`));
+
+/** Stage 1B: finds the email you mean, then explains it or drafts a reply (AI, only when you ask). */
+async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_explain" | "email_draft" }>, tz: string): Promise<ChatAnswer | null> {
+  const today = localNow(tz).date;
+  const accounts = usableAccounts(db, "gmail");
+  if (!accounts.length) return notConnected(db);
+  let target: { accountId: string; threadId: string } | null = null;
+  if (intent.query === null) {
+    target = lastShownEmail(db);
+    if (!target) return null; // nothing shown yet: "what does it say?" is the planner's question
+  } else {
+    const found: EmailSummary[] = [];
+    const errors: string[] = [];
+    for (const a of accounts.slice(0, 3)) {
+      try {
+        found.push(...(await searchEmail(db, { accountId: a.id, query: intent.query, limit: 3 })).threads);
+      } catch (e) {
+        if (e instanceof GoogleError && e.approval) return approvalAnswer(db, e.approval);
+        errors.push(`${a.email}: ${(e as Error).message}`);
+      }
+    }
+    found.sort((x, y) => (Date.parse(y.date ?? "") || 0) - (Date.parse(x.date ?? "") || 0));
+    if (!found.length) {
+      return {
+        text: errors.length ? `I couldn't search Gmail just now. ${errors[0]}` : `I couldn't find an email ${intent.label.replace(/^(?:Email|Reply to the email)\s*/, "") || "like that"}. I searched Gmail for: ${intent.query}. Try their name as it appears in Gmail, or their email address.`,
+        meta: { google: { kind: "notice" } },
+      };
+    }
+    target = { accountId: found[0].accountId, threadId: found[0].threadId };
+  }
+  try {
+    if (intent.kind === "email_explain") {
+      const { ref, insight } = await explainEmail(db, { ...target, question: intent.question, today });
+      const lines = [`${ref.sender ? `${ref.sender}: ` : ""}“${ref.subject}”`, insight.summary];
+      if (insight.needsReply) lines.push("They're waiting for a reply from you.");
+      for (const a of insight.actions) lines.push(`• ${a.title}${a.deadline ? ` (by ${fmtDay(a.deadline, today)})` : ""}`);
+      if (insight.caution) lines.push(`Careful: ${insight.caution}`);
+      return {
+        text: lines.join("\n"),
+        meta: {
+          google: {
+            kind: "email_explain",
+            accountId: ref.accountId,
+            accountIds: [ref.accountId],
+            threadId: ref.threadId,
+            subject: ref.subject,
+            sender: ref.sender,
+            link: ref.link,
+            insight,
+            today,
+            fetchedAt: new Date().toISOString(),
+            source: "Gmail · read by Nikki's AI because you asked · nothing changed in Gmail",
+          },
+        },
+      };
+    }
+    const { ref, draft } = await draftReply(db, { ...target, instruction: intent.instruction, today });
+    return {
+      text: `Here's a draft reply to ${ref.sender || draft.to} about “${ref.subject}”. Nikki doesn't send email: copy it, open the conversation in Gmail, paste and send it yourself.`,
+      meta: {
+        google: {
+          kind: "email_draft",
+          accountId: ref.accountId,
+          accountIds: [ref.accountId],
+          threadId: ref.threadId,
+          subject: ref.subject,
+          sender: ref.sender,
+          link: ref.link,
+          draft,
+          fetchedAt: new Date().toISOString(),
+          source: "Written by Nikki's AI · not sent · nothing changed in Gmail",
+        },
+      },
+    };
+  } catch (e) {
+    if (e instanceof GoogleError && e.approval) return approvalAnswer(db, e.approval);
+    if (e instanceof GoogleError || e instanceof UserFacingError) return { text: e.message, meta: { google: { kind: "notice" } } };
+    throw e;
+  }
+}
+
 /** Works out which day(s) a calendar question is about. */
 export function calendarIntent(text: string, today: string): Extract<Intent, { kind: "calendar" }> | null {
   const t = text.trim();
@@ -187,6 +366,8 @@ export function freeIntent(text: string, today: string, workStart = "09:00", wor
 export function detectIntent(text: string, today: string, opts: { workStart?: string; workEnd?: string } = {}): Intent | null {
   if (text.length > 300) return null;
   if (ACCESS.test(text)) return { kind: "access" };
+  const understand = understandIntent(text, today);
+  if (understand) return understand;
   const email = emailIntent(text, today);
   if (email) return email;
   if (NEXT.test(text) && !DOING.test(text)) return { kind: "next_event" };
@@ -219,15 +400,10 @@ const fmtWhen = (iso: string | null, tz: string) => {
 export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<ChatAnswer | null> {
   const today = localNow(tz).date;
   if (intent.kind === "access") return accessAnswer(db);
+  if (intent.kind === "email_explain" || intent.kind === "email_draft") return understandAnswer(db, intent, tz);
   if (intent.kind === "email") {
     const accounts = usableAccounts(db, "gmail");
-    if (!accounts.length) {
-      const waiting = listGoogleAccounts(db).find((a) => a.status === "needs_reconnect");
-      return {
-        text: waiting ? `Google needs you to sign in again before I can read ${waiting.email}. Open Context → Accounts and tap Reconnect.` : "Gmail isn't connected yet, so I can't look at your email. You can connect it in Context → Accounts.",
-        meta: { google: { kind: "notice", link: "/?view=context#accounts" } },
-      };
-    }
+    if (!accounts.length) return notConnected(db);
     const results: EmailSummary[] = [];
     const errors: string[] = [];
     const omitted: { reason: string; count: number }[] = [];
@@ -250,14 +426,7 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
         else errors.push(`${a.email}: ${(e as Error).message}`);
       }
     }
-    if (approvals.length && !results.length) {
-      const ap = approvals[0];
-      const who = listGoogleAccounts(db).find((a) => a.id === ap.accountId)?.email ?? "your Gmail";
-      return {
-        text: `Google wants your permission before Nikki can read ${who}. Choose below; only your tap answers Google, and Nikki stays read-only.`,
-        meta: { google: { kind: "approval", approval: ap, accountEmail: who, source: "Gmail · asked by Google · nothing was read yet" } },
-      };
-    }
+    if (approvals.length && !results.length) return approvalAnswer(db, approvals[0]);
     results.sort((x, y) => (Date.parse(y.date ?? "") || 0) - (Date.parse(x.date ?? "") || 0));
     const items = results.slice(0, intent.limit).map((r) => ({
       accountId: r.accountId,
