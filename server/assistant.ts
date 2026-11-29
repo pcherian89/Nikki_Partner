@@ -55,6 +55,7 @@ import type { Viewer } from "./timer.js";
 
 export { UserFacingError } from "./errors.js";
 import { answerIntent, detectIntent } from "./google/chat.js";
+import { looksLikeEmail, routeEmail } from "./google/router.js";
 
 export interface TurnInput {
   ws: Workspace;
@@ -407,7 +408,23 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
   // no AI and no cost. Anything else goes to the planner exactly as before. Personal workspace only.
   if (ws === "personal" && input.kind === "chat") {
     const profile = getProfile(db);
-    const intent = detectIntent(input.text, localNow(input.timezone).date, { workStart: profile.workStart || undefined, workEnd: profile.workEnd || undefined });
+    const today = localNow(input.timezone).date;
+    const patterns = () => detectIntent(input.text, today, { workStart: profile.workStart || undefined, workEnd: profile.workEnd || undefined });
+    // Stage 1B: messages about email are understood by the AI first (your own words, typos, "the second one"), and
+    // the word patterns are the backup when the AI can't be used.
+    let intent: ReturnType<typeof patterns> = null;
+    if (looksLikeEmail(db, input.text)) {
+      inFlight.add(ws);
+      try {
+        const routed = await routeEmail(db, input.text, today);
+        if (routed === "none") {
+          const p = patterns();
+          intent = p && !p.kind.startsWith("email") && p.kind !== "clarify" ? p : null;
+        } else intent = routed ?? patterns();
+      } finally {
+        inFlight.delete(ws);
+      }
+    } else intent = patterns();
     if (intent) {
       inFlight.add(ws);
       try {

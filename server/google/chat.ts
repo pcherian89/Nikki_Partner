@@ -5,7 +5,7 @@ import { listSpaces } from "../system/spaces.js";
 import { listGoogleAccounts, usableAccounts } from "./accounts.js";
 import { eventsBetween, STALE_MS, syncGoogleCalendar, UNAVAILABLE_RETRY_MS } from "./calendarSync.js";
 import { getFeeds } from "../calendar.js";
-import { reasonText, searchEmail, type EmailSummary } from "./gmail.js";
+import { getConversation, reasonText, searchEmail, type EmailSummary } from "./gmail.js";
 import { GoogleError, type ApprovalRequest } from "./mcp.js";
 import { UserFacingError } from "../errors.js";
 import { draftReply, explainEmail } from "./understand.js";
@@ -24,8 +24,9 @@ export type Intent =
   | { kind: "access" }
   | { kind: "clarify"; text: string }
   | { kind: "email"; query: string; label: string; limit: number }
-  | { kind: "email_explain"; query: string | null; question: string; label: string }
-  | { kind: "email_draft"; query: string | null; instruction: string; label: string }
+  | { kind: "email_explain"; query: string | null; question: string; label: string; pick?: number }
+  | { kind: "email_draft"; query: string | null; instruction: string; label: string; pick?: number }
+  | { kind: "email_open"; query: string | null; label: string; pick?: number }
   | { kind: "calendar"; from: string; to: string; label: string }
   | { kind: "next_event" }
   | { kind: "free"; date: string; start: string; end: string; label: string };
@@ -45,6 +46,9 @@ function possessive(t: string): RegExpExecArray | null {
     .replace(/^the\s+/i, "");
   const m = /^([A-Za-z0-9][\w.&@'’-]*(?:\s+[A-Za-z0-9][\w.&@'’-]*){0,3}?)\s+(?:(?:last|latest|most recent|newest|recent|new|unread)\s+)?(?:e-?mails?|mails?|messages?)\s*(?:please)?\s*[?.!]*$/i.exec(core);
   if (!m || /^(?:my|our|your|me|a|an|any|all|new|unread|important|starred|latest|last|recent|newest|most recent|the|this|that|these|those)$/i.test(m[1].trim())) return null;
+  // "y last email", "ny last email": a typo for "my", not a sender. Real short names keep their 's ("Al's email").
+  if (m[1].trim().length <= 2 && !/['’]s$/.test(m[1].trim())) return null;
+  if (/^(?:full|whole|entire|actual|complete|original|real|same|other|previous|first|that|this)\b/i.test(m[1].trim())) return null;
   if (/^(?:my|our|your|me)\b/i.test(m[1])) return null;
   return m;
 }
@@ -160,6 +164,21 @@ function targetQuery(target: string, today: string): { query: string | null; who
   return null;
 }
 
+/** "Show it as it is", "show me the full email", "open it": the email itself, word for word, without AI. */
+const OPEN_FULL = /\b(?:as it is|word for word|in full|full text|verbatim|(?:the\s+)?(?:actual|full|whole|entire|complete|original|real)\s+(?:e-?mail|mail|message|text|thing))\b/i;
+const OPEN_IT = /^(?:hey\s+)?(?:nikki[,!]?\s+)?(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:open|show(?: me)?|display|pull up)\s+(?:it|that|this|that one|this one|(?:that|this|the) (?:e-?mail|mail|message))(?:\s+(?:please|again))?[?.!\s]*$/i;
+export function openIntent(text: string, today: string): Extract<Intent, { kind: "email_open" }> | null {
+  const t = text.trim();
+  if (t.length > 200 || DOING.test(t)) return null;
+  if (!OPEN_FULL.test(t) && !OPEN_IT.test(t)) return null;
+  const from = /\bfrom\s+(.+?)(?=\s+(?:in full|as it is|word for word|verbatim)\b|[?.!]|$)/i.exec(t);
+  if (from) {
+    const q = targetQuery(`${from[1]}'s email`, today);
+    if (q?.query) return { kind: "email_open", query: q.query, label: `Email ${q.who}` };
+  }
+  return { kind: "email_open", query: null, label: "That email" };
+}
+
 /** "What does the central bank email say?", "Summarise Asha's email", "Draft a reply to it saying I'll confirm Monday". */
 export function understandIntent(text: string, today: string): Extract<Intent, { kind: "email_explain" | "email_draft" }> | null {
   const t = text.trim();
@@ -205,9 +224,9 @@ function approvalAnswer(db: DB, ap: ApprovalRequest): ChatAnswer {
   };
 }
 
-/** The email Nikki showed or explained most recently in chat, for "what does it say?" and "reply to it". */
-export function lastShownEmail(db: DB): { accountId: string; threadId: string } | null {
-  const rows = db.prepare("SELECT meta FROM messages WHERE role = 'assistant' AND meta LIKE '%\"google\"%' ORDER BY created_at DESC, rowid DESC LIMIT 15").all() as { meta: string }[];
+/** Emails Nikki showed or explained most recently in chat, newest card first: for "what does it say?", "the second one". */
+export function shownEmails(db: DB): { accountId: string; threadId: string; sender: string; subject: string; date?: string | null }[] {
+  const rows = db.prepare("SELECT meta FROM messages WHERE role = 'assistant' AND meta LIKE '%\"google\"%' ORDER BY seq DESC LIMIT 15").all() as { meta: string }[];
   for (const r of rows) {
     let g: Record<string, any> | undefined;
     try {
@@ -216,23 +235,32 @@ export function lastShownEmail(db: DB): { accountId: string; threadId: string } 
       continue;
     }
     if (!g) continue;
-    if ((g.kind === "email_explain" || g.kind === "email_draft") && g.accountId && g.threadId) return { accountId: g.accountId, threadId: g.threadId };
-    if (g.kind === "email" && Array.isArray(g.items) && g.items[0]?.accountId && g.items[0]?.threadId) return { accountId: g.items[0].accountId, threadId: g.items[0].threadId };
+    if (["email_explain", "email_draft", "email_open"].includes(g.kind) && g.accountId && g.threadId) return [{ accountId: g.accountId, threadId: g.threadId, sender: g.sender ?? "", subject: g.subject ?? "" }];
+    if (g.kind === "email" && Array.isArray(g.items) && g.items.length) {
+      return g.items.filter((i: any) => i?.accountId && i?.threadId).map((i: any) => ({ accountId: i.accountId, threadId: i.threadId, sender: i.sender ?? "", subject: i.subject ?? "", date: i.date ?? null }));
+    }
   }
-  return null;
+  return [];
+}
+
+/** The email shown last, or the n-th (1-based) of the list shown last. */
+export function lastShownEmail(db: DB, pick = 1): { accountId: string; threadId: string } | null {
+  const list = shownEmails(db);
+  const e = list[Math.max(1, pick) - 1] ?? null;
+  return e ? { accountId: e.accountId, threadId: e.threadId } : null;
 }
 
 const fmtDay = (d: string, today: string) =>
   d === today ? "today" : d === addDays(today, 1) ? "tomorrow" : new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).format(new Date(`${d}T12:00:00Z`));
 
 /** Stage 1B: finds the email you mean, then explains it or drafts a reply (AI, only when you ask). */
-async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_explain" | "email_draft" }>, tz: string): Promise<ChatAnswer | null> {
+async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_explain" | "email_draft" | "email_open" }>, tz: string): Promise<ChatAnswer | null> {
   const today = localNow(tz).date;
   const accounts = usableAccounts(db, "gmail");
   if (!accounts.length) return notConnected(db);
   let target: { accountId: string; threadId: string } | null = null;
   if (intent.query === null) {
-    target = lastShownEmail(db);
+    target = lastShownEmail(db, intent.pick ?? 1);
     if (!target) return null; // nothing shown yet: "what does it say?" is the planner's question
   } else {
     const found: EmailSummary[] = [];
@@ -255,6 +283,31 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
     target = { accountId: found[0].accountId, threadId: found[0].threadId };
   }
   try {
+    if (intent.kind === "email_open") {
+      // Word for word, no AI: the latest message in the conversation, as Gmail has it.
+      const c = await getConversation(db, target.accountId, target.threadId);
+      const m = c.messages.at(-1);
+      const body = (m?.body || "(No text. Open it in Gmail to see it.)").trim();
+      const cut = body.length > 4000;
+      const head = `From: ${m?.sender ?? ""}${m?.senderEmail && m.senderEmail !== m.sender ? ` <${m.senderEmail}>` : ""}\nDate: ${m?.date ? fmtWhen(m.date, tz) : ""}\nSubject: ${c.subject}${m?.attachments.length ? `\nAttachments: ${m.attachments.map((a) => a.filename).join(", ")}` : ""}`;
+      return {
+        text: `${head}\n\n${cut ? `${body.slice(0, 4000)}\n\n[…the rest is in the Email tab]` : body}`,
+        meta: {
+          google: {
+            kind: "email_open",
+            accountId: target.accountId,
+            accountIds: [target.accountId],
+            threadId: target.threadId,
+            subject: c.subject,
+            sender: m?.sender ?? "",
+            link: c.link,
+            messages: c.messages.length,
+            fetchedAt: new Date().toISOString(),
+            source: `Gmail · shown as it is, no AI${c.messages.length > 1 ? ` · latest of ${c.messages.length} messages` : ""}`,
+          },
+        },
+      };
+    }
     if (intent.kind === "email_explain") {
       const { ref, insight } = await explainEmail(db, { ...target, question: intent.question, today });
       const lines = [`${ref.sender ? `${ref.sender}: ` : ""}“${ref.subject}”`, insight.summary];
@@ -366,6 +419,8 @@ export function freeIntent(text: string, today: string, workStart = "09:00", wor
 export function detectIntent(text: string, today: string, opts: { workStart?: string; workEnd?: string } = {}): Intent | null {
   if (text.length > 300) return null;
   if (ACCESS.test(text)) return { kind: "access" };
+  const open = openIntent(text, today);
+  if (open) return open;
   const understand = understandIntent(text, today);
   if (understand) return understand;
   const email = emailIntent(text, today);
@@ -400,7 +455,7 @@ const fmtWhen = (iso: string | null, tz: string) => {
 export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<ChatAnswer | null> {
   const today = localNow(tz).date;
   if (intent.kind === "access") return accessAnswer(db);
-  if (intent.kind === "email_explain" || intent.kind === "email_draft") return understandAnswer(db, intent, tz);
+  if (intent.kind === "email_explain" || intent.kind === "email_draft" || intent.kind === "email_open") return understandAnswer(db, intent, tz);
   if (intent.kind === "email") {
     const accounts = usableAccounts(db, "gmail");
     if (!accounts.length) return notConnected(db);
