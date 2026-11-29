@@ -116,6 +116,22 @@ export function GoogleCard({ g, tz, actions }: { g: Any; tz: string; actions: Ap
       </div>
     );
   }
+  if (g.kind === "email_open") {
+    return (
+      <div className="g-card">
+        <p className="g-source small muted">
+          {g.source} ·{" "}
+          <button className="link" onClick={() => openEmailThread(actions, g.accountId, g.threadId)}>open in the Email tab</button>
+          {g.link && (
+            <>
+              {" · "}
+              <a className="link" href={g.link} target="_blank" rel="noreferrer">open in Gmail</a>
+            </>
+          )}
+        </p>
+      </div>
+    );
+  }
   if (g.kind === "email_draft" && g.draft) {
     return (
       <div className="g-card">
