@@ -1,6 +1,6 @@
 import type { DB } from "../db.js";
 import { currentPlan } from "../db.js";
-import { addDays, localNow, weekdayOf } from "../time.js";
+import { addDays, localNow, localToUtc, weekdayOf } from "../time.js";
 import { listSpaces } from "../system/spaces.js";
 import { listGoogleAccounts, usableAccounts } from "./accounts.js";
 import { eventsBetween, STALE_MS, syncGoogleCalendar, UNAVAILABLE_RETRY_MS } from "./calendarSync.js";
@@ -208,6 +208,20 @@ export function understandIntent(text: string, today: string): Extract<Intent, {
   return { kind: "email_explain", query: q.query, question: t, label: q.who ? `Email ${q.who}` : q.query ? "Your latest email" : "That email" };
 }
 
+/**
+ * Gmail reads after:/before: dates as midnight US Pacific time, so "today" in India could still be tomorrow there and
+ * find nothing. Dates are turned into exact moments (seconds since 1970) at midnight in your own time zone.
+ */
+export function gmailDates(query: string, tz: string): string {
+  return query.replace(/\b(after|before|older|newer):(\d{4})[/-](\d{1,2})[/-](\d{1,2})\b/gi, (m, op: string, y: string, mo: string, d: string) => {
+    const date = `${y}-${mo.padStart(2, "0")}-${d.padStart(2, "0")}`;
+    const at = localToUtc(date, "00:00", tz).getTime();
+    if (!Number.isFinite(at)) return m;
+    const word = /^(after|newer)$/i.test(op) ? "after" : "before";
+    return `${word}:${Math.floor(at / 1000)}`;
+  });
+}
+
 function notConnected(db: DB): ChatAnswer {
   const waiting = listGoogleAccounts(db).find((a) => a.status === "needs_reconnect");
   return {
@@ -267,7 +281,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
     const errors: string[] = [];
     for (const a of accounts.slice(0, 3)) {
       try {
-        found.push(...(await searchEmail(db, { accountId: a.id, query: intent.query, limit: 3 })).threads);
+        found.push(...(await searchEmail(db, { accountId: a.id, query: gmailDates(intent.query, tz), limit: 3 })).threads);
       } catch (e) {
         if (e instanceof GoogleError && e.approval) return approvalAnswer(db, e.approval);
         errors.push(`${a.email}: ${(e as Error).message}`);
@@ -469,7 +483,7 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
     let searchUrl = "";
     for (const a of accounts.slice(0, 3)) {
       try {
-        const r = await searchEmail(db, { accountId: a.id, query: intent.query, limit: intent.limit });
+        const r = await searchEmail(db, { accountId: a.id, query: gmailDates(intent.query, tz), limit: intent.limit });
         results.push(...r.threads);
         omitted.push(...r.omitted);
         estimate += r.estimate ?? 0;
