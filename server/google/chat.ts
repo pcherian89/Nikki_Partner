@@ -29,6 +29,21 @@ export type Intent =
 const ASK = /^(?:hey\s+nikki[,!]?\s+|nikki[,!]?\s+)?(?:please\s+)?(?:can you\s+|could you\s+|would you\s+)?(?:show|find|search|list|get|check|look|pull up|bring up|open|give me|tell me|any|what|what's|whats|which|did|have|has|do i|are there|is there|is anything|latest|recent|unread|how many|who)\b/i;
 const DOING = /^(?:please\s+)?(?:write|draft|reply|respond|send|forward|compose|email|mail|archive|delete|label|move|mark|schedule|add|create|book|set up|cancel|reschedule|block|plan|remind)\b/i;
 
+/** "Email from the bank", "Latest mail from Asha", "Emails about the venue": a look-up written as a noun phrase. */
+const NOUN_ASK = /^(?:(?:the|my)\s+)?(?:(?:latest|last|recent|newest|new|unread|important|any)\s+)*(?:e-?mails?|mails?|messages?)\s+(?:from|by|about|regarding|re|on|with|today|yesterday|this|last)\b/i;
+/** "Central Bank's last email", "pull up Asha's emails": the sender comes before the word email. */
+function possessive(t: string): RegExpExecArray | null {
+  const core = t
+    .trim()
+    .replace(/^(?:hey\s+)?(?:nikki[,!]?\s+)?(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?/i, "")
+    .replace(/^(?:pull up|bring up|show|find|get|open|see|check|read|give)\s+(?:me\s+)?/i, "")
+    .replace(/^(?:what(?:'s| is| was)|which is|who sent)\s+/i, "")
+    .replace(/^the\s+/i, "");
+  const m = /^([A-Za-z0-9][\w.&@'’-]*(?:\s+[A-Za-z0-9][\w.&@'’-]*){0,3}?)\s+(?:(?:last|latest|most recent|newest|recent|new|unread)\s+)?(?:e-?mails?|mails?|messages?)\s*(?:please)?\s*[?.!]*$/i.exec(core);
+  if (!m || /^(?:my|our|your|me|a|an|any|all|new|unread|important|starred|latest|last|recent|newest|most recent|the|this|that|these|those)$/i.test(m[1].trim())) return null;
+  if (/^(?:my|our|your|me)\b/i.test(m[1])) return null;
+  return m;
+}
 const EMAIL_WORD = /\b(e-?mails?|mails?|inbox|gmail|messages? from)\b|\b(?:have i|did i|i)\s+(?:received|receive|get|got|gotten)\b|\banything new\b|\bnew messages?\b|\b(?:heard|anything) from\b|\b(?:sent|wrote|emailed|messaged) me\b/i;
 const CAL_WORD = /\b(schedule|calendar|meetings?|events?|appointments?|agenda|calls?|busy|booked|happening|free|available|availability)\b|\bwhat(?:'s| is)? on\b|\bwhats on\b|\bmy day\b|\bplans? (?:for|today|tomorrow)\b/i;
 const PRONOUN_PERSON = /^(?:this|that|the) (?:person|guy|lady|man|woman|sender|client|one)$|^(?:him|her|them|someone|somebody|anyone|they)$/i;
@@ -46,21 +61,28 @@ const STOP_TAIL = /\s+(?:today|yesterday|this week|last week|this month|recently
 /** Builds a Gmail search from plain words. Returns null when the text isn't an email lookup. */
 export function emailIntent(text: string, today: string): Extract<Intent, { kind: "email" | "clarify" }> | null {
   const t = text.trim();
-  if (!EMAIL_WORD.test(t) || DOING.test(t) || !(ASK.test(t) || /\?\s*$/.test(t))) return null;
+  if (!EMAIL_WORD.test(t) || (DOING.test(t) && !NOUN_ASK.test(t)) || !(ASK.test(t) || NOUN_ASK.test(t) || /\?\s*$/.test(t))) return null;
   const parts: string[] = [];
   const said: string[] = [];
   const lower = t.toLowerCase();
   const fromM = /\b(?:from|by|sent by)\s+([\w.+-]+@[\w-]+(?:\.[\w-]+)+|[^?.,!]+?)(?=\s+(?:about|regarding|re|on|related|concerning|mentioning|this|last|today|yesterday|in|since|that|which|with|to)\b|[?.,!]|$)/i.exec(t);
   // "Did Ravi email me…", "Has Asha written to me…", "Anything Ravi sent me…"
   const byM = fromM ? null : /\b(?:did|has|have)\s+([\w.+-]+@[\w-]+(?:\.[\w-]+)+|[A-Za-z][\w'-]*(?:\s+[A-Z][\w'-]*)?)\s+(?:e-?mail(?:ed)?|mail(?:ed)?|messaged?|written|wrote|sent|replied|got back)\b(?:\s+(?:to\s+)?me)?/i.exec(t);
-  const fromWho = fromM ?? (byM && !/^(i|you|we|anyone|anybody|someone|somebody|they|he|she|it)$/i.test(byM[1]) ? byM : null);
+  // "Central Bank's last email", "pull up Asha's emails", "central banks latest mail"
+  const ownM = fromM || byM ? null : possessive(t);
+  const fromWho = fromM ?? (byM && !/^(i|you|we|anyone|anybody|someone|somebody|they|he|she|it)$/i.test(byM[1]) ? byM : null) ?? (ownM && !/^(my|our|your|the|a|an|any|all|new|unread|important|starred|latest|last|recent)$/i.test(ownM[1].trim()) ? ownM : null);
   if (fromWho && !/^(me|myself)$/i.test(fromWho[1].trim())) {
     const fromM = fromWho;
-    const who = fromM[1].replace(/^(?:my)\s+/i, "").trim();
+    const who = fromM[1].replace(/^(?:my|the)\s+/i, "").trim();
     if (PRONOUN_PERSON.test(who)) return { kind: "clarify", text: "Who do you mean? Tell me their name or email address, for example: “latest email from Asha”." };
-    if (who) {
-      parts.push(`from:${quote(who)}`);
-      said.push(`from ${who}`);
+    if (who && fromWho === ownM && !/['’]s$|s['’]$/.test(who) && /[a-z]{3,}s$/i.test(who)) {
+      // "central banks last email": the s may be a possessive, so look for both spellings.
+      const one = who.slice(0, -1);
+      parts.push(`{from:${quote(who)} from:${quote(one)}}`);
+      said.push(`from ${one}`);
+    } else if (who) {
+      parts.push(`from:${quote(who.replace(/['’]s$|['’]$/, ""))}`);
+      said.push(`from ${who.replace(/['’]s$|['’]$/, "")}`);
     }
   }
   const toM = /\b(?:i sent|sent)\s+to\s+([^?.,!]+?)(?=\s+(?:about|regarding|on|this|last|today|yesterday)\b|[?.,!]|$)/i.exec(t);
