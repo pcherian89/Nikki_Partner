@@ -241,6 +241,11 @@ async function post(o: CallOpts, body: Record<string, unknown>, accessToken: str
     accept: "application/json, text/event-stream",
     "mcp-protocol-version": versionFor(o.product),
   };
+  // Protocol 2026-07-28 routes on headers that must repeat the body exactly: the method, and the tool's name.
+  // Google rejects a request without them ("Header mismatch"). Older versions ignore them.
+  if (typeof body.method === "string") headers["mcp-method"] = body.method;
+  const name = (body.params as { name?: unknown } | undefined)?.name;
+  if (typeof name === "string") headers["mcp-name"] = /^[\x21-\x7e]+$/.test(name) ? name : `=?base64?${Buffer.from(name).toString("base64")}?=`;
   const sid = sessions.get(`${o.accountId}:${o.product}`);
   if (sid) headers["mcp-session-id"] = sid;
   try {
@@ -264,7 +269,7 @@ async function initialize(o: CallOpts, accessToken: string) {
 }
 
 const needsHandshake = (status: number, msg: Record<string, any> | null) =>
-  /session|initiali[sz]e/i.test(JSON.stringify(msg?.error ?? "")) || (status === 400 && !msg?.result);
+  msg?.error?.code !== -32020 && (/session|initiali[sz]e/i.test(JSON.stringify(msg?.error ?? "")) || (status === 400 && !msg?.result));
 
 /**
  * Calls one read tool and returns its structured result. Throws GoogleError with a plain message on any problem.
@@ -343,6 +348,7 @@ export async function callReadTool(o: CallOpts, answer?: { requestState: string;
     countCall(o.db, o.product, true);
     const text = plainGoogleMessage(msg.error.message ?? msg.error);
     if (/MissingRequiredClientCapability|elicitation/i.test(text)) throw new GoogleError("Google asked for an approval step that reading never needs, so Nikki stopped.", "approval_needed", 409);
+    if (msg.error.code === -32020) console.error(`[google] ${o.product} ${o.tool}: header mismatch: ${text}`);
     throw new GoogleError(`Google couldn't do that: ${text}`, "server");
   }
   const result = msg.result ?? {};
