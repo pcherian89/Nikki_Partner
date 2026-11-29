@@ -414,6 +414,8 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
         const answer = await answerIntent(db, intent, input.timezone);
         if (answer) {
           addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+          const g = (answer.meta as { google?: Record<string, unknown> }).google;
+          if (g?.kind === "approval") g.retryText = input.text; // asked again automatically after your tap
           const message = addMessage(db, { role: "assistant", text: answer.text, meta: { kind: input.kind, ...answer.meta } as ChatMessage["meta"] });
           return { message, proposal: null };
         }

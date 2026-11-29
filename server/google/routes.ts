@@ -12,7 +12,8 @@ import { disconnectGoogle, finishConnect, googleAccount, listGoogleAccounts, rem
 import { overlappingFeeds, syncGoogleCalendar } from "./calendarSync.js";
 import { googleSetup } from "./config.js";
 import { checkGmail, forgetGmailCache, getConversation, searchEmail } from "./gmail.js";
-import { callsToday, GoogleError } from "./mcp.js";
+import { answerApproval, callsToday, GoogleError, pendingApproval } from "./mcp.js";
+import { accessToken } from "./accounts.js";
 import { confirmKeySaved, recoveryStatus, runRestoreCheck } from "./recovery.js";
 
 /** Stage 1A routes. Everything under /api needs sign-in; only the Google callback (/oauth/google/callback) doesn't,
@@ -32,7 +33,9 @@ const rebuild = () => {
 
 type Handler = (req: Request, res: Response) => unknown | Promise<unknown>;
 const h = (fn: Handler) => (req: Request, res: Response, next: NextFunction) =>
-  Promise.resolve(fn(req, res)).catch((e) => next(e instanceof GoogleError ? new UserFacingError(e.message, e.status, `google_${e.code}`) : e));
+  Promise.resolve(fn(req, res)).catch((e) =>
+    next(e instanceof GoogleError ? new UserFacingError(e.message, e.status, `google_${e.code}`, undefined, e.approval ? { approval: e.approval } : undefined) : e),
+  );
 function parse<T extends z.ZodTypeAny>(schema: T, body: unknown): z.infer<T> {
   const r = schema.safeParse(body);
   if (!r.success) throw new UserFacingError("Invalid request.", 400, "invalid", r.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`));
@@ -146,6 +149,23 @@ googleRouter.patch("/api/google/accounts/:id", h(async (req, res) => {
     if (a.status === "connected") await syncGoogleCalendar(db(), a.id, tz());
   }
   res.json(status());
+}));
+
+// ---------- Google's approval questions ----------
+// Google asks before it shares email content with an AI assistant. Only the signed-in person's tap answers it, with
+// one of the choices Google offered; Nikki never answers on its own. Reading stays read-only either way.
+googleRouter.post("/api/google/approvals/:id", h(async (req, res) => {
+  personalOnly(req);
+  const body = parse(z.object({ choice: z.string().regex(/^[A-Z_]{3,40}$/) }), req.body);
+  const id = String(req.params.id);
+  const ap = pendingApproval(id);
+  if (!ap) throw new UserFacingError("This approval has expired. Ask your question again.", 410, "approval_expired");
+  const d = db();
+  const acc = googleAccount(d, ap.accountId);
+  if (!acc || acc.status !== "connected") throw new UserFacingError("That account isn't connected.", 409, "not_connected");
+  const r = await answerApproval({ db: d, id, choice: body.choice, token: (force) => accessToken(d, ap.accountId, force) });
+  logActivity(d, "user", r.allowed ? "google.approval_allowed" : "google.approval_declined", ap.accountId, { tool: ap.tool, choice: body.choice }, acc.spaceId);
+  res.json({ ok: true, allowed: r.allowed });
 }));
 
 // ---------- email (read-only) ----------

@@ -26,6 +26,7 @@ const { makeBackup } = await import("../system/backup.js");
 const { setGoogleFetch, callReadTool, READ_TOOLS } = await import("../google/mcp.js");
 const accounts = await import("../google/accounts.js");
 const { detectIntent } = await import("../google/chat.js");
+const { forgetGmailCache } = await import("../google/gmail.js");
 const { convertEvent } = await import("../google/calendarSync.js");
 const { listActivity } = await import("../system/activity.js");
 const { listTools } = await import("../agents/tools.js");
@@ -47,6 +48,8 @@ const google = {
   oddShapes: false,
   allHeld: false,
   wrapped: false,
+  elicit: false,
+  elicitCalls: [] as Record<string, any>[],
   sendSupported: true,
   versionsSeen: [] as string[],
   tools: [] as string[],
@@ -89,8 +92,19 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
   }
   google.tools.push(name);
   const reply = (result: unknown) => json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: JSON.stringify(result) }] } });
-  if (url.pathname === "/gmail/mcp/v1self") {
+  const reply2 = (result: unknown) => json({ jsonrpc: "2.0", id: rpc.id, result });
+  if (url.pathname === "/gmail/mcp/v1" || url.pathname === "/gmail/mcp/v1self") {
     if (name === "list_labels") return reply({ labels: [{ labelId: "INBOX", name: "INBOX", threadsUnread: 4 }] });
+    if (name === "search_threads" && google.elicit) {
+      const p = rpc.params;
+      google.elicitCalls.push(p);
+      if (!p.inputResponses) {
+        return reply2({ resultType: "input_required", requestState: JSON.stringify({ elicitationId: "e1", requestBinding: JSON.stringify(p.arguments) }), inputRequests: { approval_choice: { method: "elicitation/create", params: { mode: "form", message: "**Nikki** wants to read your email.", requestedSchema: { type: "object", required: ["approval_choice"], properties: { approval_choice: { type: "string", title: "Allow Nikki to read pothen.test@gmail.com?", enum: ["ALLOW_ONCE", "ALLOW_OWNER_ALWAYS", "DENY_ONCE"], enumNames: ["Allow once", "Always allow for this account", "Don't allow"] } } } } } } });
+      }
+      assert.equal(JSON.parse(JSON.parse(p.requestState).requestBinding).query, p.arguments.query, "same arguments on the retry");
+      const choice = p.inputResponses.approval_choice?.content?.approval_choice;
+      if (choice === "DENY_ONCE") return reply2({ resultType: "complete", isError: true, content: [{ type: "text", text: "Action canceled. The user declined the confirmation request." }] });
+    }
     if (name === "search_threads") {
       const thread = (id: string, from: string, subject: string, date: string, labels: string[]) => ({ id, viewUrl: `https://mail.google.com/mail/u/0/#all/${id}`, messageCount: 1, messages: [{ id: `m${id}`, sender: from, subject, date, snippet: "Hello there", labelIds: labels, toRecipients: ["pothen.test@gmail.com"] }] });
       // An SSE answer, as Streamable HTTP servers may send.
@@ -478,6 +492,46 @@ test("Gmail answers still work when Google's reply uses unexpected shapes (filte
     google.oddShapes = false;
     google.allHeld = false;
     google.wrapped = false;
+  }
+});
+
+test("Google's approval question: shown to you with Google's choices, answered only by your tap, then emails appear", async () => {
+  google.elicit = true;
+  google.elicitCalls = [];
+  forgetGmailCache();
+  try {
+    const r = await api("POST", "/api/messages", { text: "Show me my emails." });
+    const m = r.json.state.messages.at(-1);
+    assert.equal(m.meta.google.kind, "approval", m.text);
+    const ap = m.meta.google.approval;
+    assert.deepEqual(ap.options.map((o: any) => o.label), ["Allow once", "Always allow for this account", "Don't allow"]);
+    assert.equal(m.meta.google.retryText, "Show me my emails.");
+    assert.equal(google.elicitCalls.length, 1, "Nikki asked once and never answered by itself");
+    assert.deepEqual(google.elicitCalls[0]._meta["io.modelcontextprotocol/clientCapabilities"], { elicitation: { form: {} } });
+    assert.ok(!JSON.stringify(m).includes("requestState") && !JSON.stringify(m).includes("requestBinding"), "Google's state stays on the server");
+    // Only a choice Google offered is accepted; unknown questions have expired.
+    assert.equal((await api("POST", `/api/google/approvals/${ap.id}`, { choice: "ALLOW_TOOL_ALWAYS" })).status, 400);
+    assert.equal((await api("POST", "/api/google/approvals/nope", { choice: "ALLOW_ONCE" })).status, 410);
+    const ok = await api("POST", `/api/google/approvals/${ap.id}`, { choice: "ALLOW_ONCE" });
+    assert.deepEqual(ok.json, { ok: true, allowed: true });
+    const retry = google.elicitCalls[1];
+    assert.deepEqual(retry.inputResponses, { approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } } });
+    assert.deepEqual(retry.arguments, google.elicitCalls[0].arguments, "byte-identical arguments");
+    assert.equal(typeof retry.requestState, "string");
+    // Your question is answered from what Google just released, without asking Google again.
+    const again = await api("POST", "/api/messages", { text: "Show me my emails." });
+    assert.equal(again.json.state.messages.at(-1).meta.google.items.length, 2, again.json.state.messages.at(-1).text);
+    assert.equal(google.elicitCalls.length, 2);
+    assert.equal((await api("POST", `/api/google/approvals/${ap.id}`, { choice: "ALLOW_ONCE" })).status, 410, "an answer can't be replayed");
+    const act = listActivity(db(), 50).map((a: any) => a.kind);
+    assert.ok(act.includes("google.approval_allowed"));
+    // "Don't allow": nothing read.
+    const r2 = await api("POST", "/api/messages", { text: "Any emails from Asha today?" });
+    const ap2 = r2.json.state.messages.at(-1).meta.google.approval;
+    const no = await api("POST", `/api/google/approvals/${ap2.id}`, { choice: "DENY_ONCE" });
+    assert.deepEqual(no.json, { ok: true, allowed: false });
+  } finally {
+    google.elicit = false;
   }
 });
 

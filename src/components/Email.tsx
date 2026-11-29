@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { api } from "../api";
+import { api, ApiError } from "../api";
+import { GoogleApproval } from "./GoogleCards";
 import type { AppActions } from "../App";
 import type { AppState } from "../../shared/types";
 
@@ -41,6 +42,7 @@ export function EmailView({ state, actions }: { state: AppState; actions: AppAct
   const [text, setText] = useState("");
   const [res, setRes] = useState<Any | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [approval, setApproval] = useState<Any | null>(null);
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState<{ accountId: string; threadId: string } | null>(pending);
   const [accounts, setAccounts] = useState<Any[]>([]);
@@ -62,10 +64,12 @@ export function EmailView({ state, actions }: { state: AppState; actions: AppAct
       if (!accountId) return;
       setLoading(true);
       setErr(null);
+      setApproval(null);
       try {
         setRes(await api<Any>("GET", `/api/google/email/search?accountId=${encodeURIComponent(accountId)}&q=${encodeURIComponent(q)}&limit=25${fresh ? "&fresh=1" : ""}`));
       } catch (e) {
-        setErr((e as Error).message);
+        if (e instanceof ApiError && e.data?.approval) setApproval(e.data.approval);
+        else setErr((e as Error).message);
       } finally {
         setLoading(false);
       }
@@ -119,6 +123,7 @@ export function EmailView({ state, actions }: { state: AppState; actions: AppAct
             ))}
           </div>
           {err && <p className="error-text small">{err}</p>}
+          {approval && <GoogleApproval approval={approval} onDone={(allowed) => allowed && search(query)} />}
           {loading && !res && <p className="muted small">Fetching from Gmail…</p>}
           {res && (
             <>
@@ -167,11 +172,15 @@ function fmtAgo(iso: string) {
 function Conversation({ open, tz, onBack }: { open: { accountId: string; threadId: string }; tz: string; onBack: () => void }) {
   const [c, setC] = useState<Any | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [approval, setApproval] = useState<Any | null>(null);
+  const [round, setRound] = useState(0);
   useEffect(() => {
+    setErr(null);
+    setApproval(null);
     api<Any>("GET", `/api/google/email/${encodeURIComponent(open.accountId)}/threads/${encodeURIComponent(open.threadId)}`)
       .then(setC)
-      .catch((e) => setErr((e as Error).message));
-  }, [open.accountId, open.threadId]);
+      .catch((e) => (e instanceof ApiError && e.data?.approval ? setApproval(e.data.approval) : setErr((e as Error).message)));
+  }, [open.accountId, open.threadId, round]);
   return (
     <div className="page email-page">
       <div className="row gap center-y wrap email-thread-head">
@@ -183,7 +192,8 @@ function Conversation({ open, tz, onBack }: { open: { accountId: string; threadI
         )}
       </div>
       {err && <div className="card"><p className="error-text small">{err}</p></div>}
-      {!c && !err && <div className="card"><p className="muted small">Opening from Gmail…</p></div>}
+      {approval && <div className="card"><GoogleApproval approval={approval} onDone={(allowed) => allowed && setRound((r) => r + 1)} /></div>}
+      {!c && !err && !approval && <div className="card"><p className="muted small">Opening from Gmail…</p></div>}
       {c && (
         <div className="card">
           <h1 className="h3 mail-thread-subject">{c.subject}</h1>

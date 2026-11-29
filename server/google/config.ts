@@ -35,7 +35,9 @@ export const endpoints = () => {
     revoke: t ? `${t}/revoke` : "https://oauth2.googleapis.com/revoke",
     // Self-mode toolsets: they leave out the tools that always need an interactive approval (send, reply, forward,
     // delete event). Nikki only ever calls the read tools listed in mcp.ts, whatever the server offers.
-    gmailMcp: t ? `${t}/gmail/mcp/v1self` : "https://gmailmcp.googleapis.com/mcp/v1self",
+    // Gmail: Google's main endpoint, which supports its approval questions (v1self withholds all email content).
+    // Still read-only: Nikki's sign-in only has gmail.readonly, and only read tools can be called.
+    gmailMcp: t ? `${t}/gmail/mcp/v1` : "https://gmailmcp.googleapis.com/mcp/v1",
     calendarMcp: t ? `${t}/calendar/mcp/v1self` : "https://calendarmcp.googleapis.com/mcp/v1self",
   };
 };

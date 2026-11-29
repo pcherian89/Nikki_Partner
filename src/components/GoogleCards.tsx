@@ -1,4 +1,6 @@
+import { useState } from "react";
 import type { AppActions } from "../App";
+import { api, ApiError } from "../api";
 import { fmtMailDate, openEmailThread } from "./Email";
 
 /** Chat cards for email and calendar answers (Phase 1A): the facts, their source, and how fresh they are. */
@@ -94,6 +96,14 @@ export function GoogleCard({ g, tz, actions }: { g: Any; tz: string; actions: Ap
       </div>
     );
   }
+  if (g.kind === "approval" && g.approval) {
+    return (
+      <div className="g-card">
+        <GoogleApproval approval={g.approval} onDone={(allowed) => allowed && g.retryText && actions.send(g.retryText)} />
+        <p className="g-source small muted">{g.source}</p>
+      </div>
+    );
+  }
   if (g.kind === "access" || g.kind === "notice") {
     return (
       <div className="g-card">
@@ -104,4 +114,63 @@ export function GoogleCard({ g, tz, actions }: { g: Any; tz: string; actions: Ap
     );
   }
   return null;
+}
+
+/**
+ * Google's own permission question, with Google's own choices. Only your tap answers Google; Nikki never answers for
+ * you. Whatever you choose, Nikki stays read-only (no sending, deleting, labelling or marking as read).
+ */
+export function GoogleApproval({ approval, onDone }: { approval: Any; onDone: (allowed: boolean) => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const choose = async (value: string, label: string) => {
+    setBusy(value);
+    setErr(null);
+    try {
+      const r = await api<{ ok: boolean; allowed: boolean }>("POST", `/api/google/approvals/${encodeURIComponent(approval.id)}`, { choice: value });
+      setDone(r.allowed ? `You chose “${label}”. Reading your email now…` : `You chose “${label}”. Nothing was read.`);
+      onDone(r.allowed);
+    } catch (e) {
+      setErr(e instanceof ApiError && e.status === 410 ? "This question has expired. Ask again and Google will ask once more." : (e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const deny = (v: string) => v === "DENY_ONCE";
+  return (
+    <div className="g-approval" role="group" aria-label="Google is asking for your permission">
+      <p className="label">Google asks</p>
+      <p className="g-approval-title">{approval.title}</p>
+      {approval.message && <GoogleText text={approval.message} />}
+      {done ? (
+        <p className="small">{done}</p>
+      ) : (
+        <div className="row gap wrap">
+          {approval.options.map((o: Any) => (
+            <button key={o.value} className={`btn small ${deny(o.value) ? "" : o.value === "ALLOW_ONCE" ? "primary" : ""}`} disabled={!!busy} onClick={() => choose(o.value, o.label)}>
+              {busy === o.value ? "…" : o.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {err && <p className="small error-text">{err}</p>}
+      <p className="small muted">Your choice goes straight to Google. Either way Nikki can only read: it can’t send, delete, label or mark email as read.</p>
+    </div>
+  );
+}
+
+/** Google writes its question in simple Markdown: paragraphs and **bold**. Rendered as text, never as HTML. */
+function GoogleText({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/\n{2,}/).map((para, i) => (
+        <p key={i} className="small muted g-approval-msg">
+          {para.split(/(\*\*[^*]+\*\*)/).map((part, j) =>
+            /^\*\*[^*]+\*\*$/.test(part) ? <strong key={j}>{part.slice(2, -2)}</strong> : part.replace(/\*\*/g, ""),
+          )}
+        </p>
+      ))}
+    </>
+  );
 }
