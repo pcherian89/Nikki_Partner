@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "../api";
 import { GoogleApproval } from "./GoogleCards";
+import { EmailDraftView, EmailInsightView } from "./EmailAI";
 import type { AppActions } from "../App";
 import type { AppState } from "../../shared/types";
 
@@ -87,7 +88,7 @@ export function EmailView({ state, actions }: { state: AppState; actions: AppAct
     search(q);
   };
 
-  if (open) return <Conversation open={open} tz={tz} onBack={() => setOpen(null)} />;
+  if (open) return <Conversation open={open} tz={tz} actions={actions} onBack={() => setOpen(null)} />;
 
   return (
     <div className="page email-page">
@@ -169,8 +170,29 @@ function fmtAgo(iso: string) {
   return s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
 }
 
-function Conversation({ open, tz, onBack }: { open: { accountId: string; threadId: string }; tz: string; onBack: () => void }) {
+function Conversation({ open, tz, actions, onBack }: { open: { accountId: string; threadId: string }; tz: string; actions: AppActions; onBack: () => void }) {
   const [c, setC] = useState<Any | null>(null);
+  // Stage 1B: explain this email or draft a reply, only when you tap.
+  const [ai, setAi] = useState<{ busy: "explain" | "draft" | null; insight?: Any; today?: string; draft?: Any; err?: string | null }>({ busy: null });
+  const base = `/api/google/email/${encodeURIComponent(open.accountId)}/threads/${encodeURIComponent(open.threadId)}`;
+  const explain = async () => {
+    setAi((s) => ({ ...s, busy: "explain", err: null }));
+    try {
+      const r = await api<Any>("POST", `${base}/explain`, {});
+      setAi((s) => ({ ...s, busy: null, insight: r.insight, today: r.today }));
+    } catch (e) {
+      setAi((s) => ({ ...s, busy: null, err: (e as Error).message }));
+    }
+  };
+  const draft = async (instruction: string) => {
+    setAi((s) => ({ ...s, busy: "draft", err: null, draft: undefined }));
+    try {
+      const r = await api<Any>("POST", `${base}/draft`, instruction ? { instruction } : {});
+      setAi((s) => ({ ...s, busy: null, draft: r.draft }));
+    } catch (e) {
+      setAi((s) => ({ ...s, busy: null, err: (e as Error).message }));
+    }
+  };
   const [err, setErr] = useState<string | null>(null);
   const [approval, setApproval] = useState<Any | null>(null);
   const [round, setRound] = useState(0);
@@ -194,6 +216,28 @@ function Conversation({ open, tz, onBack }: { open: { accountId: string; threadI
       {err && <div className="card"><p className="error-text small">{err}</p></div>}
       {approval && <div className="card"><GoogleApproval approval={approval} onDone={(allowed) => allowed && setRound((r) => r + 1)} /></div>}
       {!c && !err && !approval && <div className="card"><p className="muted small">Opening from Gmail…</p></div>}
+      {c && (
+        <div className="card email-ai-card">
+          <p className="label">Nikki's help</p>
+          {!ai.insight && (
+            <div className="row gap wrap">
+              <button className="btn small primary" onClick={explain} disabled={!!ai.busy}>
+                {ai.busy === "explain" ? "Reading…" : "What does this say?"}
+              </button>
+              {!ai.draft && (
+                <button className="btn small" onClick={() => draft("")} disabled={!!ai.busy}>
+                  {ai.busy === "draft" ? "Writing…" : "Draft a reply"}
+                </button>
+              )}
+            </div>
+          )}
+          {ai.insight && <EmailInsightView insight={ai.insight} subject={c.subject} sender={c.messages[0]?.sender ?? ""} today={ai.today} actions={actions} onDraft={!ai.draft ? draft : undefined} />}
+          {ai.busy === "draft" && ai.insight && <p className="small muted">Writing…</p>}
+          {ai.draft && <EmailDraftView draft={ai.draft} link={c.link} />}
+          {ai.err && <p className="error-text small">{ai.err}</p>}
+          <p className="small muted">Nikki's AI reads this email only when you tap, and nothing is changed in Gmail.</p>
+        </div>
+      )}
       {c && (
         <div className="card">
           <h1 className="h3 mail-thread-subject">{c.subject}</h1>
