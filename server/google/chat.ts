@@ -791,7 +791,7 @@ export async function composeAnswer(db: DB, o: { to: string; about: string; acco
           subject: d.subject,
           sender: "",
           link: null,
-          draft: { to: d.to, subject: d.subject, body: d.body, from: acc.email, draftId: d.id },
+          draft: { to: d.to, subject: d.subject, body: d.body, from: acc.email, draftId: d.id, gmailAllowed: d.gmailAllowed },
           fetchedAt: new Date().toISOString(),
           source: `Written by Nikki's AI · from ${acc.email ?? accountName(acc)} · not sent · nothing changed in Gmail`,
         },

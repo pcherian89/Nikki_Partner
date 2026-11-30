@@ -55,6 +55,8 @@ export function AccountsCard({ actions }: { actions: AppActions }) {
     const g = q.get("google");
     if (!g) return;
     if (g === "connected") setBanner({ ok: true, text: "Connected. Nikki is reading your calendar now; email search is ready." });
+    else if (g === "drafts") setBanner({ ok: true, text: "Done. Drafts now have a “Save to Gmail Drafts” button for this account. Nikki never sends them." });
+    else if (g === "drafts_declined") setBanner({ ok: false, text: "Saving drafts wasn’t ticked on Google’s screen, so drafts stay in Nikki. Everything else works as before." });
     else setBanner({ ok: false, text: REASONS[q.get("reason") ?? ""] ?? "Google sign-in didn't finish, so nothing was connected." });
     q.delete("google");
     q.delete("reason");
@@ -99,7 +101,7 @@ export function AccountsCard({ actions }: { actions: AppActions }) {
     <section className="card accounts-card" id="accounts">
       {modal}
       <h2 className="h3">Accounts</h2>
-      <p className="muted small">Let Nikki read your Gmail and Google Calendar. Read-only: Nikki can’t send, delete or change anything there. With more than one account, Nikki searches them all and says which account each email came from; name an account in chat (“in my Revivo account”) to look in just that one.</p>
+      <p className="muted small">Let Nikki read your Gmail and Google Calendar. Nikki can’t send, delete or change anything there; it can save drafts to Gmail only in an account where you allow it. With more than one account, Nikki searches them all and says which account each email came from; name an account in chat (“in my Revivo account”) to look in just that one.</p>
       {banner && (
         <p className={`account-banner ${banner.ok ? "ok" : "warn"}`} role="status">
           {banner.text}
@@ -114,7 +116,7 @@ export function AccountsCard({ actions }: { actions: AppActions }) {
       {live.length > 0 && (
         <ul className="account-list">
           {live.map((a: Any) => (
-            <AccountRow key={a.id} a={a} st={st} busy={busy} call={call} onReconnect={() => connect({ accountId: a.id })} />
+            <AccountRow key={a.id} a={a} st={st} busy={busy} call={call} onReconnect={() => connect({ accountId: a.id })} onAllowDrafts={() => connect({ accountId: a.id, drafts: true })} />
           ))}
         </ul>
       )}
@@ -148,7 +150,7 @@ export function AccountsCard({ actions }: { actions: AppActions }) {
   );
 }
 
-function AccountRow({ a, st, busy, call, onReconnect }: { a: Any; st: Any; busy: string | null; call: Any; onReconnect: () => void }) {
+function AccountRow({ a, st, busy, call, onReconnect, onAllowDrafts }: { a: Any; st: Any; busy: string | null; call: Any; onReconnect: () => void; onAllowDrafts: () => void }) {
   const s = STATUS[a.status] ?? { text: a.status, tone: "muted" };
   const space = st.spaces.find((x: Any) => x.id === a.spaceId)?.name ?? a.spaceId;
   const [sel, setSel] = useState<string[]>(a.calendars.filter((c: Any) => c.selected).map((c: Any) => c.id));
@@ -171,7 +173,8 @@ function AccountRow({ a, st, busy, call, onReconnect }: { a: Any; st: Any; busy:
       </div>
       <p className="small muted account-meta">
         Personal Google account · {space} space
-        {a.services.length > 0 && ` · ${a.services.map((x: string) => (x === "gmail" ? "Gmail" : "Calendar")).join(" and ")}, read-only`}
+        {a.services.some((x: string) => x !== "gmail_drafts") && ` · ${a.services.filter((x: string) => x !== "gmail_drafts").map((x: string) => (x === "gmail" ? "Gmail" : "Calendar")).join(" and ")}, read-only`}
+        {a.services.includes("gmail_drafts") && " · can save drafts (never sends)"}
         {" · no agents"}
       </p>
       {connected && (
@@ -206,6 +209,7 @@ function AccountRow({ a, st, busy, call, onReconnect }: { a: Any; st: Any; busy:
         </form>
       )}
       {needsSetup && <GoogleSetup a={a} st={st} busy={busy} call={call} />}
+      {connected && a.services.includes("gmail") && <DraftsPermission a={a} st={st} busy={busy} call={call} onAllow={onAllowDrafts} />}
       <div className="row gap wrap account-actions">
         {connected && (
           <button className="btn small" disabled={busy === `sync:${a.id}`} onClick={() => call("POST", `/api/google/accounts/${a.id}/sync`, {}, "Updated from Google.", `sync:${a.id}`)}>
@@ -431,6 +435,51 @@ function AddAccount({ st, busy, call, onConnect, onCancel }: { st: Any; busy: st
           </button>
         </div>
       </form>
+    </div>
+  );
+}
+
+/**
+ * Save to Gmail Drafts, per account and only on your tap. Google's screen then asks for "compose" access: Google's
+ * wording says it also allows sending, but Nikki is built so it can only save and update drafts, never send.
+ */
+function DraftsPermission({ a, st, busy, call, onAllow }: { a: Any; st: Any; busy: string | null; call: Any; onAllow: () => void }) {
+  const on = a.services.includes("gmail_drafts");
+  const [open, setOpen] = useState(false);
+  if (on) {
+    return (
+      <p className="small muted account-meta">
+        Nikki can save drafts in this Gmail’s Drafts folder. It never sends them.{" "}
+        <button
+          className="link small"
+          disabled={busy === `drafts:${a.id}`}
+          onClick={() => call("POST", `/api/google/accounts/${a.id}/stop-drafts`, {}, "Nikki has stopped saving drafts in this account.", `drafts:${a.id}`)}
+        >
+          Stop saving drafts
+        </button>
+      </p>
+    );
+  }
+  if (!open) {
+    return (
+      <p className="small muted account-meta">
+        Drafts stay in Nikki for this account.{" "}
+        <button className="link small" onClick={() => setOpen(true)}>Allow saving drafts in Gmail…</button>
+      </p>
+    );
+  }
+  return (
+    <div className="drafts-permission small">
+      <p>
+        <strong>Save drafts straight into {a.email}’s Gmail Drafts?</strong> You’d then open them in Gmail, check them and send them yourself.
+      </p>
+      <p className="muted">
+        Google will show a screen asking to let Nikki “manage drafts and send emails”. That is Google’s narrowest permission for drafts, and its wording covers sending. Nikki is built so it can only save and update drafts: it has no way to send, reply, forward or delete. You can stop it here at any time, or remove Nikki in your Google Account.
+      </p>
+      <div className="row gap wrap">
+        <button className="btn small primary" disabled={!st.recovery.ready || busy === "connect"} onClick={onAllow}>Continue to Google</button>
+        <button className="btn small ghost" onClick={() => setOpen(false)}>Not now</button>
+      </div>
     </div>
   );
 }

@@ -37,6 +37,8 @@ export interface EmailDraft {
   from: string | null;
   /** Kept in Nikki's Drafts. */
   draftId: string;
+  /** You allowed Nikki to save drafts in this Gmail. */
+  gmailAllowed?: boolean;
 }
 
 export interface ThreadRef {
@@ -174,7 +176,7 @@ Return "subject" (Re: plus the original subject) and "body" (the reply text only
   const body = str(r.body, 6000);
   if (!body) throw new UserFacingError("Nikki couldn't write a draft this time. Please try again.", 502, "ai_invalid");
   const kept = keepDraft(db, { accountId: o.accountId, threadId: o.threadId, to, subject, body, replyToSender: t.ref.sender, replyToSubject: t.ref.subject, link: t.ref.link || null, alternative: o.alternative });
-  const draft: EmailDraft = { to, subject, body, from: t.ref.accountEmail, draftId: kept.id };
+  const draft: EmailDraft = { to, subject, body, from: t.ref.accountEmail, draftId: kept.id, gmailAllowed: kept.gmailAllowed };
   return { ref: t.ref, draft };
 }
 

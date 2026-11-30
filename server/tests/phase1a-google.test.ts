@@ -56,6 +56,9 @@ const google = {
   sendSupported: true,
   versionsSeen: [] as string[],
   tools: [] as string[],
+  // Gmail Drafts in the fake mailbox (Save to Gmail).
+  gDrafts: new Map<string, Record<string, any>>(),
+  draftCalls: [] as { name: string; args: Record<string, any> }[],
   revoked: [] as string[],
   tokenBodies: [] as URLSearchParams[],
   events: [] as Record<string, unknown>[],
@@ -104,6 +107,24 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
   const reply2 = (result: unknown) => json({ jsonrpc: "2.0", id: rpc.id, result });
   if (url.pathname === "/gmail/mcp/v1" || url.pathname === "/gmail/mcp/v1self") {
     if (name === "list_labels") return reply({ labels: [{ labelId: "INBOX", name: "INBOX", threadsUnread: 4 }] });
+    if (["create_draft", "update_draft", "get_draft"].includes(name)) {
+      const a = rpc.params.arguments as Record<string, any>;
+      google.draftCalls.push({ name, args: a });
+      if (name === "create_draft") {
+        const id = `r-${google.gDrafts.size + 1}`;
+        const d = { id, messageId: `msg-${id}-1`, threadId: a.replyToMessageId ? "t1abcdef" : `th-${id}`, subject: a.subject, plaintextBody: a.body, toRecipients: a.to, ccRecipients: a.cc ?? [], bccRecipients: a.bcc ?? [], viewUrl: `https://mail.google.com/mail/u/0/#drafts?compose=${id}` };
+        google.gDrafts.set(id, d);
+        return reply2({ structuredContent: d, content: [] });
+      }
+      const d = google.gDrafts.get(a.draftId);
+      if (!d) return json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32602, message: "Requested entity was not found." } });
+      if (name === "get_draft") return reply(d);
+      // Gmail's merge rule: empty fields keep what's there.
+      for (const k of ["subject", "body"] as const) if (a[k]) d[k === "body" ? "plaintextBody" : k] = a[k];
+      for (const k of ["to", "cc", "bcc"] as const) if (a[k]?.length) d[`${k}Recipients`] = a[k];
+      d.messageId = `${d.messageId}+`;
+      return reply(d);
+    }
     if (name === "search_threads" && google.elicit) {
       const p = rpc.params;
       google.elicitCalls.push(p);
@@ -897,6 +918,136 @@ test("Stage 1B: explains an email or drafts a reply only when asked, treats the 
     setProvider(null);
     google.filterFrom = false;
   }
+});
+
+test("Save to Gmail Drafts: only after you allow it per account, never sends, and never overwrites edits made in Gmail", async () => {
+  const drafts = await import("../google/drafts.js");
+  const { callDraftTool } = await import("../google/mcp.js");
+  const sendsBefore = google.tools.filter((t) => /^(send_|reply|forward|trash_|delete_|label_|unlabel_|update_message_labels)/.test(t)).length;
+  const d = drafts.keepNewDraft(db(), { accountId, to: "Asha Rao <asha@example.com>", cc: "", subject: "Venue", body: "Hi Asha, the venue works for us." });
+  assert.equal(d.gmailAllowed, false);
+
+  // Not allowed yet: refused before anything reaches Google.
+  const n0 = google.draftCalls.length;
+  let r = await api("POST", `/api/email-drafts/${d.id}/gmail`, {});
+  assert.equal(r.status, 403);
+  assert.equal(r.json.code, "drafts_not_allowed");
+  assert.match(r.json.error, /Allow saving drafts/);
+  assert.equal(google.draftCalls.length, n0);
+
+  // You allow it: Google's screen is asked for compose on top of read-only, for this account only.
+  const start = await api("POST", "/api/google/connect", { accountId, drafts: true });
+  assert.equal(start.status, 200, JSON.stringify(start.json));
+  const u = new URL(start.json.url);
+  assert.deepEqual(u.searchParams.get("scope")!.split(" ").sort(), ["email", "https://www.googleapis.com/auth/calendar.readonly", "https://www.googleapis.com/auth/gmail.compose", "https://www.googleapis.com/auth/gmail.readonly", "openid", "profile"]);
+  const prevScope = google.scope;
+  google.scope = `${prevScope} https://www.googleapis.com/auth/gmail.compose`;
+  try {
+    const cb = await api("GET", `/oauth/google/callback?code=4/abc&state=${encodeURIComponent(u.searchParams.get("state")!)}`);
+    assert.match(cb.json, /google=drafts/);
+    assert.match(cb.json, /never sends/);
+    assert.deepEqual(accounts.googleAccount(db(), accountId)!.services, ["gmail", "calendar", "gmail_drafts"]);
+
+    // First save creates the Gmail draft from the draft's own account, with plain addresses.
+    r = await api("POST", `/api/email-drafts/${d.id}/gmail`, {});
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.equal(r.json.outcome, "created");
+    const created = google.draftCalls.at(-1)!;
+    assert.equal(created.name, "create_draft");
+    assert.deepEqual(created.args.to, ["asha@example.com"]);
+    assert.equal(created.args.replyToMessageId, undefined, "a new email, not a reply");
+    assert.deepEqual(Object.keys(created.args).sort(), ["bcc", "body", "cc", "subject", "to"], "nothing else sent: no attachments, no signature");
+    assert.equal(r.json.draft.storedIn, "gmail");
+    assert.match(r.json.draft.gmailDraftUrl, /^https:\/\/mail\.google\.com\//);
+    assert.equal(r.json.draft.gmailOutOfDate, false);
+
+    // Saving again with nothing changed doesn't touch Gmail beyond reading it back.
+    r = await api("POST", `/api/email-drafts/${d.id}/gmail`, {});
+    assert.equal(r.json.outcome, "unchanged");
+    assert.equal(google.draftCalls.at(-1)!.name, "get_draft");
+
+    // You edit in Nikki: marked out of date, then updated in the same Gmail draft.
+    r = await api("PATCH", `/api/email-drafts/${d.id}`, { body: "Hi Asha, the venue works. Thursday suits us." });
+    assert.equal(r.json.draft.gmailOutOfDate, true);
+    r = await api("POST", `/api/email-drafts/${d.id}/gmail`, {});
+    assert.equal(r.json.outcome, "updated");
+    const upd = google.draftCalls.at(-1)!;
+    assert.equal(upd.name, "update_draft");
+    assert.equal(upd.args.draftId, "r-1");
+    assert.equal(google.gDrafts.get("r-1")!.plaintextBody, "Hi Asha, the venue works. Thursday suits us.");
+
+    // You edit it in Gmail too: Nikki won't overwrite it without your choice.
+    const g = google.gDrafts.get("r-1")!;
+    g.plaintextBody = "Edited in Gmail on my phone.";
+    g.messageId = "msg-edited-in-gmail";
+    await api("PATCH", `/api/email-drafts/${d.id}`, { body: "Nikki's newer text" });
+    r = await api("POST", `/api/email-drafts/${d.id}/gmail`, {});
+    assert.equal(r.status, 409);
+    assert.equal(r.json.code, "gmail_draft_edited");
+    assert.equal(google.gDrafts.get("r-1")!.plaintextBody, "Edited in Gmail on my phone.", "Gmail's version untouched");
+    // Keep Gmail's version: copied into Nikki, Nikki's text kept as an earlier version.
+    r = await api("POST", `/api/email-drafts/${d.id}/gmail`, { onConflict: "keep_gmail" });
+    assert.equal(r.json.outcome, "copied_from_gmail");
+    assert.equal(r.json.draft.body, "Edited in Gmail on my phone.");
+    assert.equal(r.json.draft.versions[0].body, "Nikki's newer text");
+    assert.equal(r.json.draft.gmailOutOfDate, false);
+    // Or replace it, when you choose to.
+    g.messageId = "msg-edited-again";
+    await api("PATCH", `/api/email-drafts/${d.id}`, { body: "Final text from Nikki" });
+    assert.equal((await api("POST", `/api/email-drafts/${d.id}/gmail`, {})).json.code, "gmail_draft_edited");
+    r = await api("POST", `/api/email-drafts/${d.id}/gmail`, { onConflict: "replace" });
+    assert.equal(r.json.outcome, "updated");
+    assert.equal(google.gDrafts.get("r-1")!.plaintextBody, "Final text from Nikki");
+
+    // Sent or deleted in Gmail: Nikki says so, keeps its copy, and doesn't recreate it by itself.
+    google.gDrafts.delete("r-1");
+    await api("PATCH", `/api/email-drafts/${d.id}`, { body: "One more change" });
+    const before = google.draftCalls.filter((c) => c.name === "create_draft").length;
+    r = await api("POST", `/api/email-drafts/${d.id}/gmail`, {});
+    assert.equal(r.status, 409);
+    assert.equal(r.json.code, "gmail_draft_gone");
+    assert.equal(google.draftCalls.filter((c) => c.name === "create_draft").length, before);
+    assert.equal(drafts.getDraft(db(), d.id)!.storedIn, "nikki");
+    assert.equal(drafts.getDraft(db(), d.id)!.body, "One more change");
+
+    // A reply joins its conversation (replies to the latest message).
+    const rep = drafts.keepDraft(db(), { accountId, threadId: "t1abcdef", to: "asha@example.com", subject: "Re: Venue contract", body: "Thanks, signed copy attached soon.", replyToSender: "Asha Rao", replyToSubject: "Venue contract", link: null, alternative: true });
+    r = await api("POST", `/api/email-drafts/${rep.id}/gmail`, {});
+    assert.equal(r.json.outcome, "created");
+    assert.equal(google.draftCalls.at(-1)!.args.replyToMessageId, "m1");
+
+    // Only draft tools, only draft fields; sending is impossible whatever is asked.
+    const tok = async () => "ya29.x";
+    for (const tool of ["send_message", "send_draft", "reply", "forward", "trash_thread", "delete_draft", "list_drafts", "update_message_labels"]) {
+      await assert.rejects(callDraftTool({ db: db(), accountId, product: "gmail", tool, args: {}, token: tok }), /isn't allowed/);
+    }
+    await assert.rejects(callDraftTool({ db: db(), accountId, product: "gmail", tool: "create_draft", args: { to: ["a@x.com"], attachments: [] }, token: tok }), /doesn't send "attachments"/);
+    await assert.rejects(callReadTool({ db: db(), accountId, product: "gmail", tool: "create_draft", args: {}, token: tok }), /isn't allowed/, "the read path still can't save drafts");
+    assert.equal(google.tools.filter((t) => /^(send_|reply|forward|trash_|delete_|label_|unlabel_|update_message_labels)/.test(t)).length, sendsBefore, "nothing sent, trashed or labelled");
+
+    // You stop it: Nikki stops at once. A later reconnect without drafts is still accepted if Google repeats the old grant.
+    assert.equal((await api("POST", `/api/google/accounts/${accountId}/stop-drafts`, {})).status, 200);
+    assert.equal((await api("POST", `/api/email-drafts/${rep.id}/gmail`, {})).json.code, "drafts_not_allowed");
+    const again = await api("POST", "/api/google/connect", { accountId });
+    const u2 = new URL(again.json.url);
+    assert.ok(!u2.searchParams.get("scope")!.includes("gmail.compose"), "not asked for again");
+    const cb2 = await api("GET", `/oauth/google/callback?code=4/abc&state=${encodeURIComponent(u2.searchParams.get("state")!)}`);
+    assert.match(cb2.json, /google=connected/);
+    assert.deepEqual(accounts.googleAccount(db(), accountId)!.services, ["gmail", "calendar"]);
+    // Anything else extra is still refused.
+    const odd = await api("POST", "/api/google/connect", { accountId });
+    const u3 = new URL(odd.json.url);
+    google.scope = `${prevScope} https://www.googleapis.com/auth/drive`;
+    const cb3 = await api("GET", `/oauth/google/callback?code=4/abc&state=${encodeURIComponent(u3.searchParams.get("state")!)}`);
+    assert.match(cb3.json, /more access than Nikki asked for/);
+  } finally {
+    google.scope = prevScope;
+  }
+  // Leave the account connected for the tests that follow.
+  const fix = await api("POST", "/api/google/connect", { accountId });
+  const u4 = new URL(fix.json.url);
+  await api("GET", `/oauth/google/callback?code=4/abc&state=${encodeURIComponent(u4.searchParams.get("state")!)}`);
+  assert.equal(accounts.googleAccount(db(), accountId)!.status, "connected");
 });
 
 test("disconnect revokes at Google, deletes the token and Nikki's copies of Google data, and keeps your own records", async () => {

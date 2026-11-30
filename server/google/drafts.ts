@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { clockIso, newId, type DB } from "../db.js";
 import { UserFacingError } from "../errors.js";
 import { accountName, googleAccount } from "./accounts.js";
@@ -8,7 +9,8 @@ import { accountName, googleAccount } from "./accounts.js";
  * - A reply to an email you already have a draft for updates that draft, and the previous text is kept as an earlier
  *   version (so asking for a revision never makes duplicates, and nothing is silently lost). "Write another version"
  *   makes a separate draft instead. New emails (not replies) never collide with each other.
- * - Drafts are stored only in Nikki unless you save one to Gmail. Nikki never sends them.
+ * - Drafts are stored only in Nikki unless you save one to Gmail (gmailDrafts.ts, only on an account where you allowed
+ *   it). Nikki never sends them. A draft saved to Gmail keeps its Nikki copy; "Update in Gmail" saves your changes there.
  *
  * Retention (owner decision, 30 Nov 2026): drafts are your own writing, so they stay until you delete them. Google's
  * policy sets no fixed time limit. Disconnecting an account keeps its drafts, marked "account disconnected", so you
@@ -42,6 +44,13 @@ export interface EmailDraftRecord {
   replyToSubject: string | null;
   gmailLink: string | null;
   storedIn: "nikki" | "gmail";
+  /** Gmail's own address for the saved draft. */
+  gmailDraftUrl: string | null;
+  gmailSavedAt: string | null;
+  /** Changed in Nikki since it was last saved to Gmail. */
+  gmailOutOfDate: boolean;
+  /** You allowed Nikki to save drafts in this account's Gmail. */
+  gmailAllowed: boolean;
   versions: DraftVersion[];
   createdAt: string;
   updatedAt: string;
@@ -62,11 +71,20 @@ type Row = {
   reply_to_subject: string | null;
   gmail_link: string | null;
   gmail_draft_id: string | null;
+  gmail_message_id: string | null;
+  gmail_saved_hash: string | null;
+  gmail_saved_at: string | null;
+  gmail_draft_url: string | null;
   versions: string | null;
   from_email: string | null;
   created_at: string;
   updated_at: string;
 };
+
+/** A fingerprint of what would be saved to Gmail (recipients, subject, text). */
+export function draftHash(r: { to_addr: string; cc: string | null; bcc: string | null; subject: string; body: string }): string {
+  return createHash("sha256").update(JSON.stringify([r.to_addr, r.cc ?? "", r.bcc ?? "", r.subject, r.body])).digest("hex").slice(0, 32);
+}
 
 function versionsOf(raw: string | null): DraftVersion[] {
   try {
@@ -98,6 +116,10 @@ function toRecord(db: DB, r: Row): EmailDraftRecord {
     replyToSubject: r.reply_to_subject,
     gmailLink: r.gmail_link,
     storedIn: r.gmail_draft_id ? "gmail" : "nikki",
+    gmailDraftUrl: r.gmail_draft_id ? r.gmail_draft_url : null,
+    gmailSavedAt: r.gmail_draft_id ? r.gmail_saved_at : null,
+    gmailOutOfDate: !!r.gmail_draft_id && r.gmail_saved_hash !== draftHash(r),
+    gmailAllowed: connected && !!acc?.services.includes("gmail_drafts"),
     versions: versionsOf(r.versions),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -111,6 +133,8 @@ function withPrevious(cur: Row, next: { subject: string; body: string }): string
   return JSON.stringify(list.slice(0, MAX_VERSIONS));
 }
 
+export const draftRow = (db: DB, id: string) => row(db, id);
+export type DraftRow = Row;
 const row = (db: DB, id: string) => db.prepare("SELECT * FROM email_drafts WHERE id = ?").get(id) as Row | undefined;
 const fromEmail = (db: DB, accountId: string) => googleAccount(db, accountId)?.email ?? null;
 
@@ -125,7 +149,7 @@ export function keepDraft(
   const now = clockIso();
   const open = d.alternative
     ? undefined
-    : (db.prepare("SELECT * FROM email_drafts WHERE account_id = ? AND thread_id = ? AND status = 'draft' AND COALESCE(gmail_draft_id, '') = '' ORDER BY updated_at DESC LIMIT 1").get(d.accountId, d.threadId) as Row | undefined);
+    : (db.prepare("SELECT * FROM email_drafts WHERE account_id = ? AND thread_id = ? AND status = 'draft' ORDER BY updated_at DESC LIMIT 1").get(d.accountId, d.threadId) as Row | undefined);
   const id = open?.id ?? newId("drft");
   if (open) {
     db.prepare("UPDATE email_drafts SET to_addr = ?, subject = ?, body = ?, reply_to_sender = ?, reply_to_subject = ?, gmail_link = ?, versions = ?, updated_at = ? WHERE id = ?").run(

@@ -23,6 +23,15 @@ export const READ_TOOLS: Record<Product, readonly string[]> = {
   calendar: ["list_calendars", "list_events", "get_event", "search_events", "suggest_time"],
 };
 
+/**
+ * Save to Gmail Drafts: the only tools that can change anything, and only drafts. Callable only through callDraftTool,
+ * only for an account where you allowed drafts. Sending, replying and forwarding are never callable.
+ */
+export const DRAFT_TOOLS = ["create_draft", "update_draft", "get_draft"] as const;
+export const NEVER_TOOLS = ["send_message", "send_draft", "reply", "forward", "trash_message", "trash_thread", "delete_draft"];
+/** The only arguments a draft call may carry (no attachments, no signature, nothing else). */
+const DRAFT_ARGS = new Set(["to", "cc", "bcc", "subject", "body", "replyToMessageId", "draftId", "messageFormat"]);
+
 /** Google's replies can use a single item, an object or nothing where a list is expected: always get a list. */
 export const arr = <T = any>(x: unknown): T[] => (Array.isArray(x) ? (x as T[]) : x == null || x === "" ? [] : typeof x === "object" ? (Object.values(x as object) as T[]) : [x as T]);
 
@@ -155,7 +164,7 @@ export async function answerApproval(o: { db: DB; id: string; choice: string; to
   const prior = { ...p.prior };
   delete prior.__prop;
   const inputResponses = { ...prior, [p.key]: { action: "accept", content: { [prop]: o.choice } } };
-  const call = callReadTool({ db: o.db, accountId: p.accountId, product: p.product, tool: p.tool, args: p.args, token: o.token }, { requestState: p.requestState, inputResponses });
+  const call = callTool({ db: o.db, accountId: p.accountId, product: p.product, tool: p.tool, args: p.args, token: o.token }, { requestState: p.requestState, inputResponses });
   if (o.choice === "DENY_ONCE") {
     await call.catch(() => undefined); // Google answers a refusal with an error; nothing was read
     return { allowed: false };
@@ -290,6 +299,24 @@ export async function callReadTool(o: CallOpts, answer?: { requestState: string;
   if (!isAllowedTool(o.product, o.tool)) {
     throw new GoogleError(`Nikki can only read ${o.product === "gmail" ? "Gmail" : "Google Calendar"} at this stage; "${o.tool}" isn't allowed.`, "not_allowed", 403);
   }
+  return callTool(o, answer);
+}
+
+export const isDraftTool = (product: Product, tool: string) => product === "gmail" && (DRAFT_TOOLS as readonly string[]).includes(tool) && !NEVER_TOOLS.includes(tool);
+
+/**
+ * Creates, updates or reads back a Gmail draft. The caller (drafts.ts) checks that you allowed drafts on this account.
+ * Refuses any other tool and any argument outside DRAFT_ARGS before a request is made.
+ */
+export async function callDraftTool(o: CallOpts): Promise<Record<string, any>> {
+  if (!isDraftTool(o.product, o.tool)) throw new GoogleError(`Nikki can only save drafts in Gmail; "${o.tool}" isn't allowed.`, "not_allowed", 403);
+  const extra = Object.keys(o.args).filter((k) => !DRAFT_ARGS.has(k));
+  if (extra.length) throw new GoogleError(`Nikki doesn't send "${extra[0]}" with a draft.`, "not_allowed", 403);
+  return callTool(o);
+}
+
+async function callTool(o: CallOpts, answer?: { requestState: string; inputResponses: Record<string, unknown> }): Promise<Record<string, any>> {
+  if (!isAllowedTool(o.product, o.tool) && !isDraftTool(o.product, o.tool)) throw new GoogleError(`"${o.tool}" isn't allowed.`, "not_allowed", 403);
   // A read you just approved: answer from that result instead of asking Google again.
   if (!answer) {
     sweep();
@@ -359,7 +386,7 @@ export async function callReadTool(o: CallOpts, answer?: { requestState: string;
   if (msg.error) {
     countCall(o.db, o.product, true);
     const text = plainGoogleMessage(msg.error.message ?? msg.error);
-    if (/MissingRequiredClientCapability|elicitation/i.test(text)) throw new GoogleError("Google asked for an approval step that reading never needs, so Nikki stopped.", "approval_needed", 409);
+    if (/MissingRequiredClientCapability|elicitation/i.test(text)) throw new GoogleError("Google asked for an approval step Nikki can't show, so Nikki stopped and changed nothing.", "approval_needed", 409);
     if (msg.error.code === -32020) console.error(`[google] ${o.product} ${o.tool}: header mismatch: ${text}`);
     throw new GoogleError(`Google couldn't do that: ${text}`, "server");
   }
@@ -370,7 +397,7 @@ export async function callReadTool(o: CallOpts, answer?: { requestState: string;
     sweep();
     pending.set(ap.id, ap);
     const { args: _a, requestState: _r, key: _k, prior: _p, at: _t, ...shown } = ap;
-    throw new GoogleError("Google wants your permission before Nikki can read this.", "approval_needed", 409, shown);
+    throw new GoogleError(isDraftTool(o.product, o.tool) && o.tool !== "get_draft" ? "Google wants your permission before Nikki can save this draft." : "Google wants your permission before Nikki can read this.", "approval_needed", 409, shown);
   }
   if (result.isError) {
     countCall(o.db, o.product, true);

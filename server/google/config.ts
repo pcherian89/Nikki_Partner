@@ -22,6 +22,12 @@ export const GOOGLE_SCOPES = [
 
 export const SCOPE_GMAIL_READ = "https://www.googleapis.com/auth/gmail.readonly";
 export const SCOPE_CALENDAR_READ = "https://www.googleapis.com/auth/calendar.readonly";
+/**
+ * Save to Gmail Drafts (Release 1), asked for per account and only when you choose it. gmail.compose is the narrowest
+ * scope Google documents for the draft tools. Google's scope also allows sending; Nikki does not: the send, reply and
+ * forward tools are refused in code (mcp.ts), and drafts can only be created, updated and read back.
+ */
+export const SCOPE_GMAIL_COMPOSE = "https://www.googleapis.com/auth/gmail.compose";
 
 /** Google's endpoints. Overridable only in tests (GOOGLE_TEST_BASE) so tests never reach Google. */
 // Never on a hosted deployment (Railway or PUBLIC_DEPLOYMENT), whatever else is set: production only talks to Google.

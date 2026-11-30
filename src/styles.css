@@ -4552,3 +4552,7 @@ button.g-row { background: none; border: 0; color: inherit; font: inherit; text-
   padding: 6px 0;
   border-top: 1px solid var(--line);
 }
+
+/* Save to Gmail Drafts: the per-account permission explanation. */
+.drafts-permission { margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--line, rgba(127,127,127,.25)); border-radius: 10px; }
+.drafts-permission p { margin: 0 0 8px; }

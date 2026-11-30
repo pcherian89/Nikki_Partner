@@ -262,6 +262,12 @@ const ADDED_COLUMNS: [table: string, column: string, type: string][] = [
   ["email_drafts", "bcc", "TEXT NOT NULL DEFAULT ''"],
   ["email_drafts", "versions", "TEXT NOT NULL DEFAULT '[]'"],
   ["email_drafts", "from_email", "TEXT"],
+  // Release 1: Save to Gmail (only with your per-account permission). What Nikki last wrote there, to spot edits made in Gmail.
+  ["email_drafts", "gmail_message_id", "TEXT"],
+  ["email_drafts", "gmail_saved_hash", "TEXT"],
+  ["email_drafts", "gmail_saved_at", "TEXT"],
+  ["email_drafts", "gmail_draft_url", "TEXT"],
+  ["oauth_states", "scopes", "TEXT NOT NULL DEFAULT ''"],
 ];
 export function ensureSystemColumns(db: { prepare: (sql: string) => { all: () => unknown[]; run: () => unknown } }) {
   for (const [table, column, type] of ADDED_COLUMNS) {
