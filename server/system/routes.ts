@@ -25,6 +25,7 @@ import { listTools } from "../agents/tools.js";
 import { listActivity, logActivity } from "./activity.js";
 import { actionKinds, approveAction, cancelAction, editAction, executeAction, getAction, listActions, rejectAction, requeueAfterResume, resolveUncertain, snoozeAction, waitingCount, type Action } from "./actions.js";
 import { backupPath, listBackups, makeBackup } from "./backup.js";
+import { lastOffsiteCheck, restoreFromBackup, verifyBackupFile } from "./offsite.js";
 import { getBudget, saveBudget, spend } from "./budget.js";
 import { controls, setControl, stopEverything } from "./controls.js";
 import { listJobs, setJobEnabled } from "./jobs.js";
@@ -99,6 +100,7 @@ function overview(req: Request) {
     actions,
     pendingActions: waitingCount(d),
     backups: listBackups().slice(0, 5),
+    offsite: { lastCheck: lastOffsiteCheck(d), lastDownloadAt: (d.prepare("SELECT at FROM activity_log WHERE kind = 'backup.downloaded' ORDER BY seq DESC LIMIT 1").get() as { at: string } | undefined)?.at ?? null },
   };
 }
 
@@ -288,6 +290,26 @@ systemRouter.post("/api/system/backups/:file/prepare", h((req, res) => {
   if (!backupPath(String(req.params.file))) throw new UserFacingError("That backup wasn't found.", 404, "not_found");
   res.json({ ok: true });
 }));
+const backupUpload = express.raw({ type: "application/octet-stream", limit: "300mb" });
+const uploadName = (req: Request) => String(req.header("x-file-name") ?? "backup").replace(/[^\w.-]/g, "_").slice(0, 80);
+
+/** "Check a backup file": upload the copy from your device; it is checked in a temporary folder and deleted. */
+systemRouter.post("/api/system/backups/verify", backupUpload, h((req, res) => {
+  if (!Buffer.isBuffer(req.body)) throw new UserFacingError("Choose a backup file (it ends in .db.enc).", 400, "no_file");
+  res.json({ report: verifyBackupFile(db(), req.body, uploadName(req)), lastOffsiteCheck: lastOffsiteCheck(db()) });
+}));
+
+/** Restore from a backup file. Replaces your current data (kept beside it). Needs a fresh password check and RESTORE. */
+systemRouter.post("/api/system/backups/restore", backupUpload, h((req, res) => {
+  requireRecentAuth(req);
+  if (req.header("x-confirm") !== "RESTORE") throw new UserFacingError("Type RESTORE to confirm.", 400, "confirm_required");
+  if (!Buffer.isBuffer(req.body)) throw new UserFacingError("Choose a backup file (it ends in .db.enc).", 400, "no_file");
+  const name = uploadName(req);
+  const r = restoreFromBackup(req.body);
+  logActivity(db(), "user", "backup.restored", name, { keptAs: r.keptAs });
+  res.json(r);
+}));
+
 /** Encrypted file only: useless without the server key. Needs a fresh password check. */
 systemRouter.get("/api/system/backups/:file", h((req, res) => {
   requireRecentAuth(req);

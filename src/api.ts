@@ -43,6 +43,29 @@ export const browserTimezone = () => {
   }
 };
 
+/** Sends a file as-is (backups), with the same headers as api(). */
+export async function apiUpload<T = any>(url: string, file: Blob, name: string, extra: Record<string, string> = {}): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream", "x-workspace": workspace, "x-timezone": browserTimezone(), "x-client-id": clientId, "x-file-name": name.replace(/[^\w.-]/g, "_").slice(0, 80), ...extra },
+      body: file,
+      credentials: "same-origin",
+    });
+  } catch {
+    throw new ApiError("Can't reach the Nikki server. Is it still running?", 0, "offline");
+  }
+  let json: any = null;
+  try {
+    json = await res.json();
+  } catch {
+    /* non-JSON */
+  }
+  if (!res.ok) throw new ApiError(json?.error ?? `Request failed (${res.status}).`, res.status, json?.code, json?.details, json?.data);
+  return json as T;
+}
+
 export async function api<T = { state: AppState }>(method: string, url: string, body?: unknown): Promise<T> {
   let res: Response;
   try {

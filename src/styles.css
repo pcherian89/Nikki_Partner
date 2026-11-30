@@ -4561,3 +4561,9 @@ button.g-row { background: none; border: 0; color: inherit; font: inherit; text-
 .triage-head { margin: 10px 0 4px; text-transform: uppercase; letter-spacing: .04em; opacity: .75; }
 .g-reason { display: block; }
 .triage-urgent { font-weight: 600; color: var(--warn, #c77700); }
+
+/* Backups: the copy on your own device. */
+.offsite { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line, rgba(127,127,127,.2)); }
+.offsite .h4 { margin: 0 0 6px; font-size: 1rem; }
+.file-pick { cursor: pointer; display: inline-block; }
+.restore-box { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--warn, #c77700); border-radius: 10px; display: grid; gap: 8px; }

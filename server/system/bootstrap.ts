@@ -12,6 +12,7 @@ import { pruneNotifications, sendQuietDigest } from "./notifications.js";
 import { seedSpaces } from "./spaces.js";
 import { runRestoreCheck } from "../google/recovery.js";
 import { clearEmailFromChat } from "../google/accounts.js";
+import { remindOffsiteBackup } from "./offsite.js";
 
 registerJobHandler("system.quiet_digest", async (db) => void (await sendQuietDigest(db)));
 registerJobHandler("system.scheduled_actions", async (db) => void (await runScheduledActions(db)));
@@ -19,7 +20,9 @@ registerJobHandler("system.backup", async (db) => {
   // Each nightly backup is test-restored straight away, so the recovery check always reflects the newest file.
   if (await makeBackup(db)) runRestoreCheck(db);
 });
-registerJobHandler("system.housekeeping", (db) => {
+registerJobHandler("system.housekeeping", async (db) => {
+  // Once a week, if the newest copy on your own device is more than 6 days old.
+  await remindOffsiteBackup(db).catch(() => undefined);
   pruneNotifications(db);
   pruneBackups();
   // Email headers shown in chat are kept for 30 days at most.
