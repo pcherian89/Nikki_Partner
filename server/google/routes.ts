@@ -15,8 +15,8 @@ import { googleSetup } from "./config.js";
 import { checkGmail, forgetGmailCache, getConversation, searchEmail } from "./gmail.js";
 import { answerApproval, callsToday, GoogleError, pendingApproval, pendingApprovalsFor } from "./mcp.js";
 import { accessToken } from "./accounts.js";
-import { deleteDraft, DRAFT_RETENTION_DAYS, listDrafts, updateDraft } from "./drafts.js";
-import { draftReply, EMAIL_AI_DAILY_LIMIT, emailAiCallsToday, explainEmail, forgetUnderstandCache } from "./understand.js";
+import { deleteDraft, listDrafts, restoreVersion, updateDraft } from "./drafts.js";
+import { draftReply, EMAIL_AI_DAILY_LIMIT, emailAiCallsToday, explainEmail, forgetUnderstandCache, REWRITE_STYLES, rewriteDraft } from "./understand.js";
 import { confirmKeySaved, recoveryStatus, runRestoreCheck } from "./recovery.js";
 
 /** Stage 1A routes. Everything under /api needs sign-in; only the Google callback (/oauth/google/callback) doesn't,
@@ -197,13 +197,35 @@ googleRouter.post("/api/google/approvals/:id", h(async (req, res) => {
 
 googleRouter.get("/api/email-drafts", h((req, res) => {
   personalOnly(req);
-  res.json({ drafts: listDrafts(db()), retentionDays: DRAFT_RETENTION_DAYS });
+  res.json({ drafts: listDrafts(db()) });
 }));
 
 googleRouter.patch("/api/email-drafts/:id", h((req, res) => {
   personalOnly(req);
-  const body = parse(z.object({ subject: z.string().max(300).optional(), body: z.string().max(10_000).optional(), status: z.enum(["draft", "done"]).optional() }), req.body);
+  const body = parse(
+    z.object({
+      subject: z.string().max(300).optional(),
+      body: z.string().max(10_000).optional(),
+      to: z.string().max(4000).optional(),
+      cc: z.string().max(4000).optional(),
+      bcc: z.string().max(4000).optional(),
+      status: z.enum(["draft", "done"]).optional(),
+    }),
+    req.body,
+  );
   res.json({ draft: updateDraft(db(), String(req.params.id), body) });
+}));
+
+googleRouter.post("/api/email-drafts/:id/restore", h((req, res) => {
+  personalOnly(req);
+  const body = parse(z.object({ index: z.number().int().min(0).max(20) }), req.body);
+  res.json({ draft: restoreVersion(db(), String(req.params.id), body.index) });
+}));
+
+googleRouter.post("/api/email-drafts/:id/rewrite", h(async (req, res) => {
+  personalOnly(req);
+  const body = parse(z.object({ style: z.enum(REWRITE_STYLES), instruction: z.string().max(500).optional() }), req.body);
+  res.json({ draft: await rewriteDraft(db(), String(req.params.id), body.style, body.instruction ?? "", localNow(tz()).date) });
 }));
 
 googleRouter.delete("/api/email-drafts/:id", h((req, res) => {

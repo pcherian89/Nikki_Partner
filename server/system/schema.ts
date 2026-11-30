@@ -256,6 +256,12 @@ const ADDED_COLUMNS: [table: string, column: string, type: string][] = [
   ["connected_accounts", "sync_status", "TEXT"],
   ["connected_accounts", "last_sync_at", "TEXT"],
   ["connected_accounts", "connected_at", "TEXT"],
+  // Release 1: the draft workspace (new emails, CC and BCC, earlier versions, the sending address kept with the draft).
+  ["email_drafts", "kind", "TEXT NOT NULL DEFAULT 'reply'"],
+  ["email_drafts", "cc", "TEXT NOT NULL DEFAULT ''"],
+  ["email_drafts", "bcc", "TEXT NOT NULL DEFAULT ''"],
+  ["email_drafts", "versions", "TEXT NOT NULL DEFAULT '[]'"],
+  ["email_drafts", "from_email", "TEXT"],
 ];
 export function ensureSystemColumns(db: { prepare: (sql: string) => { all: () => unknown[]; run: () => unknown } }) {
   for (const [table, column, type] of ADDED_COLUMNS) {

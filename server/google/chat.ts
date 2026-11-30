@@ -8,7 +8,7 @@ import { getFeeds } from "../calendar.js";
 import { getConversation, reasonText, searchEmail, type EmailSummary } from "./gmail.js";
 import { GoogleError, type ApprovalRequest } from "./mcp.js";
 import { UserFacingError } from "../errors.js";
-import { draftReply, explainEmail } from "./understand.js";
+import { composeEmail, draftReply, explainEmail } from "./understand.js";
 
 /**
  * Email and calendar questions in the existing chat, answered by the app itself (no AI, no cost):
@@ -25,7 +25,7 @@ export type Intent =
   | { kind: "clarify"; text: string }
   | { kind: "email"; query: string; label: string; limit: number; account?: string }
   | { kind: "email_explain"; query: string | null; question: string; label: string; pick?: number; account?: string }
-  | { kind: "email_draft"; query: string | null; instruction: string; label: string; pick?: number; account?: string }
+  | { kind: "email_draft"; query: string | null; instruction: string; label: string; pick?: number; account?: string; alternative?: boolean }
   | { kind: "email_open"; query: string | null; label: string; pick?: number; account?: string }
   | { kind: "calendar"; from: string; to: string; label: string }
   | { kind: "next_event" }
@@ -419,7 +419,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
         },
       };
     }
-    const { ref, draft } = await draftReply(db, { ...target, instruction: intent.instruction, today });
+    const { ref, draft } = await draftReply(db, { ...target, instruction: intent.instruction, today, alternative: intent.alternative });
     return {
       text: `Here's a draft reply to ${ref.sender || draft.to} about “${ref.subject}”.${all.length > 1 && ref.accountEmail ? ` It came to ${ref.accountEmail}, so reply from that account.` : ""} It's saved in Email → Drafts. Nikki doesn't send email: copy it, open the conversation in Gmail, paste and send it yourself.`,
       meta: {
@@ -760,3 +760,45 @@ function accessAnswer(db: DB): ChatAnswer {
 }
 
 export const isGoogleError = (e: unknown): e is GoogleError => e instanceof GoogleError;
+
+/**
+ * A new email (not a reply). Nikki never guesses the sending account: with more than one Gmail account and none
+ * named, it asks which one first.
+ */
+export async function composeAnswer(db: DB, o: { to: string; about: string; account?: string }, tz: string): Promise<ChatAnswer> {
+  const all = usableAccounts(db, "gmail");
+  if (!all.length) return notConnected(db);
+  const picked = o.account ? pickAccounts(all, o.account) : all.length === 1 ? all : null;
+  if (o.account && !picked) return { text: `I don't have an account called “${o.account}”. Your accounts are ${accountList(all)}.`, meta: { google: { kind: "reply" } } };
+  if (!picked || picked.length !== 1) {
+    const names = all.map((a) => accountName(a));
+    return {
+      text: `Which account should this email come from: ${names.join(" or ")}?`,
+      meta: { google: { kind: "reply" }, composeProposal: { to: o.to, about: o.about }, quickReplies: names.slice(0, 4) },
+    };
+  }
+  const acc = picked[0];
+  try {
+    const d = await composeEmail(db, { accountId: acc.id, fromEmail: acc.email, to: o.to, about: o.about, today: localNow(tz).date });
+    return {
+      text: `Here's a draft${o.to ? ` to ${o.to}` : ""}, from ${accountName(acc)}. It's saved in Email → Drafts. Nikki doesn't send email: copy it into Gmail and send it yourself.${d.to ? "" : " Add the recipient's address in Drafts."}`,
+      meta: {
+        google: {
+          kind: "email_draft",
+          accountId: acc.id,
+          accountIds: [acc.id],
+          threadId: null,
+          subject: d.subject,
+          sender: "",
+          link: null,
+          draft: { to: d.to, subject: d.subject, body: d.body, from: acc.email, draftId: d.id },
+          fetchedAt: new Date().toISOString(),
+          source: `Written by Nikki's AI · from ${acc.email ?? accountName(acc)} · not sent · nothing changed in Gmail`,
+        },
+      },
+    };
+  } catch (e) {
+    if (e instanceof UserFacingError) return { text: e.message, meta: { google: { kind: "reply" } } };
+    throw e;
+  }
+}

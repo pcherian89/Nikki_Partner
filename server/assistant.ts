@@ -54,7 +54,8 @@ import { buildFacts, computeTaskMeta, deadlinesThisWeek, suggestNext } from "./d
 import type { Viewer } from "./timer.js";
 
 export { UserFacingError } from "./errors.js";
-import { answerIntent, detectIntent } from "./google/chat.js";
+import { answerIntent, composeAnswer, detectIntent, pickAccounts } from "./google/chat.js";
+import { usableAccounts } from "./google/accounts.js";
 import { needsUnderstanding, understandMessage } from "./understand.js";
 import { statusAnswer } from "./actionStatus.js";
 import { addPreference, prefQuestion, prefSentence, type PrefKind } from "./google/preferences.js";
@@ -435,6 +436,20 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
       const message = addMessage(db, { role: "assistant", text, meta: { kind: input.kind, understood: "preference_change" } as ChatMessage["meta"] });
       return { message, proposal: null };
     }
+    // "Which account should this come from?": your answer names one of your accounts.
+    const composing = (lastNikki?.meta as { composeProposal?: { to: string; about: string } } | undefined)?.composeProposal;
+    const chosen = composing && input.text.length <= 80 ? pickAccounts(usableAccounts(db, "gmail"), input.text.replace(/^(?:from|use)\s+/i, "").replace(/[.!]$/, "")) : null;
+    if (composing && chosen?.length === 1 && !/^(all|both)/i.test(input.text.trim())) {
+      inFlight.add(ws);
+      try {
+        const answer = await composeAnswer(db, { ...composing, account: chosen[0].email ?? undefined }, input.timezone);
+        addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+        const message = addMessage(db, { role: "assistant", text: answer.text, meta: { kind: input.kind, ...answer.meta, understood: "draft_creation" } as ChatMessage["meta"] });
+        return { message, proposal: null };
+      } finally {
+        inFlight.delete(ws);
+      }
+    }
     if (needsUnderstanding(db, input.text)) {
       inFlight.add(ws);
       let route: Awaited<ReturnType<typeof understandMessage>> = null;
@@ -444,7 +459,17 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
         inFlight.delete(ws);
       }
       if (route?.route === "answer") intent = route.intent;
-      else if (route?.route === "pref") {
+      else if (route?.route === "compose") {
+        inFlight.add(ws);
+        try {
+          const answer = await composeAnswer(db, route, input.timezone);
+          addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+          const message = addMessage(db, { role: "assistant", text: answer.text, meta: { kind: input.kind, ...answer.meta, understood: route.category } as ChatMessage["meta"] });
+          return { message, proposal: null };
+        } finally {
+          inFlight.delete(ws);
+        }
+      } else if (route?.route === "pref") {
         addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
         const text = `${prefQuestion(route.kind, route.value)} Nothing changes in Gmail.`;
         const message = addMessage(db, { role: "assistant", text, meta: { kind: input.kind, understood: route.category, prefProposal: { kind: route.kind, value: route.value }, quickReplies: ["Yes, save it", "No"] } as ChatMessage["meta"] });

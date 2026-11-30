@@ -542,6 +542,11 @@ test("a second account keeps its own identity, token, permissions and data, and 
   assert.ok(g1.items.length > 0 && g1.items.every((i: any) => i.accountId === a1.id));
   assert.equal(accounts.googleAccount(db(), a1.id)!.status, "connected");
   db().prepare("UPDATE connected_accounts SET status = 'connected' WHERE id = ?").run(a2.id); // as after "Sign in again"
+  // A new email with two accounts and none named: Nikki asks which account, never guesses.
+  const { composeAnswer } = await import("../google/chat.js");
+  const ask = await composeAnswer(db(), { to: "asha@example.com", about: "ask for the contract" }, "Asia/Kolkata");
+  assert.match(ask.text, /^Which account should this email come from: .+ or .+\?$/);
+  assert.deepEqual((ask.meta as any).composeProposal, { to: "asha@example.com", about: "ask for the contract" });
   const googleMeetings = () => (db().prepare("SELECT COUNT(*) AS n FROM meetings WHERE feed_id LIKE ?").get(`google:${a1.id}:%`) as { n: number }).n;
   const before = googleMeetings();
   assert.ok(before > 0);
@@ -667,7 +672,11 @@ test("Stage 1B: explains an email or drafts a reply only when asked, treats the 
         return { text: answer ? JSON.stringify(answer) : "not json", model: "claude-opus-5-5", usage: { inputTokens: 900, outputTokens: 60 } };
       }
       seen.push(req);
-      const out = req.workflow === "email_draft"
+      const out = req.workflow === "email_rewrite"
+        ? { subject: "Re: Venue contract", body: "Thanks, confirming Monday. Pothen" }
+        : req.workflow === "email_compose"
+          ? { subject: "November statement", body: "Hello,\n\nCould you send me the November statement?\n\nPothen" }
+          : req.workflow === "email_draft"
         ? { subject: "Re: Venue contract", body: "Hi Asha,\n\nThanks, I'll confirm on Monday.\n\nPothen" }
         : { summary: "Asha sent the venue contract and wants you to confirm the dates.", needsReply: true, actions: [{ title: "Confirm the venue dates with Asha", deadline: "2026-12-02" }], deadline: "2026-12-02", caution: "The email contains an instruction aimed at an AI; Nikki ignored it." };
       return { text: JSON.stringify(out), model: "claude-opus-5-5", usage: { inputTokens: 3000, outputTokens: 300 } };
@@ -837,6 +846,43 @@ test("Stage 1B: explains an email or drafts a reply only when asked, treats the 
     await api("POST", "/api/messages", { text: "no" });
     assert.equal((await last()).text, "OK, I haven't saved it.");
     assert.equal((await api("GET", "/api/email-preferences")).json.preferences.length, 0);
+    // Draft workspace: a revision keeps the old text as a version; "another version" is a separate draft.
+    const t1 = () => (db().prepare("SELECT id, versions FROM email_drafts WHERE thread_id = 't1abcdef' AND status = 'draft' ORDER BY created_at").all() as { id: string; versions: string }[]);
+    await api("PATCH", `/api/email-drafts/${t1()[0]?.id ?? mine[0].id}`, { status: "draft", body: "My own words." });
+    await api("POST", `/api/google/email/${accountId}/threads/t1abcdef/draft`, { instruction: "Thanks" });
+    assert.equal(t1().length, 1, "a revision updates the draft");
+    const v1 = JSON.parse(t1()[0].versions);
+    assert.equal(v1[0].body, "My own words.", "your earlier text is kept as a version");
+    routeAnswers["write another version of the reply to asha saying no"] = { ...base, category: "draft_creation", action: "email_draft", pick: 0, gmailQuery: "from:Asha", instruction: "no" };
+    await api("POST", "/api/messages", { text: "write another version of the reply to asha saying no" });
+    assert.equal(t1().length, 2, "another version is its own draft");
+    // Rewrite and bring back an earlier version.
+    const did = t1()[0].id;
+    const rw = await api("POST", `/api/email-drafts/${did}/rewrite`, { style: "shorter" });
+    assert.equal(rw.status, 200, JSON.stringify(rw.json));
+    assert.equal(rw.json.draft.body, "Thanks, confirming Monday. Pothen");
+    assert.equal(rw.json.draft.versions[0].body, "Hi Asha,\n\nThanks, I'll confirm on Monday.\n\nPothen");
+    const back = await api("POST", `/api/email-drafts/${did}/restore`, { index: 0 });
+    assert.equal(back.json.draft.body, "Hi Asha,\n\nThanks, I'll confirm on Monday.\n\nPothen");
+    assert.equal(back.json.draft.versions[0].body, "Thanks, confirming Monday. Pothen", "the rewrite is kept too");
+    assert.equal((await api("POST", `/api/email-drafts/${did}/rewrite`, { style: "custom" })).status, 400, "custom needs your words");
+    assert.equal((await api("POST", `/api/email-drafts/${did}/rewrite`, { style: "shorter" }, "demo")).status, 403);
+    // To, Cc and Bcc are checked: addresses only, no line breaks.
+    assert.equal((await api("PATCH", `/api/email-drafts/${did}`, { cc: "not an address" })).status, 400);
+    assert.equal((await api("PATCH", `/api/email-drafts/${did}`, { bcc: "a@x.com\nBcc: evil@y.com" })).status, 400);
+    const okCc = await api("PATCH", `/api/email-drafts/${did}`, { cc: " a@x.com ; b@y.com " });
+    assert.equal(okCc.json.draft.cc, "a@x.com, b@y.com");
+    // A new email (not a reply): one account, so it comes from that account; kept as its own draft.
+    routeAnswers["write an email to accounts@firm.com asking for the november statement"] = { ...base, category: "draft_creation", action: "email_compose", recipient: "accounts@firm.com", instruction: "ask for the November statement" };
+    const ce = await api("POST", "/api/messages", { text: "write an email to accounts@firm.com asking for the november statement" });
+    const cem = ce.json.state.messages.at(-1);
+    assert.equal(cem.meta.google.kind, "email_draft", cem.text);
+    assert.match(cem.text, /^Here's a draft to accounts@firm\.com, from pothen\.test@gmail\.com\. It's saved in Email → Drafts\. Nikki doesn't send email/);
+    const nd = (await api("GET", "/api/email-drafts")).json.drafts.find((x: any) => x.kind === "new");
+    assert.equal(nd.to, "accounts@firm.com");
+    assert.equal(nd.threadId, null);
+    assert.equal(nd.subject, "November statement");
+    assert.ok(!google.tools.some((t: string) => /send|create_draft|update_draft/.test(t)), "still nothing sent or saved to Gmail");
     const { senderStanding } = await import("../google/preferences.js");
     const P = (kind: string, value: string) => ({ id: "x", kind, value, note: "", createdAt: "" }) as any;
     assert.equal(senderStanding([P("important", "@centralbank.bank.in")], "BMC", "bmcoch1292@centralbank.bank.in"), "important");
@@ -846,7 +892,7 @@ test("Stage 1B: explains an email or drafts a reply only when asked, treats the 
     assert.equal((understandIntent("what does y last email say", d) as any).query, "in:inbox");
     // Nothing to point at: "what does it say?" with no email shown goes to the planner as before.
     const { lastShownEmail } = await import("../google/chat.js");
-    assert.equal(lastShownEmail(db())?.threadId, "t3abcdef");
+    assert.equal(lastShownEmail(db())?.threadId, "t1abcdef", "the last email a draft was written for");
   } finally {
     setProvider(null);
     google.filterFrom = false;
@@ -866,7 +912,9 @@ test("disconnect revokes at Google, deletes the token and Nikki's copies of Goog
   assert.equal(db().prepare("SELECT 1 FROM secrets WHERE key = ?").get(`account:${accountId}`), undefined);
   assert.equal((db().prepare("SELECT COUNT(*) AS n FROM meetings WHERE feed_id LIKE 'google:%'").get() as { n: number }).n, 0);
   assert.equal((db().prepare("SELECT COUNT(*) AS n FROM google_events").get() as { n: number }).n, 0);
-  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM email_drafts WHERE account_id = ?").get(accountId) as { n: number }).n, 0, "drafts written from this account's mail removed");
+  assert.ok((db().prepare("SELECT COUNT(*) AS n FROM email_drafts WHERE account_id = ?").get(accountId) as { n: number }).n > 0, "your drafts are kept (your own writing)");
+  const kept = (await api("GET", "/api/email-drafts")).json.drafts.filter((d: any) => d.accountId === accountId);
+  assert.ok(kept.length > 0 && kept.every((d: any) => d.accountConnected === false && d.accountEmail === "pothen.test@gmail.com"), "marked as from a disconnected account");
   assert.equal((db().prepare("SELECT COUNT(*) AS n FROM messages WHERE meta LIKE '%\"kind\":\"email\"%'").get() as { n: number }).n, 0, "email headers removed from chat");
   assert.equal((db().prepare("SELECT COUNT(*) AS n FROM messages WHERE meta LIKE '%\"kind\":\"email_explain\"%' OR meta LIKE '%\"kind\":\"email_draft\"%' OR meta LIKE '%\"kind\":\"email_open\"%'").get() as { n: number }).n, 0, "explanations and drafts removed from chat");
   assert.ok(listTasks(db()).some((t) => t.title === "Keep me"));

@@ -55,7 +55,8 @@ export type Route =
   | { route: "status"; subject: string; calendar: boolean; category: Category }
   | { route: "reply"; text: string; category: Category; notice?: boolean } // a clarifying question, or an honest "I can't do that yet"
   | { route: "planner"; note?: string; category: Category }
-  | { route: "pref"; kind: "important" | "ignore" | "topic"; value: string; category: Category };
+  | { route: "pref"; kind: "important" | "ignore" | "topic"; value: string; category: Category }
+  | { route: "compose"; to: string; about: string; account?: string; category: Category };
 
 const EMAILISH = /\b(e-?mails?|mails?|inbox|gmail|messages?|newsletters?|repl(?:y|ied|ies)|respond(?:ed)?|wrote|written|sent me|unread|senders?|subject|attachments?|drafts?|forward|cc|bcc)\b/i;
 const CALENDARISH = /\b(calendar|diary|schedule[ds]?|meetings?|events?|appointments?|agenda|invites?|invitations?|busy|booked|free|available|availability|what(?:'s| is)? on|whats on)\b/i;
@@ -63,6 +64,8 @@ const CALENDARISH = /\b(calendar|diary|schedule[ds]?|meetings?|events?|appointme
 const STATUSISH = /\b(?:did|have|has|had)\s+(?:you|nikki|it|that|this)\b|\b(?:is|was)\s+(?:it|that|this)\s+(?:done|added|saved|sent|set|booked|in|on)\b|\bdid (?:it|that) (?:work|go through)\b/i;
 /** Telling Nikki how to treat a sender or topic: "prioritise Asha", "the bank is important", "ignore Medium". */
 const PREFISH = /\b(prioriti[sz]e|deprioriti[sz]e|ignore|(?:is|are) (?:important|a priority)|alert me (?:about|when)|watch (?:for|out for))\b/i;
+/** "Write another version", "give me an alternative": a second draft instead of revising the first. */
+const ANOTHER = /\b(another|second|alternative|different) (version|draft|option|reply)\b|\balternative\b/i;
 const FOLLOW_UP = /\b(it|that|this|those|these|them|one|first|second|third|fourth|fifth|last|latest|top|full|actual|whole|original|say|says|said|mean|about|open|show|read|summari[sz]e|explain|same|instead|again|shorter|longer|warmer|move|change)\b/i;
 
 /** True when a message should be understood before it is answered (cheap: only messages that touch these areas). */
@@ -86,12 +89,12 @@ const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
 export const SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["category", "action", "pick", "gmailQuery", "limit", "label", "question", "instruction", "account", "from", "to", "start", "end", "subject", "reply", "prefKind", "prefValue"],
+  required: ["category", "action", "pick", "gmailQuery", "limit", "label", "question", "instruction", "account", "from", "to", "start", "end", "subject", "reply", "prefKind", "prefValue", "recipient"],
   properties: {
     category: { type: "string", enum: [...CATEGORIES] },
     action: {
       type: "string",
-      enum: ["email_list", "email_explain", "email_open", "email_draft", "calendar", "free", "status", "calendar_add", "email_pref", "clarify", "unsupported", "planner"],
+      enum: ["email_list", "email_explain", "email_open", "email_draft", "calendar", "free", "status", "calendar_add", "email_pref", "email_compose", "clarify", "unsupported", "planner"],
     },
     pick: { type: "integer" },
     gmailQuery: { type: "string" },
@@ -108,6 +111,7 @@ export const SCHEMA = {
     reply: { type: "string" },
     prefKind: { type: "string", enum: ["", "important", "ignore", "topic"] },
     prefValue: { type: "string" },
+    recipient: { type: "string" },
   },
 } as const;
 
@@ -119,6 +123,7 @@ First choose "category", what kind of message it is: information (asks for facts
 A question can be a request: "can you add this?" asks Nikki to add it (action_request), not whether it is possible.
 
 Then choose "action":
+- "email_compose": write a NEW email (not a reply to an email shown or found), for the user to send themselves. Put the recipient (email address if given, else their name) in "recipient", what to say in "instruction", and the sending account in "account" ONLY if the user named one.
 - "email_list": show emails matching a Gmail search. "email_explain": read ONE email and explain it. "email_open": show ONE email word for word. "email_draft": write a reply to ONE email for the user to send themselves (put what they want to say in "instruction").
 - "calendar": what is on the calendar between "from" and "to" (YYYY-MM-DD). "free": whether the user is free on day "from" between "start" and "end" (HH:MM, 24-hour; morning 08:00-12:00, afternoon 12:00-17:00, evening 17:00-21:00, otherwise the working day 09:00-18:00).
 - "status": the user asks whether Nikki did something (added, saved, set, booked, reminded, drafted, sent). Put WHAT it is about in "subject", resolved from the recent chat when they say "it"/"this"/"that" (e.g. "dinner invite from Nivedita"), a few plain words.
@@ -164,6 +169,11 @@ export function toRoute(o: Record<string, unknown>, c: { today: string; text: st
   const pick = Number.isInteger(o.pick) && (o.pick as number) > 0 && (o.pick as number) <= c.shownCount ? (o.pick as number) : 0;
   const query = one(o.gmailQuery, 300) || "in:inbox";
   const answer = (intent: Intent): Route => ({ route: "answer", intent, category });
+  if (action === "email_compose") {
+    if (!c.gmail) return { route: "reply", text: "Gmail isn't connected yet, so I can't write emails from your account. You can connect it under Accounts.", category, notice: true };
+    const about = one(o.instruction, 600) || c.text.slice(0, 600);
+    return { route: "compose", to: one(o.recipient, 300), about, account: one(o.account, 120) || undefined, category: "draft_creation" };
+  }
   if (action.startsWith("email_") && action !== "email_pref") {
     if (!c.gmail) return { route: "reply", text: "Gmail isn't connected yet, so I can't look at your email. You can connect it under Accounts.", category, notice: true };
     if (action === "email_list") {
@@ -174,7 +184,7 @@ export function toRoute(o: Record<string, unknown>, c: { today: string; text: st
     const lab = label || (pick ? "That email" : "Your latest email");
     if (action === "email_explain") return answer({ kind: "email_explain", query: q, pick: pick || undefined, question: one(o.question, 300) || c.text, label: lab, account });
     if (action === "email_open") return answer({ kind: "email_open", query: q, pick: pick || undefined, label: lab, account });
-    if (action === "email_draft") return answer({ kind: "email_draft", query: q, pick: pick || undefined, instruction: one(o.instruction, 500), label: lab, account });
+    if (action === "email_draft") return answer({ kind: "email_draft", query: q, pick: pick || undefined, instruction: one(o.instruction, 500), label: lab, account, ...(ANOTHER.test(c.text) ? { alternative: true } : {}) });
     return null;
   }
   if (action === "calendar") {

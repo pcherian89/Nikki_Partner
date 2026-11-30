@@ -12,7 +12,6 @@ import { pruneNotifications, sendQuietDigest } from "./notifications.js";
 import { seedSpaces } from "./spaces.js";
 import { runRestoreCheck } from "../google/recovery.js";
 import { clearEmailFromChat } from "../google/accounts.js";
-import { DRAFT_RETENTION_DAYS, purgeDrafts } from "../google/drafts.js";
 
 registerJobHandler("system.quiet_digest", async (db) => void (await sendQuietDigest(db)));
 registerJobHandler("system.scheduled_actions", async (db) => void (await runScheduledActions(db)));
@@ -25,8 +24,7 @@ registerJobHandler("system.housekeeping", (db) => {
   pruneBackups();
   // Email headers shown in chat are kept for 30 days at most.
   clearEmailFromChat(db, (_g, createdAt) => Date.parse(createdAt) < Date.now() - 30 * 86_400_000);
-  // Reply drafts untouched for 30 days.
-  purgeDrafts(db, { olderThanDays: DRAFT_RETENTION_DAYS });
+  // Drafts are your own writing and are kept until you delete them (owner decision, 30 Nov 2026).
 });
 
 /** Seeds the built-in jobs (idempotent: ids are fixed, schedules kept unless changed here). */

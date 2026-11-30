@@ -198,10 +198,9 @@ export function EmailView({ state, actions }: { state: AppState; actions: AppAct
   );
 }
 
-/** Email → Drafts: every reply Nikki wrote, kept until you've sent it yourself or deleted it. */
+/** Email → Drafts: every email Nikki wrote, kept until you delete it. */
 function DraftsList({ tz, actions, onCount, onOpen }: { tz: string; actions: AppActions; onCount: (n: number) => void; onOpen: (o: { accountId: string; threadId: string }) => void }) {
   const [list, setList] = useState<Any[] | null>(null);
-  const [days, setDays] = useState(30);
   const [err, setErr] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [showDone, setShowDone] = useState(false);
@@ -209,7 +208,6 @@ function DraftsList({ tz, actions, onCount, onOpen }: { tz: string; actions: App
     try {
       const r = await api<Any>("GET", "/api/email-drafts");
       setList(r.drafts);
-      setDays(r.retentionDays);
       onCount(r.drafts.filter((d: Any) => d.status === "draft").length);
       setErr(null);
     } catch (e) {
@@ -248,16 +246,20 @@ function DraftsList({ tz, actions, onCount, onOpen }: { tz: string; actions: App
   return (
     <div className="card drafts-card">
       <p className="small muted">
-        Replies Nikki wrote for you, kept in Nikki (not in Gmail). Nikki never sends them: copy one into Gmail and send it yourself, then mark it as sent. Drafts are removed {days} days after you last touched them, or when you disconnect the account.
+        Emails Nikki wrote for you, kept in Nikki until you delete them. Nikki never sends them: copy one into Gmail and send it yourself, then mark it as sent. Asking for a new version keeps the earlier one, so nothing is lost.
       </p>
-      {!shown.length && <p className="empty-note small">{open.length || done.length ? "No open drafts." : "No drafts yet. Ask Nikki in chat, e.g. “Reply to Asha’s email saying I’ll confirm on Monday”."}</p>}
+      {!shown.length && <p className="empty-note small">{open.length || done.length ? "No open drafts." : "No drafts yet. Ask Nikki in chat, e.g. “Reply to Asha’s email saying I’ll confirm on Monday” or “Write an email to the accountant asking for the November statement”."}</p>}
       <ul className="draft-list">
         {shown.map((d) => (
           <li key={d.id} className={`draft-item ${d.status}`}>
             <button className="draft-row" aria-expanded={openId === d.id} onClick={() => setOpenId(openId === d.id ? null : d.id)}>
               <span className="draft-main">
                 <strong>{d.subject || "(no subject)"}</strong>
-                <span className="small muted">To {d.to} · from {d.accountName}{d.accountName !== d.accountEmail && d.accountEmail ? ` (${d.accountEmail})` : ""}</span>
+                <span className="small muted">
+                  {d.kind === "new" ? "New email" : "Reply"} to {d.to || "(no recipient yet)"} · from {d.accountName}
+                  {d.accountName !== d.accountEmail && d.accountEmail ? ` (${d.accountEmail})` : ""}
+                  {!d.accountConnected && " · account disconnected"}
+                </span>
               </span>
               <span className="draft-meta small muted">
                 <span className={`tag ${d.status === "done" ? "subtle" : ""}`}>{d.status === "done" ? "Sent by you" : "Draft"}</span>
