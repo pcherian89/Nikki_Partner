@@ -599,9 +599,12 @@ async function triageAnswer(
   const rows = results
     .map((r) => ({ r, t: map.get(`${r.accountId}|${r.threadId}`)! }))
     .sort((a, b) => order[a.t.bucket] - order[b.t.bucket] || Number(b.t.urgent) - Number(a.t.urgent) || Number(b.r.standing === "important") - Number(a.r.standing === "important") || (Date.parse(b.r.date ?? "") || 0) - (Date.parse(a.r.date ?? "") || 0));
-  const items = rows.map(({ r, t }) => ({ ...itemOf(r, c.all, c.accounts), triage: { bucket: t.bucket, urgent: t.urgent, reason: t.reason } }));
+  // Where you wrote last, show who you're waiting on rather than your own name.
+  const mine = (r: EmailSummary) => !!r.accountEmail && r.senderEmail?.toLowerCase() === r.accountEmail.toLowerCase();
+  const toWhom = (r: EmailSummary) => (r.to[0] ?? "").replace(/<[^>]*>/, "").replace(/"/g, "").trim() || "them";
+  const items = rows.map(({ r, t }) => ({ ...itemOf(r, c.all, c.accounts), ...(mine(r) ? { sender: `You → ${toWhom(r)}` } : {}), triage: { bucket: t.bucket, urgent: t.urgent, reason: t.reason } }));
   const count = (b: Bucket) => rows.filter((x) => x.t.bucket === b).length;
-  const line = ({ r, t }: (typeof rows)[number]) => `• ${t.urgent ? "⚠ " : ""}${r.standing === "important" ? "★ " : ""}${r.sender}: “${r.subject}”${t.reason ? ` (${t.reason})` : ""}${c.all.length > 1 ? ` · ${accountName(c.accounts.find((a) => a.id === r.accountId) ?? { label: r.accountEmail ?? "", email: r.accountEmail })}` : ""}`;
+  const line = ({ r, t }: (typeof rows)[number]) => `• ${t.urgent ? "⚠ " : ""}${r.standing === "important" ? "★ " : ""}${mine(r) ? `You → ${toWhom(r)}` : r.sender}: “${r.subject}”${t.reason ? ` (${t.reason})` : ""}${c.all.length > 1 ? ` · ${accountName(c.accounts.find((a) => a.id === r.accountId) ?? { label: r.accountEmail ?? "", email: r.accountEmail })}` : ""}`;
   const needs = rows.filter((x) => x.t.bucket === "needs_reply");
   const waiting = rows.filter((x) => x.t.bucket === "waiting");
   const parts: string[] = [];

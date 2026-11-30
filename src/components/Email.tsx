@@ -246,7 +246,7 @@ function DraftsList({ tz, actions, onCount, onOpen }: { tz: string; actions: App
   return (
     <div className="card drafts-card">
       <p className="small muted">
-        Emails Nikki wrote for you, kept in Nikki until you delete them. Nikki never sends them: copy one into Gmail and send it yourself, then mark it as sent. Asking for a new version keeps the earlier one, so nothing is lost.
+        Emails Nikki wrote for you, kept in Nikki until you delete them. Nikki never sends them: save one to Gmail’s Drafts (in an account where you allowed it) or copy it, then send it yourself and mark it as sent. Asking for a new version keeps the earlier one, so nothing is lost.
       </p>
       {!shown.length && <p className="empty-note small">{open.length || done.length ? "No open drafts." : "No drafts yet. Ask Nikki in chat, e.g. “Reply to Asha’s email saying I’ll confirm on Monday” or “Write an email to the accountant asking for the November statement”."}</p>}
       <ul className="draft-list">
