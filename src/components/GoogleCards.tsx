@@ -36,6 +36,7 @@ export function GoogleCard({ g, tz, actions }: { g: Any; tz: string; actions: Ap
                     <strong>
                       {i.unread && <span className="unread-dot" aria-label="unread" />}
                       {i.sender}
+                      {i.standing === "important" && <span className="pref-star" title="A sender you marked important"> ★</span>}
                     </strong>
                     <span className="g-sub">{i.subject}</span>
                     {i.accountName && <span className="g-acct small muted">{i.accountName}</span>}

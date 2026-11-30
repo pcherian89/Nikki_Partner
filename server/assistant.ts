@@ -57,6 +57,7 @@ export { UserFacingError } from "./errors.js";
 import { answerIntent, detectIntent } from "./google/chat.js";
 import { needsUnderstanding, understandMessage } from "./understand.js";
 import { statusAnswer } from "./actionStatus.js";
+import { addPreference, prefQuestion, prefSentence, type PrefKind } from "./google/preferences.js";
 
 export interface TurnInput {
   ws: Workspace;
@@ -416,6 +417,24 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
     // what the user means (a look-up, an action, a status question, unclear, not possible). The word patterns are the
     // backup when the AI can't be used. Status questions are answered from records, never from the conversation.
     let intent: ReturnType<typeof patterns> = null;
+    // A preference Nikki offered to save ("Treat emails from Asha as important?") is saved only on your yes.
+    const lastNikki = [...recentMessages(db, 2)].reverse().find((m) => m.role === "assistant");
+    const offered = (lastNikki?.meta as { prefProposal?: { kind: PrefKind; value: string } } | undefined)?.prefProposal;
+    if (offered && (CONFIRM_WORDS.test(input.text) || /^\s*yes,? save it\s*$/i.test(input.text) || /^\s*(no|nope|don'?t|cancel)\b/i.test(input.text))) {
+      const yes = !/^\s*(no|nope|don'?t|cancel)\b/i.test(input.text);
+      let text = "OK, I haven't saved it.";
+      if (yes) {
+        try {
+          addPreference(db, offered.kind, offered.value);
+          text = `Saved. ${prefSentence(offered.kind, offered.value)} You can change it in Email → Senders.`;
+        } catch (e) {
+          text = e instanceof UserFacingError ? `I couldn't save that: ${e.message}` : "I couldn't save that. Try Email → Senders.";
+        }
+      }
+      addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+      const message = addMessage(db, { role: "assistant", text, meta: { kind: input.kind, understood: "preference_change" } as ChatMessage["meta"] });
+      return { message, proposal: null };
+    }
     if (needsUnderstanding(db, input.text)) {
       inFlight.add(ws);
       let route: Awaited<ReturnType<typeof understandMessage>> = null;
@@ -425,6 +444,12 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
         inFlight.delete(ws);
       }
       if (route?.route === "answer") intent = route.intent;
+      else if (route?.route === "pref") {
+        addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+        const text = `${prefQuestion(route.kind, route.value)} Nothing changes in Gmail.`;
+        const message = addMessage(db, { role: "assistant", text, meta: { kind: input.kind, understood: route.category, prefProposal: { kind: route.kind, value: route.value }, quickReplies: ["Yes, save it", "No"] } as ChatMessage["meta"] });
+        return { message, proposal: null };
+      }
       else if (route?.route === "status" || route?.route === "reply") {
         const answer = route.route === "status" ? statusAnswer(db, route.subject, input.timezone, route.calendar) : { text: route.text, meta: { google: { kind: route.notice ? "notice" : "reply" } } };
         addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });

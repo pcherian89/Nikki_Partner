@@ -1,4 +1,5 @@
 import express, { type NextFunction, type Request, type Response } from "express";
+import { addPreference, listPreferences, PREF_KINDS, removePreference } from "./preferences.js";
 import { z } from "zod";
 import { getDb, getProfile, getSetting } from "../db.js";
 import { UserFacingError } from "../errors.js";
@@ -209,6 +210,23 @@ googleRouter.delete("/api/email-drafts/:id", h((req, res) => {
   personalOnly(req);
   deleteDraft(db(), String(req.params.id));
   res.json({ ok: true });
+}));
+
+googleRouter.get("/api/email-preferences", h((req, res) => {
+  personalOnly(req);
+  res.json({ preferences: listPreferences(db()) });
+}));
+
+googleRouter.post("/api/email-preferences", h((req, res) => {
+  personalOnly(req);
+  const body = parse(z.object({ kind: z.enum(PREF_KINDS), value: z.string().max(120), note: z.string().max(200).optional() }), req.body);
+  res.json({ preference: addPreference(db(), body.kind, body.value, body.note), preferences: listPreferences(db()) });
+}));
+
+googleRouter.delete("/api/email-preferences/:id", h((req, res) => {
+  personalOnly(req);
+  removePreference(db(), String(req.params.id));
+  res.json({ preferences: listPreferences(db()) });
 }));
 
 // ---------- email (read-only) ----------

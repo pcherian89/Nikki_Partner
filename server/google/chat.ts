@@ -584,6 +584,7 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
       messageCount: r.messageCount,
       link: r.link,
       flagged: r.flagged.length > 0,
+      ...(r.standing ? { standing: r.standing } : {}),
       ...(all.length > 1 ? { accountName: accountName(accounts.find((a) => a.id === r.accountId) ?? { label: r.accountEmail ?? "", email: r.accountEmail }) } : {}),
     }));
     const where = accounts.length === 1 ? ` (${accountName(accounts[0])})` : all.length > 1 ? ` (${accounts.length === all.length ? "all your accounts" : accountList(accounts)})` : "";
@@ -593,7 +594,7 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
     if (errors.length && !items.length) text = `I couldn't search Gmail just now. ${errors[0]}`;
     else if (!items.length) text = `I didn't find any emails for that${where}. I searched Gmail for: ${intent.query}.${heldText}${!held && shapes.length ? ` (Google's reply contained: ${shapes.join(" | ")}${estimate ? `; it estimated ${estimate} match${estimate === 1 ? "" : "es"}` : ""}.)` : ""}`;
     else {
-      const top = items.slice(0, 3).map((i) => `• ${i.sender}: “${i.subject}”${i.date ? ` (${fmtWhen(i.date, tz)})` : ""}${i.accountName ? ` · ${i.accountName}` : ""}`).join("\n");
+      const top = items.slice(0, 3).map((i) => `• ${i.standing === "important" ? "★ " : ""}${i.sender}: “${i.subject}”${i.date ? ` (${fmtWhen(i.date, tz)})` : ""}${i.accountName ? ` · ${i.accountName}` : ""}`).join("\n");
       text = `${intent.label}${where}: ${items.length}${more ? "+" : ""} conversation${items.length === 1 ? "" : "s"}.\n${top}${items.length > 3 ? "\n…and more below." : ""}`;
     }
     if (items.length && held) text += `\n(${heldText.trim()})`;

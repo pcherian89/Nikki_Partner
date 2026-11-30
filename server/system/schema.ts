@@ -217,6 +217,15 @@ CREATE TABLE IF NOT EXISTS email_drafts (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS email_drafts_account ON email_drafts(account_id);
+-- Release 1: what you told Nikki about your email ("emails from Asha are important", "ignore newsletters").
+CREATE TABLE IF NOT EXISTS email_preferences (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  value TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  UNIQUE(kind, value)
+);
 -- Phase 1A: how many requests Nikki made to Google each day (no content).
 CREATE TABLE IF NOT EXISTS provider_calls (
   day TEXT NOT NULL,

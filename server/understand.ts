@@ -54,18 +54,21 @@ export type Route =
   | { route: "answer"; intent: Intent; category: Category }
   | { route: "status"; subject: string; calendar: boolean; category: Category }
   | { route: "reply"; text: string; category: Category; notice?: boolean } // a clarifying question, or an honest "I can't do that yet"
-  | { route: "planner"; note?: string; category: Category };
+  | { route: "planner"; note?: string; category: Category }
+  | { route: "pref"; kind: "important" | "ignore" | "topic"; value: string; category: Category };
 
 const EMAILISH = /\b(e-?mails?|mails?|inbox|gmail|messages?|newsletters?|repl(?:y|ied|ies)|respond(?:ed)?|wrote|written|sent me|unread|senders?|subject|attachments?|drafts?|forward|cc|bcc)\b/i;
 const CALENDARISH = /\b(calendar|diary|schedule[ds]?|meetings?|events?|appointments?|agenda|invites?|invitations?|busy|booked|free|available|availability|what(?:'s| is)? on|whats on)\b/i;
 /** Questions about whether Nikki did something: "did you add…", "have you set…", "is it done?", "was it saved?". */
 const STATUSISH = /\b(?:did|have|has|had)\s+(?:you|nikki|it|that|this)\b|\b(?:is|was)\s+(?:it|that|this)\s+(?:done|added|saved|sent|set|booked|in|on)\b|\bdid (?:it|that) (?:work|go through)\b/i;
+/** Telling Nikki how to treat a sender or topic: "prioritise Asha", "the bank is important", "ignore Medium". */
+const PREFISH = /\b(prioriti[sz]e|deprioriti[sz]e|ignore|(?:is|are) (?:important|a priority)|alert me (?:about|when)|watch (?:for|out for))\b/i;
 const FOLLOW_UP = /\b(it|that|this|those|these|them|one|first|second|third|fourth|fifth|last|latest|top|full|actual|whole|original|say|says|said|mean|about|open|show|read|summari[sz]e|explain|same|instead|again|shorter|longer|warmer|move|change)\b/i;
 
 /** True when a message should be understood before it is answered (cheap: only messages that touch these areas). */
 export function needsUnderstanding(db: DB, text: string): boolean {
   if (text.length > 400) return false;
-  if (EMAILISH.test(text) || CALENDARISH.test(text) || STATUSISH.test(text)) return true;
+  if (EMAILISH.test(text) || CALENDARISH.test(text) || STATUSISH.test(text) || PREFISH.test(text)) return true;
   if (!FOLLOW_UP.test(text) || text.length > 160) return false;
   const last = recentMessages(db, 2).filter((m) => m.role === "assistant").at(-1);
   const g = (last?.meta as { google?: { kind?: string } } | undefined)?.google;
@@ -83,12 +86,12 @@ const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
 export const SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["category", "action", "pick", "gmailQuery", "limit", "label", "question", "instruction", "account", "from", "to", "start", "end", "subject", "reply"],
+  required: ["category", "action", "pick", "gmailQuery", "limit", "label", "question", "instruction", "account", "from", "to", "start", "end", "subject", "reply", "prefKind", "prefValue"],
   properties: {
     category: { type: "string", enum: [...CATEGORIES] },
     action: {
       type: "string",
-      enum: ["email_list", "email_explain", "email_open", "email_draft", "calendar", "free", "status", "calendar_add", "clarify", "unsupported", "planner"],
+      enum: ["email_list", "email_explain", "email_open", "email_draft", "calendar", "free", "status", "calendar_add", "email_pref", "clarify", "unsupported", "planner"],
     },
     pick: { type: "integer" },
     gmailQuery: { type: "string" },
@@ -103,6 +106,8 @@ export const SCHEMA = {
     end: { type: "string" },
     subject: { type: "string" },
     reply: { type: "string" },
+    prefKind: { type: "string", enum: ["", "important", "ignore", "topic"] },
+    prefValue: { type: "string" },
   },
 } as const;
 
@@ -118,6 +123,7 @@ Then choose "action":
 - "calendar": what is on the calendar between "from" and "to" (YYYY-MM-DD). "free": whether the user is free on day "from" between "start" and "end" (HH:MM, 24-hour; morning 08:00-12:00, afternoon 12:00-17:00, evening 17:00-21:00, otherwise the working day 09:00-18:00).
 - "status": the user asks whether Nikki did something (added, saved, set, booked, reminded, drafted, sent). Put WHAT it is about in "subject", resolved from the recent chat when they say "it"/"this"/"that" (e.g. "dinner invite from Nivedita"), a few plain words.
 - "calendar_add": the user wants an event, meeting or appointment added to or changed in their calendar ("add dinner tomorrow at 7", "put the call on Friday", "move it to Monday").
+- "email_pref": the user tells Nikki how to treat email from now on: a sender that matters ("prioritise emails from Asha", "the bank is important"): prefKind "important"; a sender to ignore ("ignore newsletters from Medium"): "ignore"; a topic to watch for ("alert me about booking enquiries"): "topic". Put the sender's name, email address or @domain, or the topic, in "prefValue" (a few words).
 - "clarify": the message is about email or the calendar but too unclear to act on, and guessing could do the wrong thing. Put ONE short question in "reply".
 - "unsupported": they ask Nikki to send, forward, delete, archive or label email, or to change something outside Nikki that it cannot change. Put a short plain reason in "reply".
 - "planner": anything else (tasks, plans, reminders, goals, projects, memory, preferences, general questions). Nikki's planner handles it.
@@ -144,7 +150,7 @@ export async function understandMessage(db: DB, text: string, today: string): Pr
     const r = await p.generate({ system: systemPrompt(today, names, gmail.length > 0, cal.length > 0), messages: [{ role: "user", content: user }], schema: SCHEMA as unknown as Record<string, unknown>, workflow: WORKFLOW, model: config.understandModel });
     const o = JSON.parse(r.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, "")) as Record<string, unknown>;
     return toRoute(o, { today, text, shownCount: shown.length, multiAccount: gmail.length > 1, gmail: gmail.length > 0 });
-  } catch {
+  } catch (e) {
     return null;
   }
 }
@@ -158,7 +164,7 @@ export function toRoute(o: Record<string, unknown>, c: { today: string; text: st
   const pick = Number.isInteger(o.pick) && (o.pick as number) > 0 && (o.pick as number) <= c.shownCount ? (o.pick as number) : 0;
   const query = one(o.gmailQuery, 300) || "in:inbox";
   const answer = (intent: Intent): Route => ({ route: "answer", intent, category });
-  if (action.startsWith("email_")) {
+  if (action.startsWith("email_") && action !== "email_pref") {
     if (!c.gmail) return { route: "reply", text: "Gmail isn't connected yet, so I can't look at your email. You can connect it under Accounts.", category, notice: true };
     if (action === "email_list") {
       const limit = Number.isInteger(o.limit) ? Math.max(1, Math.min(25, o.limit as number)) : 10;
@@ -187,6 +193,12 @@ export function toRoute(o: Record<string, unknown>, c: { today: string; text: st
   }
   if (action === "status") return { route: "status", subject: one(o.subject, 120) || c.text.slice(0, 120), calendar: CALENDARISH.test(`${o.subject} ${c.text}`), category: "action_status" };
   if (action === "calendar_add") return { route: "planner", note: CALENDAR_ADD_NOTE, category };
+  if (action === "email_pref") {
+    const kind = ["important", "ignore", "topic"].includes(String(o.prefKind)) ? (o.prefKind as "important" | "ignore" | "topic") : null;
+    const value = one(o.prefValue, 80).replace(/^from:\s*/i, "");
+    if (kind && value.length >= 2) return { route: "pref", kind, value, category: "preference_change" };
+    return { route: "planner", category: "preference_change" };
+  }
   if (action === "clarify" && one(o.reply, 300)) return { route: "reply", text: one(o.reply, 300), category: "clarification" };
   if (action === "unsupported") {
     const why = one(o.reply, 300);

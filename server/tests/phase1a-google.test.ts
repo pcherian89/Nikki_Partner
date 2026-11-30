@@ -199,11 +199,11 @@ async function connect(email = "pothen.test@gmail.com") {
 
 // ---------- tests ----------
 
-test("schema v9 has the Google tables (v8) and email drafts (v9) and account columns without touching existing tables", () => {
-  assert.equal(db().pragma("user_version", { simple: true }), 9);
+test("schema v10 has the Google tables (v8), email drafts (v9), email preferences (v10) and account columns without touching existing tables", () => {
+  assert.equal(db().pragma("user_version", { simple: true }), 10);
   const cols = (db().prepare("PRAGMA table_info(connected_accounts)").all() as { name: string }[]).map((c) => c.name);
   for (const c of ["email", "display_name", "account_type", "google_sub", "services", "agent_access", "calendars", "sync_status", "last_sync_at"]) assert.ok(cols.includes(c), c);
-  for (const t of ["oauth_states", "google_events", "provider_calls", "email_drafts"]) assert.ok(db().prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(t), t);
+  for (const t of ["oauth_states", "google_events", "provider_calls", "email_drafts", "email_preferences"]) assert.ok(db().prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(t), t);
 });
 
 test("connecting is refused until the recovery checks pass, and says what's missing", async () => {
@@ -661,7 +661,7 @@ test("Stage 1B: explains an email or drafts a reply only when asked, treats the 
     generate: async (req: any) => {
       if (req.workflow === "understand") {
         routes.push(req);
-        const msg = /Message: (.*)$/s.exec(req.messages[0].content)?.[1] ?? "";
+        const msg = req.messages[0].content.split("\n\nMessage: ").at(-1) ?? "";
         const answer = routeAnswers[msg];
         // No scripted answer: an unusable reply, so the word patterns answer instead.
         return { text: answer ? JSON.stringify(answer) : "not json", model: "claude-opus-5-5", usage: { inputTokens: 900, outputTokens: 60 } };
@@ -810,6 +810,38 @@ test("Stage 1B: explains an email or drafts a reply only when asked, treats the 
     assert.equal(toRoute({ action: "anything else", category: "nonsense" }, c)!.route, "planner");
     const { keywords } = await import("../actionStatus.js");
     assert.deepEqual(keywords("Did you add the dinner invite from Nivedita to my calendar?"), ["dinner", "nivedita"]);
+    // Important senders: offered in chat, saved only on your yes, shown with a star, never changing Gmail.
+    routeAnswers["treat emails from asha as important"] = { ...base, category: "preference_change", action: "email_pref", prefKind: "important", prefValue: "Asha Rao" };
+    const pr = await api("POST", "/api/messages", { text: "treat emails from asha as important" });
+    assert.equal(pr.status, 200);
+    const offer = await last();
+    assert.match(offer.text, /^Treat emails from “asha rao” as important\?|^Treat emails from “Asha Rao” as important\?/);
+    assert.deepEqual(offer.meta.quickReplies, ["Yes, save it", "No"]);
+    assert.equal((await api("GET", "/api/email-preferences")).json.preferences.length, 0, "nothing saved before you say yes");
+    await api("POST", "/api/messages", { text: "Yes, save it" });
+    assert.match((await last()).text, /^Saved\. Emails from “Asha Rao” are marked important\./);
+    const prefs = (await api("GET", "/api/email-preferences")).json.preferences;
+    assert.deepEqual(prefs.map((p: any) => [p.kind, p.value]), [["important", "asha rao"]]);
+    const found = await api("GET", `/api/google/email/search?accountId=${accountId}&q=in:inbox`);
+    assert.equal(found.json.threads.find((t: any) => t.sender === "Asha Rao")?.standing, "important");
+    assert.equal(found.json.threads.find((t: any) => t.sender !== "Asha Rao")?.standing ?? null, null);
+    // Marking the same sender "ignore" replaces "important"; the form and the API check what you type.
+    const ig = await api("POST", "/api/email-preferences", { kind: "ignore", value: "Asha Rao" });
+    assert.deepEqual(ig.json.preferences.map((p: any) => p.kind), ["ignore"]);
+    assert.equal((await api("POST", "/api/email-preferences", { kind: "important", value: "x" })).status, 400);
+    assert.equal((await api("POST", "/api/email-preferences", { kind: "vip", value: "asha" })).status, 400);
+    assert.equal((await api("GET", "/api/email-preferences", undefined, "demo")).status, 403);
+    assert.equal((await api("DELETE", `/api/email-preferences/${ig.json.preference.id}`)).json.preferences.length, 0);
+    // Saying no saves nothing.
+    await api("POST", "/api/messages", { text: "treat emails from asha as important" });
+    await api("POST", "/api/messages", { text: "no" });
+    assert.equal((await last()).text, "OK, I haven't saved it.");
+    assert.equal((await api("GET", "/api/email-preferences")).json.preferences.length, 0);
+    const { senderStanding } = await import("../google/preferences.js");
+    const P = (kind: string, value: string) => ({ id: "x", kind, value, note: "", createdAt: "" }) as any;
+    assert.equal(senderStanding([P("important", "@centralbank.bank.in")], "BMC", "bmcoch1292@centralbank.bank.in"), "important");
+    assert.equal(senderStanding([P("important", "central bank")], "Statements", "bmcoch1292@centralbank.bank.in"), "important", "name words match the address too");
+    assert.equal(senderStanding([P("important", "asha@x.com")], "Asha", "asha@y.com"), null, "a full address must match exactly");
     // "y last email" is a typo for "my", never a sender called "y" (the word patterns, when the AI can't be used).
     assert.equal((understandIntent("what does y last email say", d) as any).query, "in:inbox");
     // Nothing to point at: "what does it say?" with no email shown goes to the planner as before.
