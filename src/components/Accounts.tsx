@@ -183,6 +183,7 @@ function AccountRow({ a, st, busy, call, onReconnect }: { a: Any; st: Any; busy:
       {a.lastError && a.syncStatus !== "unavailable" && !a.approval && <p className="small warn-text">{a.lastError}{a.syncStatus === "approval" ? " Tap Update now and Google will ask here." : ""}</p>}
       {a.approval && (
         <GoogleApproval
+          key={a.approval.id}
           approval={a.approval}
           onDone={(allowed) => {
             if (allowed) call("POST", `/api/google/accounts/${a.id}/sync`, {}, "Thanks. Nikki can read it now.", `sync:${a.id}`);

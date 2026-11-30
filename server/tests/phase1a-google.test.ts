@@ -27,7 +27,7 @@ const { setGoogleFetch, callReadTool, READ_TOOLS } = await import("../google/mcp
 const accounts = await import("../google/accounts.js");
 const { detectIntent } = await import("../google/chat.js");
 const { forgetGmailCache } = await import("../google/gmail.js");
-const { convertEvent } = await import("../google/calendarSync.js");
+const { convertEvent, syncGoogleCalendar } = await import("../google/calendarSync.js");
 const { listActivity } = await import("../system/activity.js");
 const { listTools } = await import("../agents/tools.js");
 const { setProvider } = await import("../provider/index.js");
@@ -51,6 +51,7 @@ const google = {
   elicit: false,
   headerMismatches: 0,
   filterFrom: false,
+  calendarAsks: false,
   elicitCalls: [] as Record<string, any>[],
   sendSupported: true,
   versionsSeen: [] as string[],
@@ -137,6 +138,10 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
   }
   if (url.pathname === "/calendar/mcp/v1self") {
     if (google.calendarForbidden) return json({ error: { code: 403, message: "Calendar MCP is in Developer Preview and not enabled for this project." } }, 403);
+    if (name === "list_calendars" && google.calendarAsks) {
+      // Google asks before listing calendars that belong to other people.
+      return reply2({ resultType: "input_required", requestState: "{}", inputRequests: { approval_choice: { method: "elicitation/create", params: { mode: "form", message: "Allow Nikki to use list_calendars?", requestedSchema: { type: "object", required: ["approval_choice"], properties: { approval_choice: { type: "string", enum: ["ALLOW_ONCE", "ALLOW_OWNER_ALWAYS", "DENY_ONCE"], enumNames: ["Allow once", "Always allow for this account", "Don't allow"] } } } } } } });
+    }
     if (name === "list_calendars") return reply({ calendars: google.calendars });
     if (name === "list_events") return reply({ events: rpc.params.arguments.calendarId === "pothen.test@gmail.com" ? google.events : [] });
   }
@@ -314,6 +319,23 @@ test("calendar sync copies upcoming events, skips cancelled/declined and Nikki's
   const st = (await api("GET", "/api/state")).json.state;
   assert.ok(st.meetings.some((x: any) => x.title === "Board call" && x.source === "calendar"));
   assert.deepEqual(st.connected, { gmail: true, calendar: true });
+});
+
+test("when Google wants to ask before listing calendars, the known list is used and nothing is asked in the background", async () => {
+  const before = accounts.googleAccount(db(), accountId)!;
+  assert.ok(before.calendars.length > 0);
+  google.calendarAsks = true;
+  try {
+    const r = await syncGoogleCalendar(db(), accountId, "Asia/Kolkata");
+    assert.equal(r.ok, true, r.error);
+    const after = accounts.googleAccount(db(), accountId)!;
+    assert.deepEqual(after.calendars, before.calendars, "your choice of calendars is kept");
+    assert.equal(after.syncStatus, "ok");
+    const card = (await api("GET", "/api/google/status")).json.accounts.find((a: any) => a.id === accountId);
+    assert.equal(card.approval, null, "no question left waiting for something Nikki doesn't need");
+  } finally {
+    google.calendarAsks = false;
+  }
 });
 
 test("chat: email and calendar look-ups are answered by the app, read-only, with sources", async () => {
