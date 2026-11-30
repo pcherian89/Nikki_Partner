@@ -118,7 +118,9 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
       // An SSE answer, as Streamable HTTP servers may send.
       const result: Record<string, unknown> = { threads: [thread("t1abcdef", "Asha Rao <asha@example.com>", "Venue contract", "2026-11-27T10:00:00Z", ["INBOX", "UNREAD", "IMPORTANT"]), thread("t2abcdef", "Bank <alerts@bank.example>", "Statement", "2026-11-28T02:00:00Z", ["INBOX"])], resultCountEstimate: 2 };
       // A sender search returns only that sender, as Gmail does.
-      const fromQ = /from:"?([\w ]+?)"?(?:\s|$)/i.exec(String(rpc.params.arguments?.query ?? ""));
+      // Like Central Bank of India: no display name, the bank's name only in the address as one word.
+      if (google.filterFrom) (result.threads as any[]).push(thread("t3abcdef", "bmcoch1292@centralbank.bank.in", "EMI moratorium", "2026-11-26T05:00:00Z", ["INBOX"]));
+      const fromQ = /from:\(?"?([\w ]+?)"?\)?(?:\s|$)/i.exec(String(rpc.params.arguments?.query ?? ""));
       if (fromQ && google.filterFrom) result.threads = (result.threads as any[]).filter((t) => new RegExp(fromQ[1], "i").test(t.messages[0].sender));
       if (google.wrapped) return reply({ response: { items: [{ threadId: "t9abcdef", messages: [{ id: "m9", sender: "Ravi <ravi@example.com>", subject: "Wrapped", date: "2026-11-28T03:00:00Z", labelIds: ["INBOX"] }] }] } });
       if (google.allHeld) return reply({ resultCountEstimate: "4", omittedContent: { omittedReasonCounts: [{ reason: "SUSPICIOUS_CONTENT", omittedCount: 3 }, { reason: "SPAM", omittedCount: 1 }] } });
@@ -642,6 +644,17 @@ test("Stage 1B: explains an email or drafts a reply only when asked, treats the 
     routeAnswers["what about the second one"] = { ...base, action: "explain", pick: 2, label: "That email" };
     const sec = await api("POST", "/api/messages", { text: "what about the second one" });
     assert.equal(sec.json.state.messages.at(-1).meta.google.threadId, "t1abcdef", "the second email in the list");
+    // Gmail matches whole words: from:(central bank) finds nothing, so Nikki tries from:centralbank and finds it.
+    routeAnswers["pull up central banks last email and draft a reply saying the amount is paid"] = { ...base, action: "draft", pick: 0, gmailQuery: "from:(central bank)", limit: 1, label: "Latest email from Central Bank", instruction: "the amount is paid" };
+    const cb = await api("POST", "/api/messages", { text: "pull up central banks last email and draft a reply saying the amount is paid" });
+    const cm = cb.json.state.messages.at(-1);
+    assert.equal(cm.meta.google.kind, "email_draft", cm.text);
+    assert.equal(cm.meta.google.threadId, "t3abcdef");
+    const { broaderQueries } = await import("../google/chat.js");
+    assert.deepEqual(broaderQueries("from:(central bank) newer_than:30d"), ["from:centralbank newer_than:30d", '"central bank" newer_than:30d']);
+    assert.deepEqual(broaderQueries("from:asha"), ["asha"]);
+    assert.deepEqual(broaderQueries("from:asha@example.com"), []);
+    assert.deepEqual(broaderQueries("in:inbox"), []);
     // "none": not an email look-up, so the planner answers as before (no AI planner here: it says it's not set up).
     routeAnswers["remind me to reply to the bank tomorrow"] = { ...base, action: "none", pick: 0 };
     const none = await api("POST", "/api/messages", { text: "remind me to reply to the bank tomorrow" });
@@ -650,7 +663,7 @@ test("Stage 1B: explains an email or drafts a reply only when asked, treats the 
     assert.equal((understandIntent("what does y last email say", d) as any).query, "in:inbox");
     // Nothing to point at: "what does it say?" with no email shown goes to the planner as before.
     const { lastShownEmail } = await import("../google/chat.js");
-    assert.equal(lastShownEmail(db())?.threadId, "t1abcdef");
+    assert.equal(lastShownEmail(db())?.threadId, "t3abcdef");
   } finally {
     setProvider(null);
     google.filterFrom = false;
