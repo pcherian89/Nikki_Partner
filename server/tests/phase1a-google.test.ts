@@ -327,7 +327,7 @@ test("when Google wants to ask before listing calendars, the known list is used 
   google.calendarAsks = true;
   try {
     const r = await syncGoogleCalendar(db(), accountId, "Asia/Kolkata");
-    assert.equal(r.ok, true, r.error);
+    assert.equal(r.ok, true, r.error ?? "");
     const after = accounts.googleAccount(db(), accountId)!;
     assert.deepEqual(after.calendars, before.calendars, "your choice of calendars is kept");
     assert.equal(after.syncStatus, "ok");
