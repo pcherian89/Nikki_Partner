@@ -1,6 +1,7 @@
 import { FormEvent, ReactNode, useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "../api";
 import type { AppActions } from "../App";
+import { GoogleApproval } from "./GoogleCards";
 import { fmtRecent, More, useStepUp } from "./Safety";
 
 /**
@@ -179,7 +180,16 @@ function AccountRow({ a, st, busy, call, onReconnect }: { a: Any; st: Any; busy:
           {" · email is fetched when you ask"}
         </p>
       )}
-      {a.lastError && a.syncStatus !== "unavailable" && <p className="small warn-text">{a.lastError}</p>}
+      {a.lastError && a.syncStatus !== "unavailable" && !a.approval && <p className="small warn-text">{a.lastError}{a.syncStatus === "approval" ? " Tap Update now and Google will ask here." : ""}</p>}
+      {a.approval && (
+        <GoogleApproval
+          approval={a.approval}
+          onDone={(allowed) => {
+            if (allowed) call("POST", `/api/google/accounts/${a.id}/sync`, {}, "Thanks. Nikki can read it now.", `sync:${a.id}`);
+            else call("GET", "/api/google/status");
+          }}
+        />
+      )}
       {renaming && (
         <form
           className="row gap wrap account-rename"

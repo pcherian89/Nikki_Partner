@@ -174,7 +174,7 @@ export function GoogleApproval({ approval, onDone }: { approval: Any; onDone: (a
     setErr(null);
     try {
       const r = await api<{ ok: boolean; allowed: boolean }>("POST", `/api/google/approvals/${encodeURIComponent(approval.id)}`, { choice: value });
-      setDone(r.allowed ? `You chose “${label}”. Reading your email now…` : `You chose “${label}”. Nothing was read.`);
+      setDone(r.allowed ? `You chose “${label}”. Reading your ${approval.product === "calendar" ? "calendar" : "email"} now…` : `You chose “${label}”. Nothing was read.`);
       onDone(r.allowed);
     } catch (e) {
       setErr(e instanceof ApiError && e.status === 410 ? "This question has expired. Ask again and Google will ask once more." : (e as Error).message);

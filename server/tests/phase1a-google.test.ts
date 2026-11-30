@@ -590,6 +590,10 @@ test("Google's approval question: shown to you with Google's choices, answered o
     assert.deepEqual(ap.options.map((o: any) => o.label), ["Allow once", "Always allow for this account", "Don't allow"]);
     assert.equal(m.meta.google.retryText, "Show me my emails.");
     assert.equal(google.elicitCalls.length, 1, "Nikki asked once and never answered by itself");
+    // The same question waits on the account's card too (for questions asked in the background, like calendar reads).
+    const card = (await api("GET", "/api/google/status")).json.accounts.find((a: any) => a.id === ap.accountId);
+    assert.equal(card.approval?.id, ap.id);
+    assert.ok(!JSON.stringify(card).includes("requestState"));
     assert.deepEqual(google.elicitCalls[0]._meta["io.modelcontextprotocol/clientCapabilities"], { elicitation: { form: {} } });
     assert.ok(!JSON.stringify(m).includes("requestState") && !JSON.stringify(m).includes("requestBinding"), "Google's state stays on the server");
     // Only a choice Google offered is accepted; unknown questions have expired.

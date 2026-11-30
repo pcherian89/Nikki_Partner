@@ -12,7 +12,7 @@ import { clearAccountClient, disconnectGoogle, renameAccount, setAccountClient, 
 import { overlappingFeeds, syncGoogleCalendar } from "./calendarSync.js";
 import { googleSetup } from "./config.js";
 import { checkGmail, forgetGmailCache, getConversation, searchEmail } from "./gmail.js";
-import { answerApproval, callsToday, GoogleError, pendingApproval } from "./mcp.js";
+import { answerApproval, callsToday, GoogleError, pendingApproval, pendingApprovalsFor } from "./mcp.js";
 import { accessToken } from "./accounts.js";
 import { draftReply, EMAIL_AI_DAILY_LIMIT, emailAiCallsToday, explainEmail, forgetUnderstandCache } from "./understand.js";
 import { confirmKeySaved, recoveryStatus, runRestoreCheck } from "./recovery.js";
@@ -52,7 +52,8 @@ function status() {
   return {
     setup: { configured: setup.configured, redirectUri: setup.redirectUri, problems: setup.problems },
     recovery: recoveryStatus(d),
-    accounts: listGoogleAccounts(d),
+    // Google's questions waiting for this account (for example before reading its calendar), answered on its card.
+    accounts: listGoogleAccounts(d).map((a) => ({ ...a, approval: a.status === "connected" ? (pendingApprovalsFor(a.id)[0] ?? null) : null })),
     spaces: listSpaces(d).filter((s) => s.enabled && !s.confidential).map((s) => ({ id: s.id, name: s.name })),
     callsToday: callsToday(d),
     overlappingFeeds: overlappingFeeds(d, getFeeds(d)),
