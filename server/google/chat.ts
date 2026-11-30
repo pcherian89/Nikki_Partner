@@ -267,6 +267,47 @@ export function lastShownEmail(db: DB, pick = 1): { accountId: string; threadId:
 const fmtDay = (d: string, today: string) =>
   d === today ? "today" : d === addDays(today, 1) ? "tomorrow" : new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).format(new Date(`${d}T12:00:00Z`));
 
+/**
+ * Other ways to write a sender search that found nothing. Gmail matches whole words, so from:(central bank) misses
+ * bmcoch1292@centralbank.bank.in: try the words joined (from:centralbank), then the words anywhere in the email.
+ */
+export function broaderQueries(query: string): string[] {
+  const m = query.match(/\bfrom:(?:\(([^)]*)\)|"([^"]*)"|(\S+))/i);
+  if (!m) return [];
+  const who = (m[1] ?? m[2] ?? m[3] ?? "").replace(/["()]/g, " ").trim();
+  const words = who.split(/\s+/).filter((w) => w && !/^(or|and)$/i.test(w));
+  if (!words.length || words.some((w) => w.includes("@"))) return [];
+  const rest = query.replace(m[0], " ").replace(/\s+/g, " ").trim();
+  const out: string[] = [];
+  if (words.length > 1) out.push(`from:${words.join("")} ${rest}`.trim());
+  out.push(`${words.length > 1 ? `"${words.join(" ")}"` : words[0]} ${rest}`.trim());
+  return out.filter((q) => q !== query);
+}
+
+/** searchEmail, then the broader forms of a sender search if the first found nothing. */
+async function searchWithFallback(db: DB, o: { accountId: string; query: string; limit: number }, tz: string) {
+  let r = await searchEmail(db, { accountId: o.accountId, query: gmailDates(o.query, tz), limit: o.limit });
+  const omitted = [...r.omitted];
+  let used = o.query;
+  if (!r.threads.length) {
+    for (const q of broaderQueries(o.query)) {
+      const next = await searchEmail(db, { accountId: o.accountId, query: gmailDates(q, tz), limit: o.limit });
+      omitted.push(...next.omitted);
+      if (next.threads.length) {
+        r = next;
+        used = q;
+        break;
+      }
+    }
+  }
+  return { ...r, omitted, used };
+}
+
+const heldBack = (omitted: { reason: string; count: number }[]) => {
+  const held = omitted.reduce((n, o) => n + o.count, 0);
+  return held ? ` Google held back ${held} conversation${held === 1 ? "" : "s"} for safety (${[...new Set(omitted.map((o) => reasonText(o.reason)))].join(", ")}), so I can't see ${held === 1 ? "it" : "them"}; open Gmail to check.` : "";
+};
+
 /** Stage 1B: finds the email you mean, then explains it or drafts a reply (AI, only when you ask). */
 async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_explain" | "email_draft" | "email_open" }>, tz: string): Promise<ChatAnswer | null> {
   const today = localNow(tz).date;
@@ -279,9 +320,14 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
   } else {
     const found: EmailSummary[] = [];
     const errors: string[] = [];
+    const omitted: { reason: string; count: number }[] = [];
+    const tried = new Set<string>([intent.query]);
     for (const a of accounts.slice(0, 3)) {
       try {
-        found.push(...(await searchEmail(db, { accountId: a.id, query: gmailDates(intent.query, tz), limit: 3 })).threads);
+        const r = await searchWithFallback(db, { accountId: a.id, query: intent.query, limit: 3 }, tz);
+        found.push(...r.threads);
+        omitted.push(...r.omitted);
+        if (!r.threads.length) broaderQueries(intent.query).forEach((q) => tried.add(q));
       } catch (e) {
         if (e instanceof GoogleError && e.approval) return approvalAnswer(db, e.approval);
         errors.push(`${a.email}: ${(e as Error).message}`);
@@ -290,7 +336,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
     found.sort((x, y) => (Date.parse(y.date ?? "") || 0) - (Date.parse(x.date ?? "") || 0));
     if (!found.length) {
       return {
-        text: errors.length ? `I couldn't search Gmail just now. ${errors[0]}` : `I couldn't find an email ${intent.label.replace(/^(?:Email|Reply to the email)\s*/, "") || "like that"}. I searched Gmail for: ${intent.query}. Try their name as it appears in Gmail, or their email address.`,
+        text: errors.length ? `I couldn't search Gmail just now. ${errors[0]}` : `I couldn't find an email ${intent.label.replace(/^(?:Email|Reply to the email)\s*/, "") || "like that"}. I searched Gmail for: ${[...tried].join(", then ")}.${heldBack(omitted)} Try their name as it appears in Gmail, or their email address.`,
         meta: { google: { kind: "notice" } },
       };
     }
@@ -483,7 +529,7 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
     let searchUrl = "";
     for (const a of accounts.slice(0, 3)) {
       try {
-        const r = await searchEmail(db, { accountId: a.id, query: gmailDates(intent.query, tz), limit: intent.limit });
+        const r = await searchWithFallback(db, { accountId: a.id, query: intent.query, limit: intent.limit }, tz);
         results.push(...r.threads);
         omitted.push(...r.omitted);
         estimate += r.estimate ?? 0;
@@ -514,7 +560,7 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
     const where = accounts.length === 1 ? ` (${accounts[0].email})` : "";
     let text: string;
     const held = omitted.reduce((n, o) => n + o.count, 0);
-    const heldText = held ? ` Google held back ${held} conversation${held === 1 ? "" : "s"} for safety (${[...new Set(omitted.map((o) => reasonText(o.reason)))].join(", ")}), so I can't see ${held === 1 ? "it" : "them"}; open Gmail to check.` : "";
+    const heldText = heldBack(omitted);
     if (errors.length && !items.length) text = `I couldn't search Gmail just now. ${errors[0]}`;
     else if (!items.length) text = `I didn't find any emails for that${where}. I searched Gmail for: ${intent.query}.${heldText}${!held && shapes.length ? ` (Google's reply contained: ${shapes.join(" | ")}${estimate ? `; it estimated ${estimate} match${estimate === 1 ? "" : "es"}` : ""}.)` : ""}`;
     else {
