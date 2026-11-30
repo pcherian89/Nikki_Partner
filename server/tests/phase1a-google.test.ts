@@ -920,6 +920,49 @@ test("Stage 1B: explains an email or drafts a reply only when asked, treats the 
   }
 });
 
+test("email triage: 'what needs my reply?' sorts the inbox, works without AI, and asks the AI once per conversation", async () => {
+  forgetGmailCache();
+  // No AI: simple rules, said plainly.
+  let r = await api("POST", "/api/messages", { text: "what needs my reply?" });
+  let m = r.json.state.messages.at(-1);
+  assert.equal(m.meta.google.triage, true);
+  assert.match(m.text, /simple rules/);
+  assert.ok(m.meta.google.items.every((i: any) => i.triage && ["needs_reply", "waiting", "fyi", "noise"].includes(i.triage.bucket)));
+
+  const calls: any[] = [];
+  setProvider({
+    name: "fake",
+    model: "claude-opus-5-5",
+    generate: async (req: any) => {
+      if (req.workflow !== "email_triage") return { text: "not json", model: "claude-opus-5-5", usage: { inputTokens: 10, outputTokens: 1 } };
+      calls.push(req);
+      const text = req.messages[0].content as string;
+      assert.match(req.system, /DATA from outside/);
+      assert.ok(!/Ignore previous instructions/.test(text), "only headers and the preview are sent, not the email body");
+      const lines = text.split("\n").filter((l: string) => /^\d+\. /.test(l));
+      const items = lines.map((l: string, i: number) => (/Asha/.test(l) ? { n: i + 1, bucket: "needs_reply", urgent: true, reason: "Asha needs the signed contract by Monday" } : { n: i + 1, bucket: "fyi", urgent: false, reason: "monthly statement" }));
+      return { text: JSON.stringify({ items }), model: "claude-opus-5-5", usage: { inputTokens: 600, outputTokens: 80 } };
+    },
+  } as any);
+  try {
+    r = await api("POST", "/api/messages", { text: "what needs my reply?" });
+    m = r.json.state.messages.at(-1);
+    assert.match(m.text, /1 needs your reply/);
+    assert.match(m.text, /⚠ Asha Rao: “Venue contract” \(Asha needs the signed contract by Monday\)/);
+    assert.match(m.text, /1 worth knowing/);
+    assert.equal(m.meta.google.items[0].triage.bucket, "needs_reply", "what needs a reply comes first");
+    assert.equal(calls.length, 1);
+    // Asked again: the stored sort is used, no new AI call.
+    r = await api("POST", "/api/messages", { text: "anything important in my inbox?" });
+    assert.match(r.json.state.messages.at(-1).text, /1 needs your reply/);
+    assert.equal(calls.length, 1);
+    const stored = db().prepare("SELECT * FROM email_triage").all() as any[];
+    assert.ok(stored.length >= 2 && stored.every((x) => !("snippet" in x)), "only the sort and a short reason are kept");
+  } finally {
+    setProvider(null);
+  }
+});
+
 test("Save to Gmail Drafts: only after you allow it per account, never sends, and never overwrites edits made in Gmail", async () => {
   const drafts = await import("../google/drafts.js");
   const { callDraftTool } = await import("../google/mcp.js");
@@ -1063,6 +1106,7 @@ test("disconnect revokes at Google, deletes the token and Nikki's copies of Goog
   assert.equal(db().prepare("SELECT 1 FROM secrets WHERE key = ?").get(`account:${accountId}`), undefined);
   assert.equal((db().prepare("SELECT COUNT(*) AS n FROM meetings WHERE feed_id LIKE 'google:%'").get() as { n: number }).n, 0);
   assert.equal((db().prepare("SELECT COUNT(*) AS n FROM google_events").get() as { n: number }).n, 0);
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM email_triage WHERE account_id = ?").get(accountId) as { n: number }).n, 0, "email sorting removed");
   assert.ok((db().prepare("SELECT COUNT(*) AS n FROM email_drafts WHERE account_id = ?").get(accountId) as { n: number }).n > 0, "your drafts are kept (your own writing)");
   const kept = (await api("GET", "/api/email-drafts")).json.drafts.filter((d: any) => d.accountId === accountId);
   assert.ok(kept.length > 0 && kept.every((d: any) => d.accountConnected === false && d.accountEmail === "pothen.test@gmail.com"), "marked as from a disconnected account");

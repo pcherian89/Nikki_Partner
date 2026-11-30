@@ -226,6 +226,19 @@ CREATE TABLE IF NOT EXISTS email_preferences (
   created_at TEXT NOT NULL,
   UNIQUE(kind, value)
 );
+-- Release 1: how Nikki sorted an email (needs reply, waiting, FYI, noise). Short reason only, no email content.
+-- Keyed by conversation and its latest message date, so a new reply is sorted again. Kept 30 days; removed on disconnect.
+CREATE TABLE IF NOT EXISTS email_triage (
+  key TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  bucket TEXT NOT NULL,
+  urgent INTEGER NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL DEFAULT '',
+  by_ai INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS email_triage_account ON email_triage(account_id);
 -- Phase 1A: how many requests Nikki made to Google each day (no content).
 CREATE TABLE IF NOT EXISTS provider_calls (
   day TEXT NOT NULL,

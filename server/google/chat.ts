@@ -9,6 +9,7 @@ import { getConversation, reasonText, searchEmail, type EmailSummary } from "./g
 import { GoogleError, type ApprovalRequest } from "./mcp.js";
 import { UserFacingError } from "../errors.js";
 import { composeEmail, draftReply, explainEmail } from "./understand.js";
+import { triageThreads, type Bucket } from "./triage.js";
 
 /**
  * Email and calendar questions in the existing chat, answered by the app itself (no AI, no cost):
@@ -23,7 +24,7 @@ import { composeEmail, draftReply, explainEmail } from "./understand.js";
 export type Intent =
   | { kind: "access" }
   | { kind: "clarify"; text: string }
-  | { kind: "email"; query: string; label: string; limit: number; account?: string }
+  | { kind: "email"; query: string; label: string; limit: number; account?: string; triage?: boolean }
   | { kind: "email_explain"; query: string | null; question: string; label: string; pick?: number; account?: string }
   | { kind: "email_draft"; query: string | null; instruction: string; label: string; pick?: number; account?: string; alternative?: boolean }
   | { kind: "email_open"; query: string | null; label: string; pick?: number; account?: string }
@@ -71,6 +72,11 @@ const STOP_TAIL = /\s+(?:today|yesterday|this week|last week|this month|recently
 /** Builds a Gmail search from plain words. Returns null when the text isn't an email lookup. */
 export function emailIntent(text: string, today: string): Extract<Intent, { kind: "email" | "clarify" }> | null {
   const t = text.trim();
+  // "What needs my reply?", "who am I waiting on?", "anything important in my inbox?": sorted, not just listed.
+  if (/\b(?:need|needs|needing|waiting (?:for|on)|owe)\b.*\b(?:repl(?:y|ies)|respon(?:se|d)|answer)|\bwhat am i waiting (?:on|for)\b|\bwho (?:do i|should i) (?:reply|respond|answer)\b|\b(?:anything|what'?s) (?:important|urgent)\b.*\b(?:inbox|e-?mails?|mail)\b/i.test(t)) {
+    const q = /\btoday\b/i.test(t) ? "in:inbox newer_than:1d" : /\bweek\b/i.test(t) ? "in:inbox newer_than:7d" : "in:inbox newer_than:3d";
+    return { kind: "email", query: q, label: "Your inbox", limit: 25, triage: true };
+  }
   if (!EMAIL_WORD.test(t) || (DOING.test(t) && !NOUN_ASK.test(t)) || !(ASK.test(t) || NOUN_ASK.test(t) || /\?\s*$/.test(t))) return null;
   const parts: string[] = [];
   const said: string[] = [];
@@ -537,6 +543,73 @@ const fmtWhen = (iso: string | null, tz: string) => {
   return new Intl.DateTimeFormat("en-GB", { timeZone: tz, day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true }).format(d);
 };
 
+const itemOf = (r: EmailSummary, all: GoogleAccount[], accounts: GoogleAccount[]) => ({
+  accountId: r.accountId,
+  accountEmail: r.accountEmail,
+  threadId: r.threadId,
+  subject: r.subject,
+  sender: r.sender,
+  senderEmail: r.senderEmail,
+  date: r.date,
+  unread: r.unread,
+  important: r.important,
+  messageCount: r.messageCount,
+  link: r.link,
+  flagged: r.flagged.length > 0,
+  ...(r.standing ? { standing: r.standing } : {}),
+  ...(all.length > 1 ? { accountName: accountName(accounts.find((a) => a.id === r.accountId) ?? { label: r.accountEmail ?? "", email: r.accountEmail }) } : {}),
+});
+
+/** "What needs my reply?": the same search, sorted into needs reply / waiting / worth knowing / noise. */
+async function triageAnswer(
+  db: DB,
+  intent: Extract<Intent, { kind: "email" }>,
+  results: EmailSummary[],
+  c: { accounts: GoogleAccount[]; all: GoogleAccount[]; errors: string[]; approvals: ApprovalRequest[]; searchUrl: string; tz: string },
+): Promise<ChatAnswer> {
+  const today = localNow(c.tz).date;
+  if (!results.length) {
+    const text = c.errors.length ? `I couldn't check Gmail just now. ${c.errors[0]}` : c.approvals.length ? "Google wants your permission before I can read one of your accounts. Answer it on the account's card under Accounts, then ask again." : "Nothing in your inbox for that period, so nothing needs your reply.";
+    return { text, meta: { google: { kind: "notice" } } };
+  }
+  const { map, aiUnavailable } = await triageThreads(db, results, { today });
+  const order: Record<Bucket, number> = { needs_reply: 0, waiting: 1, fyi: 2, noise: 3 };
+  const rows = results
+    .map((r) => ({ r, t: map.get(`${r.accountId}|${r.threadId}`)! }))
+    .sort((a, b) => order[a.t.bucket] - order[b.t.bucket] || Number(b.t.urgent) - Number(a.t.urgent) || Number(b.r.standing === "important") - Number(a.r.standing === "important") || (Date.parse(b.r.date ?? "") || 0) - (Date.parse(a.r.date ?? "") || 0));
+  const items = rows.map(({ r, t }) => ({ ...itemOf(r, c.all, c.accounts), triage: { bucket: t.bucket, urgent: t.urgent, reason: t.reason } }));
+  const count = (b: Bucket) => rows.filter((x) => x.t.bucket === b).length;
+  const line = ({ r, t }: (typeof rows)[number]) => `• ${t.urgent ? "⚠ " : ""}${r.standing === "important" ? "★ " : ""}${r.sender}: “${r.subject}”${t.reason ? ` (${t.reason})` : ""}${c.all.length > 1 ? ` · ${accountName(c.accounts.find((a) => a.id === r.accountId) ?? { label: r.accountEmail ?? "", email: r.accountEmail })}` : ""}`;
+  const needs = rows.filter((x) => x.t.bucket === "needs_reply");
+  const waiting = rows.filter((x) => x.t.bucket === "waiting");
+  const parts: string[] = [];
+  parts.push(needs.length ? `${needs.length} need${needs.length === 1 ? "s" : ""} your reply:\n${needs.slice(0, 6).map(line).join("\n")}${needs.length > 6 ? `\n…and ${needs.length - 6} more below.` : ""}` : "Nothing needs your reply right now.");
+  if (waiting.length) parts.push(`Waiting on others (${waiting.length}):\n${waiting.slice(0, 3).map(line).join("\n")}`);
+  const rest = [count("fyi") ? `${count("fyi")} worth knowing` : "", count("noise") ? `${count("noise")} newsletters or automated` : ""].filter(Boolean).join(", ");
+  if (rest) parts.push(`Also: ${rest} (below).`);
+  if (aiUnavailable) parts.push(`(Sorted with simple rules, not AI: ${aiUnavailable})`);
+  if (c.errors.length) parts.push(`(Couldn't reach ${c.errors.length} account${c.errors.length === 1 ? "" : "s"}.)`);
+  const where = c.accounts.length === 1 ? ` in ${accountName(c.accounts[0])}` : c.all.length > 1 ? " across your accounts" : "";
+  return {
+    text: `${intent.label}${where}. ${parts.join("\n\n")}`,
+    meta: {
+      google: {
+        kind: "email",
+        accountId: c.accounts.length === 1 ? c.accounts[0].id : undefined,
+        accountIds: c.accounts.map((a) => a.id),
+        query: intent.query,
+        label: intent.label,
+        items,
+        more: false,
+        triage: true,
+        gmailSearchUrl: c.searchUrl,
+        fetchedAt: new Date().toISOString(),
+        source: `Gmail · read-only · sorted by ${aiUnavailable ? "simple rules" : "Nikki's AI from the sender, subject and preview"} · nothing changed in Gmail`,
+      },
+    },
+  };
+}
+
 /** Answers an intent, or returns null to let the planner handle the message as before. */
 export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<ChatAnswer | null> {
   const today = localNow(tz).date;
@@ -571,6 +644,7 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
     }
     if (approvals.length && !results.length) return approvalAnswer(db, approvals[0]);
     results.sort((x, y) => (Date.parse(y.date ?? "") || 0) - (Date.parse(x.date ?? "") || 0));
+    if (intent.triage) return triageAnswer(db, intent, results.slice(0, intent.limit), { accounts, all, errors, approvals, searchUrl, tz });
     const items = results.slice(0, intent.limit).map((r) => ({
       accountId: r.accountId,
       accountEmail: r.accountEmail,

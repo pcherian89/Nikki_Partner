@@ -94,7 +94,7 @@ export const SCHEMA = {
     category: { type: "string", enum: [...CATEGORIES] },
     action: {
       type: "string",
-      enum: ["email_list", "email_explain", "email_open", "email_draft", "calendar", "free", "status", "calendar_add", "email_pref", "email_compose", "clarify", "unsupported", "planner"],
+      enum: ["email_list", "email_triage", "email_explain", "email_open", "email_draft", "calendar", "free", "status", "calendar_add", "email_pref", "email_compose", "clarify", "unsupported", "planner"],
     },
     pick: { type: "integer" },
     gmailQuery: { type: "string" },
@@ -124,6 +124,7 @@ A question can be a request: "can you add this?" asks Nikki to add it (action_re
 
 Then choose "action":
 - "email_compose": write a NEW email (not a reply to an email shown or found), for the user to send themselves. Put the recipient (email address if given, else their name) in "recipient", what to say in "instruction", and the sending account in "account" ONLY if the user named one.
+- "email_triage": the user wants to know what needs attention in their email ("what needs my reply?", "anything important in my inbox?", "what am I waiting on?", "catch me up on email"). "gmailQuery" is the period: in:inbox newer_than:3d by default, in:inbox newer_than:1d for "today", newer_than:7d for "this week".
 - "email_list": show emails matching a Gmail search. "email_explain": read ONE email and explain it. "email_open": show ONE email word for word. "email_draft": write a reply to ONE email for the user to send themselves (put what they want to say in "instruction").
 - "calendar": what is on the calendar between "from" and "to" (YYYY-MM-DD). "free": whether the user is free on day "from" between "start" and "end" (HH:MM, 24-hour; morning 08:00-12:00, afternoon 12:00-17:00, evening 17:00-21:00, otherwise the working day 09:00-18:00).
 - "status": the user asks whether Nikki did something (added, saved, set, booked, reminded, drafted, sent). Put WHAT it is about in "subject", resolved from the recent chat when they say "it"/"this"/"that" (e.g. "dinner invite from Nivedita"), a few plain words.
@@ -176,6 +177,10 @@ export function toRoute(o: Record<string, unknown>, c: { today: string; text: st
   }
   if (action.startsWith("email_") && action !== "email_pref") {
     if (!c.gmail) return { route: "reply", text: "Gmail isn't connected yet, so I can't look at your email. You can connect it under Accounts.", category, notice: true };
+    if (action === "email_triage") {
+      const q = one(o.gmailQuery, 300) || "in:inbox newer_than:3d";
+      return answer({ kind: "email", query: q, label: label || "Your inbox", limit: 25, account, triage: true });
+    }
     if (action === "email_list") {
       const limit = Number.isInteger(o.limit) ? Math.max(1, Math.min(25, o.limit as number)) : 10;
       return answer({ kind: "email", query, label: label || "Your emails", limit, account });

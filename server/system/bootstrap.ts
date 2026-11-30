@@ -24,6 +24,7 @@ registerJobHandler("system.housekeeping", (db) => {
   pruneBackups();
   // Email headers shown in chat are kept for 30 days at most.
   clearEmailFromChat(db, (_g, createdAt) => Date.parse(createdAt) < Date.now() - 30 * 86_400_000);
+  db.prepare("DELETE FROM email_triage WHERE created_at < ?").run(new Date(Date.now() - 30 * 86_400_000).toISOString());
   // Drafts are your own writing and are kept until you delete them (owner decision, 30 Nov 2026).
 });
 

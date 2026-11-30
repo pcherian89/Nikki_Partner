@@ -23,14 +23,17 @@ const dayLabel = (d: string, today: string) => {
   return new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).format(dt);
 };
 
+const TRIAGE_LABEL: Record<string, string> = { needs_reply: "Needs your reply", waiting: "Waiting on others", fyi: "Worth knowing", noise: "Newsletters and automated" };
+
 export function GoogleCard({ g, tz, actions }: { g: Any; tz: string; actions: AppActions }) {
   if (g.kind === "email") {
     return (
       <div className="g-card">
         {g.items?.length > 0 && (
           <ul className="g-list">
-            {g.items.map((i: Any) => (
-              <li key={i.threadId}>
+            {g.items.map((i: Any, n: number) => (
+              <li key={`${i.accountId}-${i.threadId}`}>
+                {g.triage && i.triage && i.triage.bucket !== g.items[n - 1]?.triage?.bucket && <p className="triage-head label small">{TRIAGE_LABEL[i.triage.bucket] ?? i.triage.bucket}</p>}
                 <button className={`g-row mail ${i.unread ? "unread" : ""}`} onClick={() => openEmailThread(actions, i.accountId, i.threadId)}>
                   <span className="g-main">
                     <strong>
@@ -39,6 +42,7 @@ export function GoogleCard({ g, tz, actions }: { g: Any; tz: string; actions: Ap
                       {i.standing === "important" && <span className="pref-star" title="A sender you marked important"> ★</span>}
                     </strong>
                     <span className="g-sub">{i.subject}</span>
+                    {i.triage?.reason && <span className="g-reason small muted">{i.triage.urgent && <span className="triage-urgent">Urgent · </span>}{i.triage.reason}</span>}
                     {i.accountName && <span className="g-acct small muted">{i.accountName}</span>}
                   </span>
                   <span className="g-when muted">{fmtMailDate(i.date, tz)}</span>

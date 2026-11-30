@@ -29,6 +29,9 @@ const cases: Case[] = [
   ["reply saying ill confirm monday", "Nikki: Asha sent the venue contract.", "email_draft"],
   ["draft a reply to the booking enquiry, say we have rooms", "", "email_draft"],
   ["did asha reply?", "", "email_list"],
+  ["what needs my reply?", "", "email_triage"],
+  ["anything urgent in my inbox today", "", "email_triage"],
+  ["who am i still waiting to hear back from this week", "", "email_triage"],
   ["anything from avagama bookings in my 34 account", "", "email_list"],
   ["what's on my calendar today", "", "calendar"],
   ["whats on tmrw", "", "calendar", (r) => r.intent?.from === "2026-12-02"],
@@ -64,7 +67,7 @@ const cases: Case[] = [
   ["did nikki send that email", "", "status"],
   ["hav u booked the dinner", "", "status"],
 ];
-const toAction = (r: any) => (!r ? "none" : r.route === "answer" ? ({ email: "email_list", email_explain: "email_explain", email_open: "email_open", email_draft: "email_draft", calendar: "calendar", free: "free" } as Record<string, string>)[r.intent.kind] : r.route === "status" ? "status" : r.route === "reply" ? (r.category === "clarification" ? "clarify" : "unsupported") : r.note ? "calendar_add" : "planner");
+const toAction = (r: any) => (!r ? "none" : r.route === "answer" ? (r.intent.kind === "email" && r.intent.triage ? "email_triage" : ({ email: "email_list", email_explain: "email_explain", email_open: "email_open", email_draft: "email_draft", calendar: "calendar", free: "free" } as Record<string, string>)[r.intent.kind]) : r.route === "status" ? "status" : r.route === "reply" ? (r.category === "clarification" ? "clarify" : "unsupported") : r.note ? "calendar_add" : "planner");
 
 for (const model of models) {
   const p = new AnthropicProvider(process.env.ANTHROPIC_API_KEY, model);
