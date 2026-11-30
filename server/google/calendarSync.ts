@@ -5,7 +5,7 @@ import { rebuildPlanMeetings } from "../planOps.js";
 import { addDays, currentInstant, localNow, localToUtc, toMinutes } from "../time.js";
 import { logActivity } from "../system/activity.js";
 import { accessToken, googleAccount, markNeedsReconnect, usableAccounts, type GoogleAccount } from "./accounts.js";
-import { arr, callReadTool, GoogleError } from "./mcp.js";
+import { arr, callReadTool, dismissApproval, GoogleError } from "./mcp.js";
 
 /**
  * Google Calendar, read-only. Events from the chosen calendars (the main calendar by default) for yesterday to 31
@@ -192,7 +192,17 @@ async function doSync(db: DB, accountId: string, tz: string): Promise<SyncResult
   const from = localToUtc(fromDate, "00:00", tz);
   const to = localToUtc(addDays(today, SYNC_DAYS), "00:00", tz);
   try {
-    const calendars = await refreshCalendarList(db, acc);
+    // The list of calendars only gives their names. If Google wants to ask before listing them (it does when you
+    // have calendars from other people), keep the list Nikki already has rather than asking you again: only the
+    // calendars you ticked are ever read.
+    let calendars: CalendarEntry[];
+    try {
+      calendars = await refreshCalendarList(db, acc);
+    } catch (e) {
+      if (!(e instanceof GoogleError && e.code === "approval_needed" && acc.calendars.length)) throw e;
+      if (e.approval) dismissApproval(e.approval.id);
+      calendars = acc.calendars;
+    }
     const chosen = calendars.filter((c) => c.selected);
     const timed: { mid: string; cal: CalendarEntry; ev: GEvent; date: string; start: string; end: string; title: string }[] = [];
     const allDay: { mid: string; cal: CalendarEntry; ev: GEvent; date: string; title: string }[] = [];

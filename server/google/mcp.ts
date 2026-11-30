@@ -129,6 +129,9 @@ export const pendingApproval = (id: string) => {
   return p ? ({ id: p.id, accountId: p.accountId, product: p.product, tool: p.tool, title: p.title, message: p.message, options: p.options, createdAt: p.createdAt } as ApprovalRequest) : null;
 };
 
+/** Forgets a question Nikki decided not to ask after all (it was never shown). */
+export const dismissApproval = (id: string) => void pending.delete(id);
+
 /** Google's questions still waiting for an answer for one account, newest first (shown on the account's card). */
 export function pendingApprovalsFor(accountId: string): ApprovalRequest[] {
   sweep();
