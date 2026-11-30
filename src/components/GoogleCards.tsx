@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { AppActions } from "../App";
 import { api, ApiError } from "../api";
-import { fmtMailDate, openEmailThread } from "./Email";
+import { fmtMailDate, openDrafts, openEmailThread } from "./Email";
 import { EmailDraftView, EmailInsightView } from "./EmailAI";
 
 /** Chat cards for email and calendar answers (Phase 1A): the facts, their source, and how fresh they are. */
@@ -137,7 +137,15 @@ export function GoogleCard({ g, tz, actions }: { g: Any; tz: string; actions: Ap
     return (
       <div className="g-card">
         <EmailDraftView draft={g.draft} link={g.link} />
-        <p className="g-source small muted">{g.source}</p>
+        <p className="g-source small muted">
+          {g.source}
+          {g.draft.draftId && (
+            <>
+              {" · "}
+              <button className="link" onClick={() => openDrafts(actions)}>all drafts</button>
+            </>
+          )}
+        </p>
       </div>
     );
   }

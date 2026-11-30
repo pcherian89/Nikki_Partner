@@ -32,6 +32,8 @@ export type Intent =
   | { kind: "free"; date: string; start: string; end: string; label: string };
 
 const ASK = /^(?:hey\s+nikki[,!]?\s+|nikki[,!]?\s+)?(?:please\s+)?(?:can you\s+|could you\s+|would you\s+)?(?:show|find|search|list|get|check|look|pull up|bring up|open|give me|tell me|any|what|what's|whats|which|did|have|has|do i|are there|is there|is anything|latest|recent|unread|how many|who)\b/i;
+/** Questions about something Nikki did or should do ("have you added the dinner to my calendar?") are for the planner. */
+const ABOUT_NIKKI_DOING = /\b(?:did|have|has|can|could|will|would)\s+(?:you|nikki)\b.*\b(?:add|added|put|create|created|schedule|scheduled|set|book|booked|block|blocked|remind|move|moved)\b|\b(?:add|put|schedule|book|block)\b.*\b(?:to|on|in|into)\s+(?:my|our|the)\s+(?:calendar|reminders?|plan|schedule)\b/i;
 const DOING = /^(?:please\s+)?(?:write|draft|reply|respond|send|forward|compose|email|mail|archive|delete|label|move|mark|schedule|add|create|book|set up|cancel|reschedule|block|plan|remind)\b/i;
 
 /** "Email from the bank", "Latest mail from Asha", "Emails about the venue": a look-up written as a noun phrase. */
@@ -419,7 +421,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
     }
     const { ref, draft } = await draftReply(db, { ...target, instruction: intent.instruction, today });
     return {
-      text: `Here's a draft reply to ${ref.sender || draft.to} about “${ref.subject}”.${all.length > 1 && ref.accountEmail ? ` It came to ${ref.accountEmail}, so reply from that account.` : ""} Nikki doesn't send email: copy it, open the conversation in Gmail, paste and send it yourself.`,
+      text: `Here's a draft reply to ${ref.sender || draft.to} about “${ref.subject}”.${all.length > 1 && ref.accountEmail ? ` It came to ${ref.accountEmail}, so reply from that account.` : ""} It's saved in Email → Drafts. Nikki doesn't send email: copy it, open the conversation in Gmail, paste and send it yourself.`,
       meta: {
         google: {
           kind: "email_draft",
@@ -429,7 +431,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
           subject: ref.subject,
           sender: ref.sender,
           link: ref.link,
-          draft: { ...draft, from: ref.accountEmail },
+          draft,
           fetchedAt: new Date().toISOString(),
           source: `Written by Nikki's AI${all.length > 1 && ref.accountEmail ? ` · reply from ${ref.accountEmail}` : ""} · not sent · nothing changed in Gmail`,
         },
@@ -445,7 +447,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
 /** Works out which day(s) a calendar question is about. */
 export function calendarIntent(text: string, today: string): Extract<Intent, { kind: "calendar" }> | null {
   const t = text.trim();
-  if (!CAL_WORD.test(t) || DOING.test(t) || !(ASK.test(t) || /\?\s*$/.test(t))) return null;
+  if (!CAL_WORD.test(t) || DOING.test(t) || ABOUT_NIKKI_DOING.test(t) || !(ASK.test(t) || /\?\s*$/.test(t))) return null;
   if (EMAIL_WORD.test(t)) return null;
   const lower = t.toLowerCase();
   const wd = weekdayOf(today).toLowerCase();

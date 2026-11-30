@@ -199,11 +199,11 @@ async function connect(email = "pothen.test@gmail.com") {
 
 // ---------- tests ----------
 
-test("schema v8 adds the Google tables and account columns without touching existing tables", () => {
-  assert.equal(db().pragma("user_version", { simple: true }), 8);
+test("schema v9 has the Google tables (v8) and email drafts (v9) and account columns without touching existing tables", () => {
+  assert.equal(db().pragma("user_version", { simple: true }), 9);
   const cols = (db().prepare("PRAGMA table_info(connected_accounts)").all() as { name: string }[]).map((c) => c.name);
   for (const c of ["email", "display_name", "account_type", "google_sub", "services", "agent_access", "calendars", "sync_status", "last_sync_at"]) assert.ok(cols.includes(c), c);
-  for (const t of ["oauth_states", "google_events", "provider_calls"]) assert.ok(db().prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(t), t);
+  for (const t of ["oauth_states", "google_events", "provider_calls", "email_drafts"]) assert.ok(db().prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(t), t);
 });
 
 test("connecting is refused until the recovery checks pass, and says what's missing", async () => {
@@ -706,6 +706,21 @@ test("Stage 1B: explains an email or drafts a reply only when asked, treats the 
     const df = await api("POST", `/api/google/email/${accountId}/threads/t1abcdef/draft`, { instruction: "Thanks" });
     assert.equal(df.status, 200);
     assert.equal(df.json.draft.subject, "Re: Venue contract");
+    // Drafts: kept in Nikki, one per conversation (a new reply to the same email updates it), editable, never sent.
+    const dl = await api("GET", "/api/email-drafts");
+    assert.equal(dl.status, 200);
+    const mine = dl.json.drafts.filter((x: any) => x.threadId === "t1abcdef");
+    assert.equal(mine.length, 1, "no duplicate drafts for the same email");
+    assert.equal(mine[0].id, df.json.draft.draftId);
+    assert.equal(mine[0].accountEmail, "pothen.test@gmail.com");
+    assert.equal(mine[0].storedIn, "nikki");
+    assert.equal(mine[0].status, "draft");
+    const ed = await api("PATCH", `/api/email-drafts/${mine[0].id}`, { body: "Edited by me." });
+    assert.equal(ed.json.draft.body, "Edited by me.");
+    assert.equal((await api("PATCH", `/api/email-drafts/${mine[0].id}`, { status: "sent" })).status, 400, "only draft or done");
+    assert.equal((await api("GET", "/api/email-drafts", undefined, "demo")).status, 403);
+    assert.equal((await api("PATCH", `/api/email-drafts/${mine[0].id}`, { status: "done" })).json.draft.status, "done");
+    assert.ok(!google.tools.some((t: string) => /send|create_draft|update_draft/.test(t)), "nothing sent or saved to Gmail");
     assert.equal((await api("POST", `/api/google/email/${accountId}/threads/t1abcdef/draft`, {}, "demo")).status, 403);
     // Counted in AI usage, under its own names.
     const used = db().prepare("SELECT workflow, COUNT(*) AS n FROM ai_usage WHERE workflow LIKE 'email_%' GROUP BY workflow").all() as { workflow: string; n: number }[];
@@ -770,6 +785,7 @@ test("disconnect revokes at Google, deletes the token and Nikki's copies of Goog
   createTask(db(), { title: "Keep me", type: "action", status: "todo" } as any);
   addMessage(db(), { role: "user", text: "my own note", meta: {} });
   const before = google.revoked.length;
+  assert.ok((db().prepare("SELECT COUNT(*) AS n FROM email_drafts WHERE account_id = ?").get(accountId) as { n: number }).n > 0, "a draft exists before");
   const r = await api("POST", `/api/google/accounts/${accountId}/disconnect`, {});
   assert.equal(r.status, 200);
   assert.equal(google.revoked.at(before), "1//refresh-SECRET");
@@ -778,6 +794,7 @@ test("disconnect revokes at Google, deletes the token and Nikki's copies of Goog
   assert.equal(db().prepare("SELECT 1 FROM secrets WHERE key = ?").get(`account:${accountId}`), undefined);
   assert.equal((db().prepare("SELECT COUNT(*) AS n FROM meetings WHERE feed_id LIKE 'google:%'").get() as { n: number }).n, 0);
   assert.equal((db().prepare("SELECT COUNT(*) AS n FROM google_events").get() as { n: number }).n, 0);
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM email_drafts WHERE account_id = ?").get(accountId) as { n: number }).n, 0, "drafts written from this account's mail removed");
   assert.equal((db().prepare("SELECT COUNT(*) AS n FROM messages WHERE meta LIKE '%\"kind\":\"email\"%'").get() as { n: number }).n, 0, "email headers removed from chat");
   assert.equal((db().prepare("SELECT COUNT(*) AS n FROM messages WHERE meta LIKE '%\"kind\":\"email_explain\"%' OR meta LIKE '%\"kind\":\"email_draft\"%' OR meta LIKE '%\"kind\":\"email_open\"%'").get() as { n: number }).n, 0, "explanations and drafts removed from chat");
   assert.ok(listTasks(db()).some((t) => t.title === "Keep me"));
@@ -793,7 +810,7 @@ test("intent detection: look-ups route to Google, requests to do things stay wit
   const kind = (t: string) => detectIntent(t, d)?.kind ?? null;
   for (const t of ["Show me my latest emails", "Find an email from Asha", "any emails about the invoice?", "did Rahul email me?", "Show unread emails", "what emails came in today"]) assert.equal(kind(t), "email", t);
   for (const t of ["What's my schedule today?", "Do I have any meetings tomorrow?", "what's on my calendar this week"]) assert.equal(kind(t), "calendar", t);
-  for (const t of ["Email Asha about the invoice", "Schedule a call with Rahul tomorrow", "plan my day", "add a task to reply to the bank email", "remind me to check email at 5"]) assert.equal(kind(t), null, t);
+  for (const t of ["Email Asha about the invoice", "Schedule a call with Rahul tomorrow", "plan my day", "add a task to reply to the bank email", "remind me to check email at 5", "have you added this to our reminder or calendar?", "i meant did you add the dinner invite to the calendar?", "can you put the dinner on my calendar?"]) assert.equal(kind(t), null, t);
   assert.equal(kind("What information can you access?"), "access");
   const e = detectIntent("emails I sent to Rahul last week?", d) as any;
   assert.equal(e.query, "in:sent to:Rahul newer_than:7d");

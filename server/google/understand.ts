@@ -4,6 +4,7 @@ import { UserFacingError } from "../errors.js";
 import { getProvider } from "../provider/index.js";
 import { ProviderError } from "../provider/types.js";
 import { getBudget, spend } from "../system/budget.js";
+import { keepDraft } from "./drafts.js";
 import { getConversation } from "./gmail.js";
 
 /**
@@ -32,6 +33,10 @@ export interface EmailDraft {
   to: string;
   subject: string;
   body: string;
+  /** The account the original came to: the one to reply from. */
+  from: string | null;
+  /** Kept in Nikki's Drafts. */
+  draftId: string;
 }
 
 export interface ThreadRef {
@@ -164,11 +169,11 @@ Return "subject" (Re: plus the original subject) and "body" (the reply text only
   const schema = { type: "object", additionalProperties: false, required: ["subject", "body"], properties: { subject: { type: "string" }, body: { type: "string" } } };
   const user = `What I want to say: ${how || "a short, polite reply acknowledging the email"}\n\n<email>\n${t.text}\n</email>`;
   const r = await ask(db, "email_draft", system, user, schema);
-  const draft: EmailDraft = {
-    to: t.ref.senderEmail ?? t.ref.sender,
-    subject: str(r.subject, 300) || `Re: ${t.ref.subject}`,
-    body: str(r.body, 6000),
-  };
-  if (!draft.body) throw new UserFacingError("Nikki couldn't write a draft this time. Please try again.", 502, "ai_invalid");
+  const to = t.ref.senderEmail ?? t.ref.sender;
+  const subject = str(r.subject, 300) || `Re: ${t.ref.subject}`;
+  const body = str(r.body, 6000);
+  if (!body) throw new UserFacingError("Nikki couldn't write a draft this time. Please try again.", 502, "ai_invalid");
+  const kept = keepDraft(db, { accountId: o.accountId, threadId: o.threadId, to, subject, body, replyToSender: t.ref.sender, replyToSubject: t.ref.subject, link: t.ref.link || null });
+  const draft: EmailDraft = { to, subject, body, from: t.ref.accountEmail, draftId: kept.id };
   return { ref: t.ref, draft };
 }

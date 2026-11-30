@@ -14,6 +14,7 @@ import { googleSetup } from "./config.js";
 import { checkGmail, forgetGmailCache, getConversation, searchEmail } from "./gmail.js";
 import { answerApproval, callsToday, GoogleError, pendingApproval, pendingApprovalsFor } from "./mcp.js";
 import { accessToken } from "./accounts.js";
+import { deleteDraft, DRAFT_RETENTION_DAYS, listDrafts, updateDraft } from "./drafts.js";
 import { draftReply, EMAIL_AI_DAILY_LIMIT, emailAiCallsToday, explainEmail, forgetUnderstandCache } from "./understand.js";
 import { confirmKeySaved, recoveryStatus, runRestoreCheck } from "./recovery.js";
 
@@ -189,6 +190,25 @@ googleRouter.post("/api/google/approvals/:id", h(async (req, res) => {
   const r = await answerApproval({ db: d, id, choice: body.choice, token: (force) => accessToken(d, ap.accountId, force) });
   logActivity(d, "user", r.allowed ? "google.approval_allowed" : "google.approval_declined", ap.accountId, { tool: ap.tool, choice: body.choice }, acc.spaceId);
   res.json({ ok: true, allowed: r.allowed });
+}));
+
+// ---------- drafts (kept in Nikki; never sent by Nikki) ----------
+
+googleRouter.get("/api/email-drafts", h((req, res) => {
+  personalOnly(req);
+  res.json({ drafts: listDrafts(db()), retentionDays: DRAFT_RETENTION_DAYS });
+}));
+
+googleRouter.patch("/api/email-drafts/:id", h((req, res) => {
+  personalOnly(req);
+  const body = parse(z.object({ subject: z.string().max(300).optional(), body: z.string().max(10_000).optional(), status: z.enum(["draft", "done"]).optional() }), req.body);
+  res.json({ draft: updateDraft(db(), String(req.params.id), body) });
+}));
+
+googleRouter.delete("/api/email-drafts/:id", h((req, res) => {
+  personalOnly(req);
+  deleteDraft(db(), String(req.params.id));
+  res.json({ ok: true });
 }));
 
 // ---------- email (read-only) ----------

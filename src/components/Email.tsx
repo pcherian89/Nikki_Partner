@@ -22,6 +22,12 @@ const QUICK: [string, string][] = [
 ];
 
 let pending: { accountId: string; threadId: string } | null = null;
+let pendingTab: "mail" | "drafts" = "mail";
+/** Lets a chat card open Email → Drafts. */
+export function openDrafts(actions: AppActions) {
+  pendingTab = "drafts";
+  actions.setView("email");
+}
 /** Lets a chat card open a conversation here. */
 export function openEmailThread(actions: AppActions, accountId: string, threadId: string) {
   pending = { accountId, threadId };
@@ -39,6 +45,8 @@ export function fmtMailDate(iso: string | null | undefined, tz: string) {
 
 export function EmailView({ state, actions }: { state: AppState; actions: AppActions }) {
   const tz = state.timezone;
+  const [tab, setTab] = useState<"mail" | "drafts">(pendingTab);
+  const [draftCount, setDraftCount] = useState(0);
   const [query, setQuery] = useState("in:inbox");
   const [text, setText] = useState("");
   const [res, setRes] = useState<Any | null>(null);
@@ -51,6 +59,10 @@ export function EmailView({ state, actions }: { state: AppState; actions: AppAct
 
   useEffect(() => {
     pending = null;
+    pendingTab = "mail";
+    api<Any>("GET", "/api/email-drafts")
+      .then((r) => setDraftCount(r.drafts.filter((d: Any) => d.status === "draft").length))
+      .catch(() => undefined);
     api<Any>("GET", "/api/google/status")
       .then((s) => {
         const usable = s.accounts.filter((a: Any) => a.status === "connected" && a.services.includes("gmail"));
@@ -96,6 +108,19 @@ export function EmailView({ state, actions }: { state: AppState; actions: AppAct
         <h1 className="h2">Email</h1>
         <p className="muted small">Your Gmail, read-only. Nikki never marks, moves, labels or deletes anything. For approvals, use the Inbox (the bell).</p>
       </div>
+      <div className="tabs" role="tablist" aria-label="Email sections">
+        <button role="tab" aria-selected={tab === "mail"} className={`tab ${tab === "mail" ? "active" : ""}`} onClick={() => setTab("mail")}>
+          Mail
+        </button>
+        <button role="tab" aria-selected={tab === "drafts"} className={`tab ${tab === "drafts" ? "active" : ""}`} onClick={() => setTab("drafts")}>
+          Drafts
+          {draftCount > 0 && <span className="tab-count">{draftCount}</span>}
+        </button>
+      </div>
+      {tab === "drafts" ? (
+        <DraftsList tz={tz} actions={actions} onCount={setDraftCount} onOpen={(o) => setOpen(o)} />
+      ) : (
+      <>
       {!accounts.length ? (
         <div className="card">
           <p className="small muted">Gmail isn’t connected. Connect it in Context → Accounts.</p>
@@ -160,6 +185,105 @@ export function EmailView({ state, actions }: { state: AppState; actions: AppAct
             </>
           )}
         </div>
+      )}
+      </>
+      )}
+    </div>
+  );
+}
+
+/** Email → Drafts: every reply Nikki wrote, kept until you've sent it yourself or deleted it. */
+function DraftsList({ tz, actions, onCount, onOpen }: { tz: string; actions: AppActions; onCount: (n: number) => void; onOpen: (o: { accountId: string; threadId: string }) => void }) {
+  const [list, setList] = useState<Any[] | null>(null);
+  const [days, setDays] = useState(30);
+  const [err, setErr] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [showDone, setShowDone] = useState(false);
+  const load = useCallback(async () => {
+    try {
+      const r = await api<Any>("GET", "/api/email-drafts");
+      setList(r.drafts);
+      setDays(r.retentionDays);
+      onCount(r.drafts.filter((d: Any) => d.status === "draft").length);
+      setErr(null);
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  }, [onCount]);
+  useEffect(() => {
+    load();
+  }, [load]);
+  const patch = async (d: Any, body: Record<string, unknown>, text: string) => {
+    try {
+      await api("PATCH", `/api/email-drafts/${encodeURIComponent(d.id)}`, body);
+      actions.toast({ text });
+      await load();
+    } catch (e) {
+      actions.toast({ text: (e as Error).message, tone: "error" });
+    }
+  };
+  const remove = async (d: Any) => {
+    if (!confirm(`Delete the draft “${d.subject}”? This only removes it from Nikki.`)) return;
+    try {
+      await api("DELETE", `/api/email-drafts/${encodeURIComponent(d.id)}`);
+      actions.toast({ text: "Draft deleted." });
+      setOpenId(null);
+      await load();
+    } catch (e) {
+      actions.toast({ text: (e as Error).message, tone: "error" });
+    }
+  };
+  if (err) return <div className="card"><p className="error-text small">{err}</p></div>;
+  if (!list) return <div className="card"><p className="muted small">Loading…</p></div>;
+  const open = list.filter((d) => d.status === "draft");
+  const done = list.filter((d) => d.status === "done");
+  const shown = showDone ? [...open, ...done] : open;
+  const when = (iso: string) => new Intl.DateTimeFormat("en-GB", { timeZone: tz, day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(iso));
+  return (
+    <div className="card drafts-card">
+      <p className="small muted">
+        Replies Nikki wrote for you, kept in Nikki (not in Gmail). Nikki never sends them: copy one into Gmail and send it yourself, then mark it as sent. Drafts are removed {days} days after you last touched them, or when you disconnect the account.
+      </p>
+      {!shown.length && <p className="empty-note small">{open.length || done.length ? "No open drafts." : "No drafts yet. Ask Nikki in chat, e.g. “Reply to Asha’s email saying I’ll confirm on Monday”."}</p>}
+      <ul className="draft-list">
+        {shown.map((d) => (
+          <li key={d.id} className={`draft-item ${d.status}`}>
+            <button className="draft-row" aria-expanded={openId === d.id} onClick={() => setOpenId(openId === d.id ? null : d.id)}>
+              <span className="draft-main">
+                <strong>{d.subject || "(no subject)"}</strong>
+                <span className="small muted">To {d.to} · from {d.accountName}{d.accountName !== d.accountEmail && d.accountEmail ? ` (${d.accountEmail})` : ""}</span>
+              </span>
+              <span className="draft-meta small muted">
+                <span className={`tag ${d.status === "done" ? "subtle" : ""}`}>{d.status === "done" ? "Sent by you" : "Draft"}</span>
+                <span>{d.storedIn === "gmail" ? "In Gmail" : "In Nikki"} · edited {when(d.updatedAt)}</span>
+              </span>
+            </button>
+            {openId === d.id && (
+              <div className="draft-open">
+                {d.replyToSubject && (
+                  <p className="small muted">
+                    Reply to {d.replyToSender ? `${d.replyToSender}: ` : ""}“{d.replyToSubject}” ·{" "}
+                    {d.threadId && <button className="link" onClick={() => onOpen({ accountId: d.accountId, threadId: d.threadId })}>open the email</button>}
+                  </p>
+                )}
+                <EmailDraftView draft={{ ...d, draftId: d.id, from: d.accountEmail }} link={d.gmailLink ?? undefined} />
+                <div className="row gap wrap">
+                  {d.status === "draft" ? (
+                    <button className="btn small" onClick={() => patch(d, { status: "done" }, "Marked as sent. It stays under Sent by you.")}>I’ve sent it</button>
+                  ) : (
+                    <button className="btn small" onClick={() => patch(d, { status: "draft" }, "Back in your drafts.")}>Move back to drafts</button>
+                  )}
+                  <button className="btn small ghost subtle-danger" onClick={() => remove(d)}>Delete</button>
+                </div>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+      {done.length > 0 && (
+        <button className="link small" onClick={() => setShowDone(!showDone)}>
+          {showDone ? "Hide sent drafts" : `Show ${done.length} sent by you`}
+        </button>
       )}
     </div>
   );

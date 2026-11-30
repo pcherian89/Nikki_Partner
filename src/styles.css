@@ -4478,3 +4478,15 @@ button.g-row { background: none; border: 0; color: inherit; font: inherit; text-
 .account-rename { margin-top: 8px; }
 .account-rename input { flex: 1 1 12rem; min-width: 0; }
 .g-acct { display: block; }
+
+/* Email → Drafts */
+.drafts-card .draft-list { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 8px; }
+.draft-item { border: 1px solid var(--line, rgba(0,0,0,.08)); border-radius: 14px; }
+.draft-item.done { opacity: .75; }
+.draft-row { all: unset; box-sizing: border-box; cursor: pointer; display: flex; gap: 12px; justify-content: space-between; align-items: flex-start; width: 100%; padding: 12px 14px; min-height: 44px; }
+.draft-row:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: 14px; }
+.draft-main { display: grid; gap: 2px; min-width: 0; }
+.draft-main strong { overflow-wrap: anywhere; }
+.draft-meta { display: grid; justify-items: end; gap: 4px; text-align: right; flex-shrink: 0; }
+.draft-open { padding: 0 14px 14px; display: grid; gap: 8px; }
+@media (max-width: 560px) { .draft-row { flex-direction: column; } .draft-meta { justify-items: start; text-align: left; } }
