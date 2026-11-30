@@ -129,6 +129,15 @@ export const pendingApproval = (id: string) => {
   return p ? ({ id: p.id, accountId: p.accountId, product: p.product, tool: p.tool, title: p.title, message: p.message, options: p.options, createdAt: p.createdAt } as ApprovalRequest) : null;
 };
 
+/** Google's questions still waiting for an answer for one account, newest first (shown on the account's card). */
+export function pendingApprovalsFor(accountId: string): ApprovalRequest[] {
+  sweep();
+  return [...pending.values()]
+    .filter((p) => p.accountId === accountId)
+    .sort((a, b) => b.at - a.at)
+    .map((p) => ({ id: p.id, accountId: p.accountId, product: p.product, tool: p.tool, title: p.title, message: p.message, options: p.options, createdAt: p.createdAt }));
+}
+
 /**
  * Sends the person's own choice back to Google and replays the same read. Only a choice Google offered is accepted.
  * On success the result is kept for a few minutes so the original question can be answered straight away.

@@ -246,7 +246,9 @@ async function doSync(db: DB, accountId: string, tz: string): Promise<SyncResult
   } catch (e) {
     const msg = (e as Error).message;
     if (e instanceof GoogleError && e.code === "auth") await markNeedsReconnect(db, accountId, msg);
-    const status = isUnavailable(e) ? "unavailable" : "error";
+    // Google asked for your permission (it can't be answered in the background): the account card shows the question.
+    const needsApproval = e instanceof GoogleError && e.code === "approval_needed";
+    const status = needsApproval ? "approval" : isUnavailable(e) ? "unavailable" : "error";
     if (status === "unavailable") {
       // Google Calendar can't be used for this account: drop Nikki's copies so calendar links (iCal) are the only
       // source again and nothing stale or doubled stays on the plan. Your own records are never touched.
@@ -256,7 +258,7 @@ async function doSync(db: DB, accountId: string, tz: string): Promise<SyncResult
       for (const f of getFeeds(db)) await syncFeed(db, f.id, tz).catch(() => undefined); // restore any iCal copies
       for (const d of [today, addDays(today, 1)]) rebuildPlanMeetings(db, d, today);
     }
-    db.prepare("UPDATE connected_accounts SET sync_status = ?, last_error = ?, last_sync_at = ? WHERE id = ?").run(status, msg, clockIso(), accountId);
+    db.prepare("UPDATE connected_accounts SET sync_status = ?, last_error = ?, last_sync_at = ? WHERE id = ?").run(status, needsApproval ? "Google wants your permission before Nikki can read this calendar." : msg, needsApproval ? acc.lastSyncAt : clockIso(), accountId);
     logActivity(db, "system", "google.calendar_sync_failed", accountId, { reason: e instanceof GoogleError ? e.code : "error" }, acc.spaceId);
     return { accountId, ok: false, events: 0, allDay: 0, calendars: 0, error: msg };
   }
