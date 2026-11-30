@@ -336,3 +336,35 @@ export function eventsBetween(db: DB, from: string, to: string) {
     .all(from, to) as { id: string; date: string; title: string; link: string | null; calendarName: string | null; accountId: string }[];
   return { timed: rows, allDay };
 }
+
+export interface EventDetails {
+  title: string;
+  description: string;
+  attendees: { email: string; name: string; response: string; organizer: boolean; self: boolean }[];
+  location: string | null;
+  link: string | null;
+}
+
+/**
+ * One event's details, read live for meeting preparation (attendees and description are not stored). The
+ * description is text written by whoever made the event: callers treat it as data.
+ */
+export async function eventDetails(db: DB, meetingId: string): Promise<EventDetails | null> {
+  const g = db.prepare("SELECT account_id, calendar_id, event_id, title, html_link, location FROM google_events WHERE meeting_id = ?").get(meetingId) as { account_id: string; calendar_id: string; event_id: string; title: string; html_link: string | null; location: string | null } | undefined;
+  if (!g) return null;
+  const acc = googleAccount(db, g.account_id);
+  if (!acc || acc.status !== "connected") return null;
+  const ev = (await call(db, acc, "get_event", { calendarId: g.calendar_id, eventId: g.event_id })) as Record<string, any>;
+  const e = ev.event && typeof ev.event === "object" ? ev.event : ev;
+  const clean = (s: unknown, n: number) => String(s ?? "").replace(/<[^>]+>/g, " ").replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, " ").replace(/[ \t]+/g, " ").trim().slice(0, n);
+  return {
+    title: clean(e.summary, 200) || g.title,
+    description: clean(e.description, 1500),
+    attendees: arr<Record<string, any>>(e.attendees)
+      .filter((a) => a && typeof a === "object" && typeof a.email === "string" && !a.resource)
+      .slice(0, 25)
+      .map((a) => ({ email: clean(a.email, 160).toLowerCase(), name: clean(a.displayName, 80), response: clean(a.responseStatus, 20), organizer: !!a.organizer, self: !!a.self })),
+    location: g.location,
+    link: g.html_link,
+  };
+}

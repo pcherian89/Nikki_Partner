@@ -94,7 +94,7 @@ export const SCHEMA = {
     category: { type: "string", enum: [...CATEGORIES] },
     action: {
       type: "string",
-      enum: ["email_list", "email_triage", "email_explain", "email_open", "email_draft", "calendar", "free", "status", "calendar_add", "email_pref", "email_compose", "clarify", "unsupported", "planner"],
+      enum: ["briefing", "meeting_prep", "email_list", "email_triage", "email_explain", "email_open", "email_draft", "calendar", "free", "status", "calendar_add", "email_pref", "email_compose", "clarify", "unsupported", "planner"],
     },
     pick: { type: "integer" },
     gmailQuery: { type: "string" },
@@ -124,6 +124,8 @@ A question can be a request: "can you add this?" asks Nikki to add it (action_re
 
 Then choose "action":
 - "email_compose": write a NEW email (not a reply to an email shown or found), for the user to send themselves. Put the recipient (email address if given, else their name) in "recipient", what to say in "instruction", and the sending account in "account" ONLY if the user named one.
+- "briefing": the user wants an overview of their day or what matters now ("brief me", "what should I focus on today?", "anything I need to know?", "catch me up"). "from" = the day (YYYY-MM-DD; today unless they say another day).
+- "meeting_prep": the user wants to be prepared for a meeting ("prep me for the board call", "what do I need to know before my 3 PM?", "who's in my next meeting?"). Put the meeting's name or time in "subject" ("" for their next meeting) and its day in "from" only if they said one.
 - "email_triage": the user wants to know what needs attention in their email ("what needs my reply?", "anything important in my inbox?", "what am I waiting on?", "catch me up on email"). "gmailQuery" is the period: in:inbox newer_than:3d by default, in:inbox newer_than:1d for "today", newer_than:7d for "this week".
 - "email_list": show emails matching a Gmail search. "email_explain": read ONE email and explain it. "email_open": show ONE email word for word. "email_draft": write a reply to ONE email for the user to send themselves (put what they want to say in "instruction").
 - "calendar": what is on the calendar between "from" and "to" (YYYY-MM-DD). "free": whether the user is free on day "from" between "start" and "end" (HH:MM, 24-hour; morning 08:00-12:00, afternoon 12:00-17:00, evening 17:00-21:00, otherwise the working day 09:00-18:00).
@@ -192,6 +194,8 @@ export function toRoute(o: Record<string, unknown>, c: { today: string; text: st
     if (action === "email_draft") return answer({ kind: "email_draft", query: q, pick: pick || undefined, instruction: one(o.instruction, 500), label: lab, account, ...(ANOTHER.test(c.text) ? { alternative: true } : {}) });
     return null;
   }
+  if (action === "briefing") return answer({ kind: "briefing", ...(ISO.test(String(o.from)) && String(o.from) !== c.today ? { date: String(o.from) } : {}) });
+  if (action === "meeting_prep") return answer({ kind: "meeting_prep", subject: one(o.subject, 120), ...(ISO.test(String(o.from)) && String(o.from) !== c.today ? { date: String(o.from) } : {}) });
   if (action === "calendar") {
     const from = ISO.test(String(o.from)) ? String(o.from) : c.today;
     let to = ISO.test(String(o.to)) ? String(o.to) : from;

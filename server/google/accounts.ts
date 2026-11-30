@@ -515,9 +515,9 @@ export function clearEmailFromChat(db: DB, match: (g: { accountId?: string; acco
   for (const r of rows) {
     const meta = parse<Record<string, any>>(r.meta, {});
     const g = meta.google;
-    if (!g || !["email", "email_explain", "email_draft", "email_open"].includes(g.kind) || !match(g, r.created_at)) continue;
+    if (!g || !["email", "email_explain", "email_draft", "email_open", "briefing"].includes(g.kind) || !match(g, r.created_at)) continue;
     delete meta.google;
-    upd.run(JSON.stringify(meta), "Email results were removed (account disconnected or older than 30 days).", r.id);
+    upd.run(JSON.stringify(meta), g.kind === "briefing" ? "This briefing was removed (it included email details, and an account was disconnected or it is older than 30 days)." : "Email results were removed (account disconnected or older than 30 days).", r.id);
     n++;
   }
   return n;

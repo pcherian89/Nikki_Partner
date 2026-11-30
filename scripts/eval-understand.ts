@@ -30,6 +30,9 @@ const cases: Case[] = [
   ["draft a reply to the booking enquiry, say we have rooms", "", "email_draft"],
   ["did asha reply?", "", "email_list"],
   ["what needs my reply?", "", "email_triage"],
+  ["what should i focus on today", "", "briefing"],
+  ["anything i need to know before my 3pm", "", "meeting_prep"],
+  ["who's coming to the board meeting tomorrow", "", "meeting_prep"],
   ["anything urgent in my inbox today", "", "email_triage"],
   ["who am i still waiting to hear back from this week", "", "email_triage"],
   ["anything from avagama bookings in my 34 account", "", "email_list"],
@@ -67,7 +70,7 @@ const cases: Case[] = [
   ["did nikki send that email", "", "status"],
   ["hav u booked the dinner", "", "status"],
 ];
-const toAction = (r: any) => (!r ? "none" : r.route === "answer" ? (r.intent.kind === "email" && r.intent.triage ? "email_triage" : ({ email: "email_list", email_explain: "email_explain", email_open: "email_open", email_draft: "email_draft", calendar: "calendar", free: "free" } as Record<string, string>)[r.intent.kind]) : r.route === "status" ? "status" : r.route === "reply" ? (r.category === "clarification" ? "clarify" : "unsupported") : r.note ? "calendar_add" : "planner");
+const toAction = (r: any) => (!r ? "none" : r.route === "answer" ? (r.intent.kind === "email" && r.intent.triage ? "email_triage" : ({ briefing: "briefing", meeting_prep: "meeting_prep",  email: "email_list", email_explain: "email_explain", email_open: "email_open", email_draft: "email_draft", calendar: "calendar", free: "free" } as Record<string, string>)[r.intent.kind]) : r.route === "status" ? "status" : r.route === "reply" ? (r.category === "clarification" ? "clarify" : "unsupported") : r.note ? "calendar_add" : "planner");
 
 for (const model of models) {
   const p = new AnthropicProvider(process.env.ANTHROPIC_API_KEY, model);

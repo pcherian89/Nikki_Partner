@@ -162,6 +162,34 @@ export function GoogleCard({ g, tz, actions }: { g: Any; tz: string; actions: Ap
       </div>
     );
   }
+  if (g.kind === "briefing") {
+    // The facts the briefing was written from, so every line can be checked (collapsed by default).
+    return (
+      <div className="g-card">
+        <details className="briefing-facts">
+          <summary className="small">What this is based on</summary>
+          {(g.sections ?? []).map((s: Any) => (
+            <div key={s.id} className="briefing-section">
+              <p className="label small">{s.heading}</p>
+              {s.lines.length ? (
+                <ul className="plain-list small">
+                  {s.lines.map((l: Any, i: number) => (
+                    <li key={i}>
+                      {l.link ? <a className="link" href={l.link} target="_blank" rel="noreferrer">{l.text}</a> : l.text}
+                      <span className="muted"> · {l.source}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="small muted">Nothing.</p>
+              )}
+            </div>
+          ))}
+        </details>
+        <p className="g-source small muted">{g.source} · {ago(g.fetchedAt)}</p>
+      </div>
+    );
+  }
   if (g.kind === "access" || g.kind === "notice") {
     return (
       <div className="g-card">

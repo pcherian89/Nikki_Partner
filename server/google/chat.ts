@@ -10,6 +10,7 @@ import { GoogleError, type ApprovalRequest } from "./mcp.js";
 import { UserFacingError } from "../errors.js";
 import { composeEmail, draftReply, explainEmail } from "./understand.js";
 import { triageThreads, type Bucket } from "./triage.js";
+import { dayBriefingAnswer, meetingPrepAnswer } from "../briefing.js";
 
 /**
  * Email and calendar questions in the existing chat, answered by the app itself (no AI, no cost):
@@ -30,7 +31,9 @@ export type Intent =
   | { kind: "email_open"; query: string | null; label: string; pick?: number; account?: string }
   | { kind: "calendar"; from: string; to: string; label: string }
   | { kind: "next_event" }
-  | { kind: "free"; date: string; start: string; end: string; label: string };
+  | { kind: "free"; date: string; start: string; end: string; label: string }
+  | { kind: "briefing"; date?: string }
+  | { kind: "meeting_prep"; subject: string; date?: string };
 
 const ASK = /^(?:hey\s+nikki[,!]?\s+|nikki[,!]?\s+)?(?:please\s+)?(?:can you\s+|could you\s+|would you\s+)?(?:show|find|search|list|get|check|look|pull up|bring up|open|give me|tell me|any|what|what's|whats|which|did|have|has|do i|are there|is there|is anything|latest|recent|unread|how many|who)\b/i;
 /** Questions about something Nikki did or should do ("have you added the dinner to my calendar?") are for the planner. */
@@ -508,9 +511,28 @@ export function freeIntent(text: string, today: string, workStart = "09:00", wor
   return { kind: "free", date: day.from, start, end, label: `${day.label}${part}` };
 }
 
+/** "Brief me", "catch me up", "what does my day look like": the day's briefing. */
+const BRIEF = /^(?:hey\s+)?(?:nikki[,!]?\s+)?(?:please\s+)?(?:can you\s+|could you\s+)?(?:give me (?:a |my )?(?:quick )?(?:briefing|brief|rundown|summary of (?:my|the) day)|brief me|catch me up|(?:my |the )?(?:morning |daily |evening )?briefing|what does (?:my|the) day look like|what'?s my day (?:look(?:ing)? )?like|run me through (?:my|the) day|how does (?:my|the) day look)\b/i;
+/** "Prepare me for the board call", "prep for my 3 PM", "get me ready for my next meeting". */
+const PREP = /^(?:hey\s+)?(?:nikki[,!]?\s+)?(?:please\s+)?(?:can you\s+|could you\s+|help me\s+)?(?:prep(?:are)?|get me ready|brief me)\s+(?:me\s+)?(?:for|on|ahead of|before)\s+(.+?)[?.!]*$/i;
+const MEETINGISH = /\b(meeting|call|interview|session|catch.?up|board|review|1:1|one.on.one|lunch|dinner|presentation|pitch|demo|appointment|next|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/i;
+
+export function briefingIntent(text: string, today: string): Intent | null {
+  const t = text.trim();
+  const p = PREP.exec(t);
+  if (p && MEETINGISH.test(p[1])) {
+    const date = /\btomorrow\b/i.test(p[1]) ? addDays(today, 1) : /\btoday\b/i.test(p[1]) ? today : undefined;
+    return { kind: "meeting_prep", subject: /\bnext\b/i.test(p[1]) && !/\b\d/.test(p[1]) ? "" : p[1].replace(/\b(my|the|our|today'?s?|tomorrow'?s?)\b/gi, " ").replace(/\s+/g, " ").trim(), ...(date ? { date } : {}) };
+  }
+  if (BRIEF.test(t)) return { kind: "briefing", ...(/\btomorrow\b/i.test(t) ? { date: addDays(today, 1) } : {}) };
+  return null;
+}
+
 export function detectIntent(text: string, today: string, opts: { workStart?: string; workEnd?: string } = {}): Intent | null {
   if (text.length > 300) return null;
   if (ACCESS.test(text)) return { kind: "access" };
+  const brief = briefingIntent(text, today);
+  if (brief) return brief;
   const open = openIntent(text, today);
   if (open) return open;
   const understand = understandIntent(text, today);
@@ -614,6 +636,8 @@ async function triageAnswer(
 export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<ChatAnswer | null> {
   const today = localNow(tz).date;
   if (intent.kind === "access") return accessAnswer(db);
+  if (intent.kind === "briefing") return dayBriefingAnswer(db, tz, intent.date);
+  if (intent.kind === "meeting_prep") return meetingPrepAnswer(db, tz, intent.subject, intent.date);
   if (intent.kind === "email_explain" || intent.kind === "email_draft" || intent.kind === "email_open") return understandAnswer(db, intent, tz);
   if (intent.kind === "email") {
     const all = usableAccounts(db, "gmail");

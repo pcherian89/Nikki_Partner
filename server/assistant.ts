@@ -54,7 +54,7 @@ import { buildFacts, computeTaskMeta, deadlinesThisWeek, suggestNext } from "./d
 import type { Viewer } from "./timer.js";
 
 export { UserFacingError } from "./errors.js";
-import { answerIntent, composeAnswer, detectIntent, pickAccounts } from "./google/chat.js";
+import { answerIntent, briefingIntent, composeAnswer, detectIntent, pickAccounts } from "./google/chat.js";
 import { usableAccounts } from "./google/accounts.js";
 import { needsUnderstanding, understandMessage } from "./understand.js";
 import { statusAnswer } from "./actionStatus.js";
@@ -450,7 +450,10 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
         inFlight.delete(ws);
       }
     }
-    if (needsUnderstanding(db, input.text)) {
+    // "Brief me", "prepare me for the 3 PM": clear on their own, so no understanding step is needed.
+    const briefing = briefingIntent(input.text, today);
+    if (briefing) intent = briefing;
+    else if (needsUnderstanding(db, input.text)) {
       inFlight.add(ws);
       let route: Awaited<ReturnType<typeof understandMessage>> = null;
       try {
