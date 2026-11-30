@@ -2,7 +2,7 @@ import type { DB } from "../db.js";
 import { currentPlan } from "../db.js";
 import { addDays, localNow, localToUtc, weekdayOf } from "../time.js";
 import { listSpaces } from "../system/spaces.js";
-import { listGoogleAccounts, usableAccounts } from "./accounts.js";
+import { accountName, listGoogleAccounts, usableAccounts, type GoogleAccount } from "./accounts.js";
 import { eventsBetween, STALE_MS, syncGoogleCalendar, UNAVAILABLE_RETRY_MS } from "./calendarSync.js";
 import { getFeeds } from "../calendar.js";
 import { getConversation, reasonText, searchEmail, type EmailSummary } from "./gmail.js";
@@ -23,10 +23,10 @@ import { draftReply, explainEmail } from "./understand.js";
 export type Intent =
   | { kind: "access" }
   | { kind: "clarify"; text: string }
-  | { kind: "email"; query: string; label: string; limit: number }
-  | { kind: "email_explain"; query: string | null; question: string; label: string; pick?: number }
-  | { kind: "email_draft"; query: string | null; instruction: string; label: string; pick?: number }
-  | { kind: "email_open"; query: string | null; label: string; pick?: number }
+  | { kind: "email"; query: string; label: string; limit: number; account?: string }
+  | { kind: "email_explain"; query: string | null; question: string; label: string; pick?: number; account?: string }
+  | { kind: "email_draft"; query: string | null; instruction: string; label: string; pick?: number; account?: string }
+  | { kind: "email_open"; query: string | null; label: string; pick?: number; account?: string }
   | { kind: "calendar"; from: string; to: string; label: string }
   | { kind: "next_event" }
   | { kind: "free"; date: string; start: string; end: string; label: string };
@@ -308,11 +308,33 @@ const heldBack = (omitted: { reason: string; count: number }[]) => {
   return held ? ` Google held back ${held} conversation${held === 1 ? "" : "s"} for safety (${[...new Set(omitted.map((o) => reasonText(o.reason)))].join(", ")}), so I can't see ${held === 1 ? "it" : "them"}; open Gmail to check.` : "";
 };
 
+/** Up to this many Gmail accounts are searched together. */
+export const MAX_SEARCH_ACCOUNTS = 5;
+
+/**
+ * The accounts a request covers: all of them, or only the one you named ("in my Revivo account", an address).
+ * Returns null when you named an account Nikki doesn't have, so it can say so rather than guess.
+ */
+export function pickAccounts(accounts: GoogleAccount[], named?: string): GoogleAccount[] | null {
+  const n = (named ?? "").trim().toLowerCase().replace(/\s+account$/, "");
+  if (!n || /^(all|both|every|any|all accounts|both accounts)$/.test(n)) return accounts.slice(0, MAX_SEARCH_ACCOUNTS);
+  const hit = accounts.filter((a) => {
+    const email = (a.email ?? "").toLowerCase();
+    const label = (a.label ?? "").toLowerCase();
+    return email === n || email.split("@")[0] === n || (label && (label === n || label.includes(n) || n.includes(label))) || (n.length >= 4 && email.includes(n));
+  });
+  return hit.length ? hit : null;
+}
+
+const accountList = (accounts: GoogleAccount[]) => accounts.map((a) => accountName(a)).join(", ");
+
 /** Stage 1B: finds the email you mean, then explains it or drafts a reply (AI, only when you ask). */
 async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_explain" | "email_draft" | "email_open" }>, tz: string): Promise<ChatAnswer | null> {
   const today = localNow(tz).date;
-  const accounts = usableAccounts(db, "gmail");
-  if (!accounts.length) return notConnected(db);
+  const all = usableAccounts(db, "gmail");
+  if (!all.length) return notConnected(db);
+  const accounts = pickAccounts(all, intent.account);
+  if (!accounts) return { text: `I don't have an account called “${intent.account}”. Your connected Gmail accounts are: ${accountList(all)}.`, meta: { google: { kind: "notice" } } };
   let target: { accountId: string; threadId: string } | null = null;
   if (intent.query === null) {
     target = lastShownEmail(db, intent.pick ?? 1);
@@ -322,7 +344,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
     const errors: string[] = [];
     const omitted: { reason: string; count: number }[] = [];
     const tried = new Set<string>([intent.query]);
-    for (const a of accounts.slice(0, 3)) {
+    for (const a of accounts) {
       try {
         const r = await searchWithFallback(db, { accountId: a.id, query: intent.query, limit: 3 }, tz);
         found.push(...r.threads);
@@ -342,6 +364,8 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
     }
     target = { accountId: found[0].accountId, threadId: found[0].threadId };
   }
+  const acct = all.find((a) => a.id === target!.accountId);
+  const via = all.length > 1 && acct ? ` · ${accountName(acct)}` : "";
   try {
     if (intent.kind === "email_open") {
       // Word for word, no AI: the latest message in the conversation, as Gmail has it.
@@ -363,7 +387,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
             link: c.link,
             messages: c.messages.length,
             fetchedAt: new Date().toISOString(),
-            source: `Gmail · shown as it is, no AI${c.messages.length > 1 ? ` · latest of ${c.messages.length} messages` : ""}`,
+            source: `Gmail${via} · shown as it is, no AI${c.messages.length > 1 ? ` · latest of ${c.messages.length} messages` : ""}`,
           },
         },
       };
@@ -388,14 +412,14 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
             insight,
             today,
             fetchedAt: new Date().toISOString(),
-            source: "Gmail · read by Nikki's AI because you asked · nothing changed in Gmail",
+            source: `Gmail${via} · read by Nikki's AI because you asked · nothing changed in Gmail`,
           },
         },
       };
     }
     const { ref, draft } = await draftReply(db, { ...target, instruction: intent.instruction, today });
     return {
-      text: `Here's a draft reply to ${ref.sender || draft.to} about “${ref.subject}”. Nikki doesn't send email: copy it, open the conversation in Gmail, paste and send it yourself.`,
+      text: `Here's a draft reply to ${ref.sender || draft.to} about “${ref.subject}”.${all.length > 1 && ref.accountEmail ? ` It came to ${ref.accountEmail}, so reply from that account.` : ""} Nikki doesn't send email: copy it, open the conversation in Gmail, paste and send it yourself.`,
       meta: {
         google: {
           kind: "email_draft",
@@ -405,9 +429,9 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
           subject: ref.subject,
           sender: ref.sender,
           link: ref.link,
-          draft,
+          draft: { ...draft, from: ref.accountEmail },
           fetchedAt: new Date().toISOString(),
-          source: "Written by Nikki's AI · not sent · nothing changed in Gmail",
+          source: `Written by Nikki's AI${all.length > 1 && ref.accountEmail ? ` · reply from ${ref.accountEmail}` : ""} · not sent · nothing changed in Gmail`,
         },
       },
     };
@@ -517,8 +541,10 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
   if (intent.kind === "access") return accessAnswer(db);
   if (intent.kind === "email_explain" || intent.kind === "email_draft" || intent.kind === "email_open") return understandAnswer(db, intent, tz);
   if (intent.kind === "email") {
-    const accounts = usableAccounts(db, "gmail");
-    if (!accounts.length) return notConnected(db);
+    const all = usableAccounts(db, "gmail");
+    if (!all.length) return notConnected(db);
+    const accounts = pickAccounts(all, intent.account);
+    if (!accounts) return { text: `I don't have an account called “${intent.account}”. Your connected Gmail accounts are: ${accountList(all)}.`, meta: { google: { kind: "notice" } } };
     const results: EmailSummary[] = [];
     const errors: string[] = [];
     const omitted: { reason: string; count: number }[] = [];
@@ -527,7 +553,7 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
     let estimate = 0;
     let more = false;
     let searchUrl = "";
-    for (const a of accounts.slice(0, 3)) {
+    for (const a of accounts) {
       try {
         const r = await searchWithFallback(db, { accountId: a.id, query: intent.query, limit: intent.limit }, tz);
         results.push(...r.threads);
@@ -556,15 +582,16 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
       messageCount: r.messageCount,
       link: r.link,
       flagged: r.flagged.length > 0,
+      ...(all.length > 1 ? { accountName: accountName(accounts.find((a) => a.id === r.accountId) ?? { label: r.accountEmail ?? "", email: r.accountEmail }) } : {}),
     }));
-    const where = accounts.length === 1 ? ` (${accounts[0].email})` : "";
+    const where = accounts.length === 1 ? ` (${accountName(accounts[0])})` : all.length > 1 ? ` (${accounts.length === all.length ? "all your accounts" : accountList(accounts)})` : "";
     let text: string;
     const held = omitted.reduce((n, o) => n + o.count, 0);
     const heldText = heldBack(omitted);
     if (errors.length && !items.length) text = `I couldn't search Gmail just now. ${errors[0]}`;
     else if (!items.length) text = `I didn't find any emails for that${where}. I searched Gmail for: ${intent.query}.${heldText}${!held && shapes.length ? ` (Google's reply contained: ${shapes.join(" | ")}${estimate ? `; it estimated ${estimate} match${estimate === 1 ? "" : "es"}` : ""}.)` : ""}`;
     else {
-      const top = items.slice(0, 3).map((i) => `• ${i.sender}: “${i.subject}”${i.date ? ` (${fmtWhen(i.date, tz)})` : ""}`).join("\n");
+      const top = items.slice(0, 3).map((i) => `• ${i.sender}: “${i.subject}”${i.date ? ` (${fmtWhen(i.date, tz)})` : ""}${i.accountName ? ` · ${i.accountName}` : ""}`).join("\n");
       text = `${intent.label}${where}: ${items.length}${more ? "+" : ""} conversation${items.length === 1 ? "" : "s"}.\n${top}${items.length > 3 ? "\n…and more below." : ""}`;
     }
     if (items.length && held) text += `\n(${heldText.trim()})`;
@@ -575,7 +602,7 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
         google: {
           kind: "email",
           accountId: accounts.length === 1 ? accounts[0].id : undefined,
-          accountIds: accounts.slice(0, 3).map((a) => a.id),
+          accountIds: accounts.map((a) => a.id),
           query: intent.query,
           label: intent.label,
           items,

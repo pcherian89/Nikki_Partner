@@ -4470,3 +4470,11 @@ button.g-row { background: none; border: 0; color: inherit; font: inherit; text-
 .email-ai-reply input { width: 100%; }
 .email-draft { width: 100%; font: inherit; line-height: 1.5; padding: 10px; border-radius: var(--radius-sm); border: 1px solid var(--line-strong); background: var(--surface); color: inherit; resize: vertical; box-sizing: border-box; }
 .email-ai-card .label { margin: 0 0 6px; }
+
+/* Multi-account: each account's own Google setup, names, and which account an email came from. */
+.google-setup { margin-top: 10px; }
+.google-setup .setup-steps { padding-left: 1.2rem; display: grid; gap: 6px; margin: 8px 0 12px; }
+.google-setup code { overflow-wrap: anywhere; }
+.account-rename { margin-top: 8px; }
+.account-rename input { flex: 1 1 12rem; min-width: 0; }
+.g-acct { display: block; }

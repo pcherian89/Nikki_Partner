@@ -8,7 +8,7 @@ import { getFeeds } from "../calendar.js";
 import { requireRecentAuth, sessionOf } from "../security/auth.js";
 import { listSpaces } from "../system/spaces.js";
 import { logActivity } from "../system/activity.js";
-import { disconnectGoogle, finishConnect, googleAccount, listGoogleAccounts, removeGoogleAccount, setAccountSpace, setCalendarSelection, startConnect } from "./accounts.js";
+import { clearAccountClient, disconnectGoogle, renameAccount, setAccountClient, finishConnect, googleAccount, listGoogleAccounts, removeGoogleAccount, setAccountSpace, setCalendarSelection, startConnect } from "./accounts.js";
 import { overlappingFeeds, syncGoogleCalendar } from "./calendarSync.js";
 import { googleSetup } from "./config.js";
 import { checkGmail, forgetGmailCache, getConversation, searchEmail } from "./gmail.js";
@@ -139,9 +139,28 @@ googleRouter.delete("/api/google/accounts/:id", h((req, res) => {
   res.json(status());
 }));
 
+// Each account's own Google sign-in setup (Client ID and Secret from Google's Personal-mode screen). Sealed with the
+// server key; never sent back to the browser, never logged. Needs a recent sign-in, like connecting.
+googleRouter.put("/api/google/accounts/:id/setup", h((req, res) => {
+  personalOnly(req);
+  requireRecentAuth(req);
+  const a = accountOr404(String(req.params.id));
+  const body = parse(z.object({ clientId: z.string().max(200), clientSecret: z.string().max(200) }), req.body);
+  setAccountClient(db(), a.id, body);
+  res.json(status());
+}));
+
+googleRouter.delete("/api/google/accounts/:id/setup", h((req, res) => {
+  personalOnly(req);
+  requireRecentAuth(req);
+  clearAccountClient(db(), accountOr404(String(req.params.id)).id);
+  res.json(status());
+}));
+
 googleRouter.patch("/api/google/accounts/:id", h(async (req, res) => {
   const a = accountOr404(String(req.params.id));
-  const body = parse(z.object({ calendars: z.array(z.string().max(200)).max(50).optional(), spaceId: z.string().max(40).optional() }), req.body);
+  const body = parse(z.object({ calendars: z.array(z.string().max(200)).max(50).optional(), spaceId: z.string().max(40).optional(), label: z.string().max(80).optional() }), req.body);
+  if (body.label !== undefined) renameAccount(db(), a.id, body.label);
   if (body.spaceId && body.spaceId !== a.spaceId) {
     requireRecentAuth(req); // moving an account between spaces changes a security boundary
     setAccountSpace(db(), a.id, body.spaceId);

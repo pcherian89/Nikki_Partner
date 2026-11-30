@@ -81,23 +81,35 @@ export function AccountsCard({ actions }: { actions: AppActions }) {
   const connect = async (body: Record<string, unknown>) => {
     const r = await call("POST", "/api/google/connect", body, undefined, "connect");
     if (r?.url) location.href = r.url;
+    else if (r?.needsSetup) {
+      // This Gmail needs its own Google setup first: its card now shows the steps.
+      setAdding(false);
+      await load();
+      setTimeout(() => document.getElementById(`acct-${r.accountId}`)?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+    }
   };
 
   if (err) return <section className="card" id="accounts"><h2 className="h3">Accounts</h2><p className="error-text small">{err}</p></section>;
   if (!st) return <section className="card" id="accounts"><h2 className="h3">Accounts</h2><p className="muted small">Loading…</p></section>;
 
   const live = st.accounts;
+  const attention = live.filter((a: Any) => a.status === "needs_reconnect" || (a.status !== "connected" && a.oauth?.source === "missing"));
   return (
     <section className="card accounts-card" id="accounts">
       {modal}
       <h2 className="h3">Accounts</h2>
-      <p className="muted small">Let Nikki read your Gmail and Google Calendar. Read-only: Nikki can’t send, delete or change anything there.</p>
+      <p className="muted small">Let Nikki read your Gmail and Google Calendar. Read-only: Nikki can’t send, delete or change anything there. With more than one account, Nikki searches them all and says which account each email came from; name an account in chat (“in my Revivo account”) to look in just that one.</p>
       {banner && (
         <p className={`account-banner ${banner.ok ? "ok" : "warn"}`} role="status">
           {banner.text}
         </p>
       )}
 
+      {attention.length > 0 && (
+        <p className="account-banner warn" role="status">
+          Needs your attention: {attention.map((a: Any) => a.label && a.label !== a.email ? a.label : a.email ?? a.label).join(", ")}.
+        </p>
+      )}
       {live.length > 0 && (
         <ul className="account-list">
           {live.map((a: Any) => (
@@ -142,10 +154,15 @@ function AccountRow({ a, st, busy, call, onReconnect }: { a: Any; st: Any; busy:
   useEffect(() => setSel(a.calendars.filter((c: Any) => c.selected).map((c: Any) => c.id)), [a.calendars]);
   const changed = JSON.stringify([...sel].sort()) !== JSON.stringify(a.calendars.filter((c: Any) => c.selected).map((c: Any) => c.id).sort());
   const connected = a.status === "connected";
+  const named = a.label && a.label !== a.email ? a.label : "";
+  const [renaming, setRenaming] = useState(false);
+  const [name, setName] = useState(named);
+  const needsSetup = !connected && a.oauth?.source === "missing";
   return (
-    <li className="account-row">
+    <li className="account-row" id={`acct-${a.id}`}>
       <div className="account-head">
         <span className="account-id">
+          {named && <strong>{named} · </strong>}
           <strong>{a.email ?? a.label}</strong>
           {a.displayName && <span className="muted small"> · {a.displayName}</span>}
         </span>
@@ -163,14 +180,29 @@ function AccountRow({ a, st, busy, call, onReconnect }: { a: Any; st: Any; busy:
         </p>
       )}
       {a.lastError && a.syncStatus !== "unavailable" && <p className="small warn-text">{a.lastError}</p>}
+      {renaming && (
+        <form
+          className="row gap wrap account-rename"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (await call("PATCH", `/api/google/accounts/${a.id}`, { label: name }, "Name saved.", `name:${a.id}`)) setRenaming(false);
+          }}
+        >
+          <label className="sr-only" htmlFor={`name-${a.id}`}>Name for this account</label>
+          <input id={`name-${a.id}`} value={name} maxLength={40} placeholder="e.g. Revivo, Personal" onChange={(e) => setName(e.target.value)} />
+          <button className="btn small primary" disabled={busy === `name:${a.id}`}>Save</button>
+          <button type="button" className="btn small ghost" onClick={() => { setRenaming(false); setName(named); }}>Cancel</button>
+        </form>
+      )}
+      {needsSetup && <GoogleSetup a={a} st={st} busy={busy} call={call} />}
       <div className="row gap wrap account-actions">
         {connected && (
           <button className="btn small" disabled={busy === `sync:${a.id}`} onClick={() => call("POST", `/api/google/accounts/${a.id}/sync`, {}, "Updated from Google.", `sync:${a.id}`)}>
             {busy === `sync:${a.id}` ? "Updating…" : "Update now"}
           </button>
         )}
-        {a.status !== "connected" && (
-          <button className="btn small primary" disabled={!st.recovery.ready || !st.setup.configured || busy === "connect"} onClick={onReconnect} title={!st.recovery.ready ? "Finish the safety checks first (Add a Google account)." : undefined}>
+        {a.status !== "connected" && !needsSetup && (
+          <button className="btn small primary" disabled={!st.recovery.ready || busy === "connect"} onClick={onReconnect} title={!st.recovery.ready ? "Finish the safety checks first (Add a Google account)." : undefined}>
             {a.status === "needs_reconnect" ? "Sign in again" : a.status === "revoked" ? "Reconnect" : "Connect"}
           </button>
         )}
@@ -186,8 +218,13 @@ function AccountRow({ a, st, busy, call, onReconnect }: { a: Any; st: Any; busy:
             Disconnect
           </button>
         )}
+        {!renaming && (
+          <button className="btn small ghost" onClick={() => setRenaming(true)}>
+            {named ? "Rename" : "Give it a name"}
+          </button>
+        )}
         {(a.status === "revoked" || a.status === "not_connected") && (
-          <button className="btn small ghost" onClick={() => confirm(`Remove ${a.email ?? a.label} from the list?`) && call("DELETE", `/api/google/accounts/${a.id}`, undefined, "Removed.")}>
+          <button className="btn small ghost" onClick={() => confirm(`Remove ${a.email ?? a.label} from the list?\n\nOnly this entry and its Google setup are removed. Your other accounts and your own Nikki records stay as they are.`) && call("DELETE", `/api/google/accounts/${a.id}`, undefined, "Removed.")}>
             Remove
           </button>
         )}
@@ -213,7 +250,83 @@ function AccountRow({ a, st, busy, call, onReconnect }: { a: Any; st: Any; busy:
           </button>
         </More>
       )}
+      {a.oauth && a.oauth.source !== "missing" && (
+        <p className="small muted account-meta">
+          Google setup: {a.oauth.source === "own" ? "this account’s own" : "the one in Nikki’s server settings"}
+          {a.oauth.clientHint && ` (Client ID ${a.oauth.clientHint})`}
+          {a.oauth.source === "own" && !connected && (
+            <>
+              {" · "}
+              <button className="link" onClick={() => confirm("Remove this account’s Google setup? You can enter it again.") && call("DELETE", `/api/google/accounts/${a.id}/setup`, undefined, "Google setup removed.")}>
+                remove it
+              </button>
+            </>
+          )}
+        </p>
+      )}
     </li>
+  );
+}
+
+const QUICK_SETUP = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true";
+
+/**
+ * Google's Personal-mode setup works only for the account that created it, so each extra Gmail needs its own.
+ * The Client ID and Secret go straight from Google's screen into this form (sealed on the server), never into chat.
+ */
+function GoogleSetup({ a, st, busy, call }: { a: Any; st: Any; busy: string | null; call: Any }) {
+  const [clientId, setClientId] = useState("");
+  const [secret, setSecret] = useState("");
+  const [copied, setCopied] = useState(false);
+  const idOk = /^[0-9]{6,20}-[a-z0-9]{10,64}\.apps\.googleusercontent\.com$/.test(clientId.trim());
+  const secretOk = secret.trim().length >= 10 && !/\s/.test(secret.trim());
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(st.setup.redirectUri);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    } catch {
+      setCopied(false);
+    }
+  };
+  return (
+    <div className="card inset google-setup">
+      <p className="small"><strong>This Gmail needs its own Google setup</strong> <span className="muted">(about 10 minutes, once)</span></p>
+      <p className="small muted">Google’s personal setup works only for the account that creates it, so {a.email} gets its own. Nothing here costs money.</p>
+      <ol className="small setup-steps">
+        <li>In Chrome, sign out of Google, or open a new Chrome profile, and sign in only as <strong>{a.email}</strong>.</li>
+        <li>
+          Open <a className="link" href={QUICK_SETUP} target="_blank" rel="noreferrer">Google’s quick setup for personal use</a>.
+        </li>
+        <li>Create a new project called <code>Nikki</code>. Client name <code>Nikki</code>, type <strong>Web application</strong>.</li>
+        <li>
+          Authorised redirect URI, exactly: <code className="selectable">{st.setup.redirectUri}</code>{" "}
+          <button type="button" className="link" onClick={copy}>{copied ? "copied ✓" : "copy"}</button>
+        </li>
+        <li>Make sure <strong>Use this client for an AI-powered agent</strong> is ticked, accept the policy, and click Continue.</li>
+        <li>Google shows a Client ID and a Client Secret. Copy each one into the boxes below. Don’t send them in chat.</li>
+      </ol>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (idOk && secretOk) call("PUT", `/api/google/accounts/${a.id}/setup`, { clientId: clientId.trim(), clientSecret: secret.trim() }, "Saved. Now tap Connect.", `setup:${a.id}`);
+        }}
+      >
+        <label className="field">
+          <span>Client ID</span>
+          <input value={clientId} autoComplete="off" spellCheck={false} placeholder="…apps.googleusercontent.com" onChange={(e) => setClientId(e.target.value)} />
+        </label>
+        {clientId.trim() && !idOk && <p className="small warn-text">A Client ID ends in .apps.googleusercontent.com.</p>}
+        <label className="field">
+          <span>Client Secret</span>
+          <input type="password" value={secret} autoComplete="off" spellCheck={false} onChange={(e) => setSecret(e.target.value)} />
+        </label>
+        <p className="small muted">Kept encrypted on Nikki’s server and never shown again. Used only to sign in {a.email}.</p>
+        <button className="btn small primary" disabled={!idOk || !secretOk || busy === `setup:${a.id}`}>
+          {busy === `setup:${a.id}` ? "Saving…" : "Save the setup"}
+        </button>
+      </form>
+    </div>
   );
 }
 
@@ -259,20 +372,12 @@ function AddAccount({ st, busy, call, onConnect, onCancel }: { st: Any; busy: st
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (valid && rec.ready && st.setup.configured) onConnect({ expectedEmail: email.trim(), spaceId: space });
+    if (valid && rec.ready) onConnect({ expectedEmail: email.trim(), spaceId: space });
   };
 
   return (
     <div className="card inset add-account">
       <h3 className="h4">Add a Google account</h3>
-      {!st.setup.configured && (
-        <div className="small">
-          <p className="warn-text">Google sign-in isn’t set up on the server yet. Nikki will guide you through it step by step.</p>
-          <p className="muted">
-            Redirect address for Google Cloud: <code className="selectable">{st.setup.redirectUri}</code>
-          </p>
-        </div>
-      )}
 
       <p className="small"><strong>1. Safety checks</strong> <span className="muted">(needed before Nikki holds a Google sign-in)</span></p>
       <ul className="check-list small">
@@ -305,10 +410,10 @@ function AddAccount({ st, busy, call, onConnect, onCancel }: { st: Any; busy: st
           </select>
         </label>
         <p className="small"><strong>3. Google’s screen</strong></p>
-        <p className="small muted">Choose this account, then allow Gmail (read) and Calendar (read). Nikki asks for nothing else. You’ll come straight back here.</p>
+        <p className="small muted">If this Gmail needs its own Google setup, Nikki shows you the steps first. Then choose this account on Google’s screen and allow Gmail (read) and Calendar (read). Nikki asks for nothing else.</p>
         <div className="row gap wrap">
-          <button className="btn primary" disabled={!valid || !rec.ready || !st.setup.configured || busy === "connect"}>
-            {busy === "connect" ? "Opening Google…" : "Continue to Google"}
+          <button className="btn primary" disabled={!valid || !rec.ready || busy === "connect"}>
+            {busy === "connect" ? "Opening Google…" : "Continue"}
           </button>
           <button type="button" className="btn ghost" onClick={onCancel}>
             Cancel
