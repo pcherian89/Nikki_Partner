@@ -33,6 +33,8 @@ export interface GoogleAccount extends ConnectedAccount {
   syncStatus: string | null;
   lastSyncAt: string | null;
   connectedAt: string | null;
+  /** Which Google sign-in setup (OAuth client) this account uses: its own, the server's, or none yet. */
+  oauth: { source: "own" | "server" | "missing"; clientHint: string | null };
 }
 
 type Extra = {
@@ -71,6 +73,7 @@ export function googleAccount(db: DB, id: string): GoogleAccount | null {
     syncStatus: r.sync_status,
     lastSyncAt: r.last_sync_at,
     connectedAt: r.connected_at,
+    oauth: oauthInfo(db, id),
   };
 }
 
@@ -93,6 +96,113 @@ export const usableAccounts = (db: DB, service: Service) =>
 const normEmail = (e: string) => e.trim().toLowerCase();
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+// ---------- each account's Google sign-in setup ----------
+//
+// Google's "Personal mode" sign-in setup (an OAuth client) works only for the one Google account that created it
+// (developers.google.com/workspace/gmail/api/guides/configure-mcp-server, checked 30 Nov 2026). So each personal
+// Gmail has its own setup. The first account keeps using the one in the server settings (GOOGLE_CLIENT_ID and
+// GOOGLE_CLIENT_SECRET); every other account gets its own, entered on its card in Nikki and kept sealed with the
+// server key, like sign-in tokens. One account's setup is never used for another, so a problem with one account
+// (a password change, a removed setup) leaves the others alone.
+
+export interface OAuthClient {
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;
+  source: "own" | "server";
+}
+
+const clientKey = (accountId: string) => `google_client:${accountId}`;
+const CLIENT_ID_RE = /^[0-9]{6,20}-[a-z0-9]{10,64}\.apps\.googleusercontent\.com$/;
+
+function ownClient(db: DB, accountId: string): { clientId: string; clientSecret: string } | null {
+  let raw: string | null = null;
+  try {
+    raw = getSecret(db, clientKey(accountId));
+  } catch {
+    return null;
+  }
+  const c = parse<{ clientId?: string; clientSecret?: string }>(raw, {});
+  return c.clientId && c.clientSecret ? { clientId: c.clientId, clientSecret: c.clientSecret } : null;
+}
+
+const hasOwnClient = (db: DB, accountId: string) => !!db.prepare("SELECT 1 FROM secrets WHERE key = ?").get(clientKey(accountId));
+
+/** The account that uses the server's setup: the first one ever signed in without a setup of its own. */
+export function serverClientOwner(db: DB): string | null {
+  const rows = db.prepare("SELECT id FROM connected_accounts WHERE provider LIKE 'google%' AND google_sub IS NOT NULL ORDER BY created_at").all() as { id: string }[];
+  return rows.find((r) => !hasOwnClient(db, r.id))?.id ?? null;
+}
+
+/** The sign-in setup for one account, or null when it needs its own before it can connect. */
+export function clientFor(db: DB, accountId: string): OAuthClient | null {
+  const redirectUri = googleSetup().redirectUri;
+  const own = ownClient(db, accountId);
+  if (own) return { ...own, redirectUri, source: "own" };
+  const server = googleSetup();
+  if (!server.configured) return null;
+  const owner = serverClientOwner(db);
+  if (owner && owner !== accountId) return null;
+  return { clientId: server.clientId, clientSecret: server.clientSecret, redirectUri, source: "server" };
+}
+
+function oauthInfo(db: DB, accountId: string): GoogleAccount["oauth"] {
+  const hint = (id: string) => `…${id.replace(/\.apps\.googleusercontent\.com$/, "").slice(-6)}`;
+  if (hasOwnClient(db, accountId)) {
+    const own = ownClient(db, accountId);
+    return { source: "own", clientHint: own ? hint(own.clientId) : null };
+  }
+  const c = clientFor(db, accountId);
+  return c ? { source: "server", clientHint: hint(c.clientId) } : { source: "missing", clientHint: null };
+}
+
+/** Saves an account's own sign-in setup. Only while it isn't connected: a new setup needs a fresh Google sign-in. */
+export function setAccountClient(db: DB, accountId: string, input: { clientId: string; clientSecret: string }) {
+  const acc = googleAccount(db, accountId);
+  if (!acc) throw new UserFacingError("That account doesn't exist.", 404, "not_found");
+  if (acc.status === "connected") throw new UserFacingError("Disconnect this account before changing its Google setup.", 409, "still_connected");
+  const clientId = input.clientId.trim();
+  const clientSecret = input.clientSecret.trim();
+  if (!CLIENT_ID_RE.test(clientId)) throw new UserFacingError("That doesn't look like a Google Client ID. It's a long code ending in .apps.googleusercontent.com.", 400, "bad_client_id");
+  if (clientSecret.length < 10 || clientSecret.length > 200 || /\s/.test(clientSecret)) throw new UserFacingError("That doesn't look like a Google Client Secret. Copy it again from Google's screen.", 400, "bad_client_secret");
+  if (clientSecret === clientId) throw new UserFacingError("The Client Secret is a different code from the Client ID.", 400, "bad_client_secret");
+  const server = googleSetup();
+  if (server.configured && server.clientId === clientId && serverClientOwner(db) !== accountId) {
+    throw new UserFacingError("That's the Google setup of your other account. Each Gmail needs its own: create it while signed in to Google as this account.", 400, "client_in_use");
+  }
+  for (const other of listGoogleAccounts(db)) {
+    if (other.id !== accountId && ownClient(db, other.id)?.clientId === clientId) throw new UserFacingError(`That setup already belongs to ${other.email ?? other.label}. Each Gmail needs its own.`, 400, "client_in_use");
+  }
+  try {
+    putSecret(db, clientKey(accountId), JSON.stringify({ clientId, clientSecret, savedAt: clockIso() }), "credential");
+  } catch (e) {
+    if (e instanceof SecretUnavailableError) throw new UserFacingError(e.message, 409, "no_encryption_key");
+    throw e;
+  }
+  tokens.delete(accountId);
+  db.prepare("UPDATE connected_accounts SET last_error = NULL, updated_at = ? WHERE id = ?").run(clockIso(), accountId);
+  logActivity(db, "user", "account.google_setup_saved", accountId, {}, acc.spaceId); // never the values
+}
+
+/** Removes an account's own setup (it can be entered again). Not while connected. */
+export function clearAccountClient(db: DB, accountId: string) {
+  const acc = googleAccount(db, accountId);
+  if (!acc) throw new UserFacingError("That account doesn't exist.", 404, "not_found");
+  if (acc.status === "connected") throw new UserFacingError("Disconnect this account before changing its Google setup.", 409, "still_connected");
+  deleteSecret(db, clientKey(accountId));
+  logActivity(db, "user", "account.google_setup_removed", accountId, {}, acc.spaceId);
+}
+
+export function renameAccount(db: DB, accountId: string, label: string) {
+  const acc = googleAccount(db, accountId);
+  if (!acc) throw new UserFacingError("That account doesn't exist.", 404, "not_found");
+  const clean = label.replace(/[\r\n\t<>]+/g, " ").trim().slice(0, 40);
+  db.prepare("UPDATE connected_accounts SET label = ?, updated_at = ? WHERE id = ?").run(clean || acc.email || acc.label, clockIso(), accountId);
+}
+
+/** A short name for an account in chat and lists: its own name if you gave one, else its address. */
+export const accountName = (a: { label: string; email: string | null }) => (a.label && a.label !== a.email ? a.label : (a.email ?? a.label));
+
 // ---------- connect ----------
 
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -107,9 +217,7 @@ export function startConnect(
   db: DB,
   input: { accountId?: string; spaceId?: string; expectedEmail?: string; label?: string },
   sessionId: string | null,
-): { url: string; accountId: string } {
-  const setup = googleSetup();
-  if (!setup.configured) throw new UserFacingError("Google sign-in isn't set up on the server yet.", 409, "google_not_configured", setup.problems);
+): { url: string; accountId: string } | { url: null; accountId: string; needsSetup: true } {
   const rec = recoveryStatus(db);
   if (!rec.ready) throw new UserFacingError("Finish the safety checks first.", 409, "recovery_not_ready", rec.missing);
 
@@ -135,6 +243,9 @@ export function startConnect(
     ).run(accountId, (input.label?.trim() || email).slice(0, 80), email, space.id, now, now, email);
     logActivity(db, "user", "account.added", accountId, { kind: "google_personal" }, space.id);
   }
+
+  const setup = clientFor(db, accountId);
+  if (!setup) return { url: null, accountId, needsSetup: true };
 
   const state = b64url(randomBytes(32));
   const verifier = b64url(randomBytes(48));
@@ -218,7 +329,8 @@ export async function finishConnect(db: DB, q: { code?: string; state?: string; 
   const acc = googleAccount(db, accountId);
   if (!acc) return { ok: false, reason: "no_account", message: "That account was removed while you were signing in." };
 
-  const setup = googleSetup();
+  const setup = clientFor(db, accountId);
+  if (!setup) return fail("no_setup", "This account's Google setup was removed while you were signing in. Add it again on the account's card.");
   let tok: Record<string, any>;
   try {
     const res = await googleFetch(endpoints().token, {
@@ -230,7 +342,7 @@ export async function finishConnect(db: DB, q: { code?: string; state?: string; 
     tok = (await res.json().catch(() => ({}))) as Record<string, any>;
     if (!res.ok) {
       const why = String(tok.error ?? res.status);
-      return fail("token_exchange", why === "invalid_client" ? "Google didn't accept Nikki's client details. Check GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Railway." : why === "redirect_uri_mismatch" ? "The redirect address in Google Cloud doesn't match Nikki's. Check it's exactly the one shown in Nikki." : `Google refused the sign-in code (${why.slice(0, 40)}).`);
+      return fail("token_exchange", why === "invalid_client" ? setup.source === "own" ? "Google didn't accept this account's Client ID and Secret. Enter them again on the account's card, copied from Google's screen." : "Google didn't accept Nikki's client details. Check GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Railway." : why === "redirect_uri_mismatch" ? "The redirect address in Google Cloud doesn't match Nikki's. Check it's exactly the one shown in Nikki." : `Google refused the sign-in code (${why.slice(0, 40)}).`);
     }
   } catch {
     return fail("network", "Couldn't reach Google to finish signing in. Try again.");
@@ -316,7 +428,11 @@ export async function accessToken(db: DB, accountId: string, force = false): Pro
     if (!raw) throw new GoogleError("This account isn't connected.", "auth", 401);
     const { refreshToken } = parse<{ refreshToken?: string }>(raw, {});
     if (!refreshToken) throw new GoogleError("This account isn't connected.", "auth", 401);
-    const setup = googleSetup();
+    const setup = clientFor(db, accountId);
+    if (!setup) {
+      await markNeedsReconnect(db, accountId, "This account's Google setup is missing. Add it again on the account's card, then sign in again.");
+      throw new GoogleError("This account's Google setup is missing.", "auth", 401);
+    }
     let res: Response;
     try {
       res = await googleFetch(endpoints().token, {
@@ -402,6 +518,7 @@ export function removeGoogleAccount(db: DB, accountId: string, rebuild: (dates: 
   if (acc.status !== "revoked" && acc.status !== "not_connected") throw new UserFacingError("Disconnect the account first.", 409, "still_connected");
   purgeGoogleData(db, accountId, rebuild);
   deleteSecret(db, `account:${accountId}`);
+  deleteSecret(db, clientKey(accountId));
   db.prepare("DELETE FROM connected_accounts WHERE id = ?").run(accountId);
   logActivity(db, "user", "account.removed", accountId, {}, acc.spaceId);
 }

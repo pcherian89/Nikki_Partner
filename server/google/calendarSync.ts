@@ -62,9 +62,20 @@ export async function refreshCalendarList(db: DB, acc: GoogleAccount): Promise<C
   }
   const before = new Map(acc.calendars.map((c) => [c.id, c]));
   const email = (acc.email ?? "").toLowerCase();
+  // A calendar shared between your accounts is read once, through the account that has it as its own (else the one
+  // connected first), so its events never appear twice.
+  const others = usableAccounts(db, "calendar").filter((o) => o.id !== acc.id);
+  const readElsewhere = (id: string) => {
+    const lower = id.toLowerCase();
+    const owner = others.find((o) => (o.email ?? "").toLowerCase() === lower);
+    if (owner) return owner;
+    if (lower === email) return undefined;
+    return others.find((o) => o.createdAt < acc.createdAt && o.calendars.some((x) => x.id === id && x.selected));
+  };
   const next: CalendarEntry[] = items.map((c) => {
     const primary = c.id.toLowerCase() === email;
-    const skipped = skipReason(c);
+    const dup = readElsewhere(c.id);
+    const skipped = skipReason(c) ?? (dup ? `Already read through ${dup.email ?? dup.label}, so it isn't shown twice.` : undefined);
     const prev = before.get(c.id);
     return { id: c.id, name: (c.summary || c.id).slice(0, 80), primary, selected: !skipped && (prev ? prev.selected : primary), ...(skipped ? { skippedReason: skipped } : {}) };
   });

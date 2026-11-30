@@ -437,7 +437,56 @@ test("if Google Calendar isn't available, the calendar link keeps working, Gmail
 
 test("a second account keeps its own identity, token, permissions and data, and disconnecting it leaves the first alone", async () => {
   google.claims = { sub: "g-222", email: "second.test@gmail.com", email_verified: true, name: "Second Test" };
-  const c2 = await connect("second.test@gmail.com");
+  // Google's Personal-mode setup works only for the account that made it: the second Gmail needs its own first.
+  const first = await api("POST", "/api/google/connect", { expectedEmail: "second.test@gmail.com", spaceId: "personal" });
+  assert.equal(first.status, 200);
+  assert.equal(first.json.url, null);
+  assert.equal(first.json.needsSetup, true);
+  const id2 = first.json.accountId as string;
+  assert.equal(accounts.googleAccount(db(), id2)!.oauth.source, "missing");
+  assert.equal(accounts.googleAccount(db(), accountId)!.oauth.source, "server", "the first account keeps the server's setup");
+  // Wrong or borrowed setups are refused, and nothing is stored.
+  assert.equal((await api("PUT", `/api/google/accounts/${id2}/setup`, { clientId: "not-a-client", clientSecret: "GOCSPX-abcdefghijk" })).status, 400);
+  assert.equal((await api("PUT", `/api/google/accounts/${id2}/setup`, { clientId: "123-abc.apps.googleusercontent.com", clientSecret: "GOCSPX-abcdefghijk" })).status, 400);
+  assert.equal((await api("PUT", `/api/google/accounts/${id2}/setup`, { clientId: "987654321-secondclientabc.apps.googleusercontent.com", clientSecret: "short" })).status, 400);
+  assert.ok(!db().prepare("SELECT 1 FROM secrets WHERE key = ?").get(`google_client:${id2}`));
+  assert.equal((await api("PUT", `/api/google/accounts/${id2}/setup`, { clientId: "987654321-secondclientabc.apps.googleusercontent.com", clientSecret: "GOCSPX-second-SECRET" }, "demo")).status, 403);
+  const saved = await api("PUT", `/api/google/accounts/${id2}/setup`, { clientId: "987654321-secondclientabc.apps.googleusercontent.com", clientSecret: "GOCSPX-second-SECRET" });
+  assert.equal(saved.status, 200, JSON.stringify(saved.json));
+  assert.ok(!JSON.stringify(saved.json).includes("GOCSPX-second-SECRET"), "the secret never goes back to the browser");
+  const sealed = (db().prepare("SELECT value FROM secrets WHERE key = ?").get(`google_client:${id2}`) as { value: string }).value;
+  assert.ok(!sealed.includes("GOCSPX-second-SECRET"), "sealed at rest");
+  const row2 = saved.json.accounts.find((a: any) => a.id === id2);
+  assert.deepEqual(row2.oauth, { source: "own", clientHint: "…entabc" });
+  // Signing in now uses the second account's own setup, never the first one's.
+  const start2 = await api("POST", "/api/google/connect", { accountId: id2 });
+  const u2 = new URL(start2.json.url);
+  assert.equal(u2.searchParams.get("client_id"), "987654321-secondclientabc.apps.googleusercontent.com");
+  assert.equal(u2.searchParams.get("login_hint"), "second.test@gmail.com");
+  const nTok = google.tokenBodies.length;
+  await api("GET", `/oauth/google/callback?code=4/abc&state=${encodeURIComponent(u2.searchParams.get("state")!)}`);
+  const exch2 = google.tokenBodies.slice(nTok).find((p) => p.get("grant_type") === "authorization_code")!;
+  assert.equal(exch2.get("client_id"), "987654321-secondclientabc.apps.googleusercontent.com");
+  assert.equal(exch2.get("client_secret"), "GOCSPX-second-SECRET");
+  const c2 = { accountId: id2 };
+  assert.equal(accounts.googleAccount(db(), id2)!.status, "connected");
+  // While connected, its setup can't be swapped underneath it.
+  assert.equal((await api("PUT", `/api/google/accounts/${id2}/setup`, { clientId: "987654321-anotherclient12.apps.googleusercontent.com", clientSecret: "GOCSPX-other-SECRET" })).status, 409);
+  // Each account refreshes with its own setup.
+  const nRef = google.tokenBodies.length;
+  await accounts.accessToken(db(), id2, true);
+  await accounts.accessToken(db(), accountId, true);
+  const refs = google.tokenBodies.slice(nRef).filter((p) => p.get("grant_type") === "refresh_token").map((p) => p.get("client_id"));
+  assert.deepEqual(refs, ["987654321-secondclientabc.apps.googleusercontent.com", "123-abc.apps.googleusercontent.com"]);
+  // A name you choose shows in results; narrowing to one account by name.
+  await api("PATCH", `/api/google/accounts/${id2}`, { label: "Revivo" });
+  assert.equal(accounts.googleAccount(db(), id2)!.label, "Revivo");
+  const { pickAccounts } = await import("../google/chat.js");
+  const both = accounts.usableAccounts(db(), "gmail");
+  assert.deepEqual(pickAccounts(both, "revivo")?.map((a) => a.id), [id2]);
+  assert.deepEqual(pickAccounts(both, "pothen.test@gmail.com")?.map((a) => a.id), [accountId]);
+  assert.equal(pickAccounts(both, "both accounts")?.length, 2);
+  assert.equal(pickAccounts(both, "avagama"), null, "never guesses an account you don't have");
   const a1 = accounts.googleAccount(db(), accountId)!;
   const a2 = accounts.googleAccount(db(), c2.accountId)!;
   assert.notEqual(a1.id, a2.id);
@@ -450,10 +499,27 @@ test("a second account keeps its own identity, token, permissions and data, and 
   const mail = await api("POST", "/api/messages", { text: "Show me my emails." });
   const g = mail.json.state.messages.at(-1).meta.google;
   assert.deepEqual(new Set(g.items.map((i: any) => i.accountEmail)), new Set(["pothen.test@gmail.com", "second.test@gmail.com"]), "each result says which account it came from");
+  assert.ok(g.items.some((i: any) => i.accountName === "Revivo") && g.items.some((i: any) => i.accountName === "pothen.test@gmail.com"), "labelled by the name you gave");
+  assert.match(mail.json.state.messages.at(-1).text, /all your accounts/);
   // The same Google account can't be added twice.
   google.claims = { sub: "g-111", email: "pothen.test@gmail.com", email_verified: true, name: "Pothen Test" };
   const dup = await api("POST", "/api/google/connect", { expectedEmail: "pothen.test@gmail.com", spaceId: "personal" });
   assert.notEqual(dup.status, 200);
+  // A calendar both accounts can see is read once, through the account it belongs to.
+  await accounts.googleAccount(db(), a1.id); // first account already synced
+  const synced = await api("POST", `/api/google/accounts/${a2.id}/sync`, {});
+  assert.equal(synced.status, 200);
+  const cal2 = accounts.googleAccount(db(), a2.id)!.calendars.find((c) => c.id === "pothen.test@gmail.com");
+  assert.ok(cal2 && !cal2.selected && /Already read through pothen\.test@gmail\.com/.test(cal2.skippedReason ?? ""), JSON.stringify(cal2));
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM google_events WHERE account_id = ? AND calendar_id = 'pothen.test@gmail.com'").get(a2.id) as { n: number }).n, 0, "not copied twice");
+  // One account losing its sign-in (a password change) doesn't stop the other.
+  await accounts.markNeedsReconnect(db(), a2.id, "Google ended Nikki's access (the sign-in expired or was removed).");
+  const one = await api("POST", "/api/messages", { text: "Show me my emails." });
+  const g1 = one.json.state.messages.at(-1).meta.google;
+  assert.equal(g1.kind, "email");
+  assert.ok(g1.items.length > 0 && g1.items.every((i: any) => i.accountId === a1.id));
+  assert.equal(accounts.googleAccount(db(), a1.id)!.status, "connected");
+  db().prepare("UPDATE connected_accounts SET status = 'connected' WHERE id = ?").run(a2.id); // as after "Sign in again"
   const googleMeetings = () => (db().prepare("SELECT COUNT(*) AS n FROM meetings WHERE feed_id LIKE ?").get(`google:${a1.id}:%`) as { n: number }).n;
   const before = googleMeetings();
   assert.ok(before > 0);
@@ -462,7 +528,11 @@ test("a second account keeps its own identity, token, permissions and data, and 
   assert.equal(accounts.googleAccount(db(), a1.id)!.status, "connected");
   assert.ok(db().prepare("SELECT 1 FROM secrets WHERE key = ?").get(`account:${a1.id}`), "first account's token kept");
   assert.equal(googleMeetings(), before, "first account's calendar copy kept");
+  // Removing the second account's entry deletes its own setup too, and nothing of the first account's.
   await api("DELETE", `/api/google/accounts/${a2.id}`);
+  assert.ok(!db().prepare("SELECT 1 FROM secrets WHERE key = ?").get(`google_client:${a2.id}`));
+  assert.ok(db().prepare("SELECT 1 FROM secrets WHERE key = ?").get(`account:${a1.id}`));
+  assert.equal(accounts.googleAccount(db(), a1.id)!.oauth.source, "server");
 });
 
 test("Nikki agrees a protocol version Google accepts, with or without Google's list of supported versions", async () => {

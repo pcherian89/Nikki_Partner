@@ -98,7 +98,7 @@ export function EmailDraftView({ draft, link }: { draft: Any; link?: string }) {
   };
   return (
     <div className="email-ai">
-      <p className="small muted">To: {draft.to} · {draft.subject}</p>
+      <p className="small muted">{draft.from && <>From: {draft.from} · </>}To: {draft.to} · {draft.subject}</p>
       <textarea className="email-draft" aria-label="Draft reply" value={body} rows={Math.min(16, Math.max(6, body.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 34)), 1)))} onChange={(e) => setBody(e.target.value)} />
       <div className="row gap wrap">
         <button className="btn small primary" onClick={copy}>{copied ? "Copied ✓" : "Copy the draft"}</button>

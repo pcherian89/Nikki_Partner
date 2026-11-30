@@ -181,6 +181,12 @@ Saving variables makes Railway redeploy Nikki (about a minute). Your data is on 
 **Back in Nikki:** Context → Accounts → Add a Google account → enter the Gmail address → Continue to Google → choose
 the account → allow Gmail (read) and Calendar (read). You come back to Nikki, connected.
 
+**More personal Gmail accounts:** Google's Personal-mode setup works only for the account that created it, so each
+extra Gmail gets its own. Context → Accounts → Add a Google account → enter the address → Continue. The account's
+card then shows the steps above (signed in to Google as that account) and two boxes for its Client ID and Client
+Secret, which are sealed with the server key. No Railway change or redeploy is needed. The first account keeps using
+GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET. Each account signs in, refreshes and fails on its own.
+
 **To disconnect:** Context → Accounts → Disconnect. Also possible from Google: myaccount.google.com → Security →
 Your connections to third-party apps → Nikki → Delete all connections.
 

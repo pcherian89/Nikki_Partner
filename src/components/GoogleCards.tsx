@@ -38,6 +38,7 @@ export function GoogleCard({ g, tz, actions }: { g: Any; tz: string; actions: Ap
                       {i.sender}
                     </strong>
                     <span className="g-sub">{i.subject}</span>
+                    {i.accountName && <span className="g-acct small muted">{i.accountName}</span>}
                   </span>
                   <span className="g-when muted">{fmtMailDate(i.date, tz)}</span>
                 </button>
