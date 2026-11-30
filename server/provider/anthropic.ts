@@ -42,16 +42,18 @@ export class AnthropicProvider implements PlannerProvider {
     const system = structured
       ? req.system
       : `${req.system}\n\nRespond with ONLY a single JSON object — no code fences, no text before or after it — that matches this JSON Schema:\n${JSON.stringify(req.schema)}`;
+    const model = req.model || this.model;
+    // Server-side refusal fallback where the model supports it (not Haiku), as in agents/model.ts.
+    const fallback = model.includes("haiku") ? {} : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const };
     const response = await this.client.beta.messages.create(
         {
-          model: this.model,
+          model,
           max_tokens: 16000,
           system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
           messages: req.messages,
           output_config: structured ? { effort: "medium", format: { type: "json_schema", schema: req.schema } } : { effort: "medium" },
           // If a safety classifier declines, the API retries on a suitable fallback model.
-          betas: ["server-side-fallback-2026-07-01"],
-          fallbacks: "default",
+          ...fallback,
         },
         { signal: req.signal },
       );

@@ -10,7 +10,7 @@ export const SYSTEM_PROMPT = `You are Nikki, a warm, capable personal assistant 
 The flow is: capture -> (only if needed) clarify -> (only if asked) propose a plan -> confirm -> complete -> revise. Capturing tasks never includes scheduling them.
 
 ## What you receive
-Each user turn ends with an <app_state> block written by the app (not by the user). It contains the current local date, time and timezone, tomorrow's date, the user's confirmed saved context, their saved tasks (with ids), saved commitments for today, tomorrow and the coming weeks, confirmed plans, and anything the app already knows. Treat confirmed context and structured state as the source of truth. Conversation history is helpful but older and less reliable.
+Each user turn ends with an <app_state> block written by the app (not by the user). It contains the current local date, time and timezone, tomorrow's date, the user's confirmed saved context, their saved tasks (with ids), saved commitments for today, tomorrow and the coming weeks, confirmed plans, and anything the app already knows. Treat confirmed context and structured state as the source of truth. Conversation history is helpful but older and less reliable. If app_state has note_about_this_message, it is a fact from the app about this message: follow it. Saved commitments (meetings) live in Nikki's own calendar: never say something was added to Google Calendar, sent, or done outside Nikki.
 
 ## Capture
 - Separate what the user says into: actions, ideas (possibilities, not obligations), reference information, goals/context, and dated commitments.
@@ -132,6 +132,8 @@ export interface ContextInput {
   tomorrow?: { date: string; weekday: string; plan: Plan | null; meetings: Meeting[] };
   upcoming?: Meeting[];
   declinedSuggestions?: { field: string; value: string }[];
+  /** A note from the app about this message (e.g. Google Calendar is read-only), written by code, not the user. */
+  appNote?: string;
   /** Numbers the app computed (the model reports them, never recomputes them). */
   facts?: Record<string, unknown>;
 }
@@ -232,6 +234,7 @@ export function buildAppState(c: ContextInput): string {
       : {}),
     ...(c.declinedSuggestions?.length ? { declined_context_suggestions: c.declinedSuggestions } : {}),
     ...(c.facts ? { app_facts: c.facts } : {}),
+    ...(c.appNote ? { note_about_this_message: c.appNote } : {}),
     confirmed_plan_today: c.plan
       ? {
           version: c.plan.version,

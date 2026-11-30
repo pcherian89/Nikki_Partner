@@ -55,7 +55,8 @@ import type { Viewer } from "./timer.js";
 
 export { UserFacingError } from "./errors.js";
 import { answerIntent, detectIntent } from "./google/chat.js";
-import { looksLikeEmail, routeEmail } from "./google/router.js";
+import { needsUnderstanding, understandMessage } from "./understand.js";
+import { statusAnswer } from "./actionStatus.js";
 
 export interface TurnInput {
   ws: Workspace;
@@ -406,24 +407,33 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
   if (inFlight.has(ws)) throw new UserFacingError("Nikki is still working on your previous message.", 409, "busy");
   // Email and calendar look-ups ("show my latest emails", "what's on tomorrow?") are answered by the app itself, with
   // no AI and no cost. Anything else goes to the planner exactly as before. Personal workspace only.
+  let plannerNote: string | undefined;
   if (ws === "personal" && input.kind === "chat") {
     const profile = getProfile(db);
     const today = localNow(input.timezone).date;
     const patterns = () => detectIntent(input.text, today, { workStart: profile.workStart || undefined, workEnd: profile.workEnd || undefined });
-    // Stage 1B: messages about email are understood by the AI first (your own words, typos, "the second one"), and
-    // the word patterns are the backup when the AI can't be used.
+    // Understanding first: messages about email, the calendar or something Nikki did are read by the AI and sorted into
+    // what the user means (a look-up, an action, a status question, unclear, not possible). The word patterns are the
+    // backup when the AI can't be used. Status questions are answered from records, never from the conversation.
     let intent: ReturnType<typeof patterns> = null;
-    if (looksLikeEmail(db, input.text)) {
+    if (needsUnderstanding(db, input.text)) {
       inFlight.add(ws);
+      let route: Awaited<ReturnType<typeof understandMessage>> = null;
       try {
-        const routed = await routeEmail(db, input.text, today);
-        if (routed === "none") {
-          const p = patterns();
-          intent = p && !p.kind.startsWith("email") && p.kind !== "clarify" ? p : null;
-        } else intent = routed ?? patterns();
+        route = await understandMessage(db, input.text, today);
       } finally {
         inFlight.delete(ws);
       }
+      if (route?.route === "answer") intent = route.intent;
+      else if (route?.route === "status" || route?.route === "reply") {
+        const answer = route.route === "status" ? statusAnswer(db, route.subject, input.timezone, route.calendar) : { text: route.text, meta: { google: { kind: route.notice ? "notice" : "reply" } } };
+        addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+        const message = addMessage(db, { role: "assistant", text: answer.text, meta: { kind: input.kind, ...answer.meta, understood: route.category } as ChatMessage["meta"] });
+        return { message, proposal: null };
+      } else if (route?.route === "planner") {
+        plannerNote = route.note;
+        intent = null;
+      } else intent = patterns();
     } else intent = patterns();
     if (intent) {
       inFlight.add(ws);
@@ -558,6 +568,7 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
         upcoming: listMeetingsBetween(db, addDays(now.date, 2), addDays(now.date, 30)),
         declinedSuggestions: declinedForModel(db),
         facts: modelFacts(db, input.timezone, profile, tasks, input.text, weekly),
+        appNote: plannerNote,
       });
       const messages: ProviderMessage[] = boundedHistory(history);
       const last = messages[messages.length - 1];

@@ -659,7 +659,7 @@ test("Stage 1B: explains an email or drafts a reply only when asked, treats the 
     name: "fake",
     model: "claude-opus-5-5",
     generate: async (req: any) => {
-      if (req.workflow === "email_route") {
+      if (req.workflow === "understand") {
         routes.push(req);
         const msg = /Message: (.*)$/s.exec(req.messages[0].content)?.[1] ?? "";
         const answer = routeAnswers[msg];
@@ -724,7 +724,8 @@ test("Stage 1B: explains an email or drafts a reply only when asked, treats the 
     assert.equal((await api("POST", `/api/google/email/${accountId}/threads/t1abcdef/draft`, {}, "demo")).status, 403);
     // Counted in AI usage, under its own names.
     const used = db().prepare("SELECT workflow, COUNT(*) AS n FROM ai_usage WHERE workflow LIKE 'email_%' GROUP BY workflow").all() as { workflow: string; n: number }[];
-    assert.deepEqual(used.map((u) => u.workflow).sort(), ["email_draft", "email_explain", "email_route"]);
+    assert.deepEqual(used.map((u) => u.workflow).sort(), ["email_draft", "email_explain"]);
+    assert.ok((db().prepare("SELECT COUNT(*) AS n FROM ai_usage WHERE workflow = 'understand'").get() as { n: number }).n > 0, "understanding counted too");
     // The daily cap: no AI call once it's reached.
     const day = (db().prepare("SELECT day FROM ai_usage WHERE workflow = 'email_explain' LIMIT 1").get() as { day: string }).day;
     const ins = db().prepare("INSERT INTO ai_usage (id, at, month, day, workflow, agent_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, estimated, status) VALUES (?, ?, ?, ?, 'email_explain', NULL, 'x', 0, 0, 0, 0, 0, 0, 'ok')");
@@ -743,20 +744,20 @@ test("Stage 1B: explains an email or drafts a reply only when asked, treats the 
     assert.match(om.text, /Attachments: contract\.pdf/);
     assert.equal(seen.length, before, "no AI to show an email");
     // The AI reads what you mean first: a typo, and "the second one" from the list just shown.
-    const base = { gmailQuery: "", limit: 10, label: "", question: "", instruction: "" };
+    const base = { category: "information", gmailQuery: "", limit: 10, label: "", question: "", instruction: "", account: "", from: "", to: "", start: "", end: "", subject: "", reply: "" };
     await api("POST", "/api/messages", { text: "show me my emails" });
-    routeAnswers["what does y last email say"] = { ...base, action: "explain", pick: 0, gmailQuery: "in:inbox", label: "Your latest email", question: "what does my last email say" };
+    routeAnswers["what does y last email say"] = { ...base, action: "email_explain", pick: 0, gmailQuery: "in:inbox", label: "Your latest email", question: "what does my last email say" };
     const ty = await api("POST", "/api/messages", { text: "what does y last email say" });
     const tm = ty.json.state.messages.at(-1);
     assert.equal(tm.meta.google.kind, "email_explain", tm.text);
     assert.equal(tm.meta.google.threadId, "t2abcdef", "the newest email, not one from a sender called 'y'");
     assert.match(routes.at(-1).messages[0].content, /SHOWN[\s\S]*1\. Bank: Statement[\s\S]*2\. Asha Rao: Venue contract/);
     await api("POST", "/api/messages", { text: "show me my emails" });
-    routeAnswers["what about the second one"] = { ...base, action: "explain", pick: 2, label: "That email" };
+    routeAnswers["what about the second one"] = { ...base, action: "email_explain", pick: 2, label: "That email" };
     const sec = await api("POST", "/api/messages", { text: "what about the second one" });
     assert.equal(sec.json.state.messages.at(-1).meta.google.threadId, "t1abcdef", "the second email in the list");
     // Gmail matches whole words: from:(central bank) finds nothing, so Nikki tries from:centralbank and finds it.
-    routeAnswers["pull up central banks last email and draft a reply saying the amount is paid"] = { ...base, action: "draft", pick: 0, gmailQuery: "from:(central bank)", limit: 1, label: "Latest email from Central Bank", instruction: "the amount is paid" };
+    routeAnswers["pull up central banks last email and draft a reply saying the amount is paid"] = { ...base, action: "email_draft", pick: 0, gmailQuery: "from:(central bank)", limit: 1, label: "Latest email from Central Bank", instruction: "the amount is paid" };
     const cb = await api("POST", "/api/messages", { text: "pull up central banks last email and draft a reply saying the amount is paid" });
     const cm = cb.json.state.messages.at(-1);
     assert.equal(cm.meta.google.kind, "email_draft", cm.text);
@@ -767,9 +768,48 @@ test("Stage 1B: explains an email or drafts a reply only when asked, treats the 
     assert.deepEqual(broaderQueries("from:asha@example.com"), []);
     assert.deepEqual(broaderQueries("in:inbox"), []);
     // "none": not an email look-up, so the planner answers as before (no AI planner here: it says it's not set up).
-    routeAnswers["remind me to reply to the bank tomorrow"] = { ...base, action: "none", pick: 0 };
+    routeAnswers["remind me to reply to the bank tomorrow"] = { ...base, action: "planner", pick: 0 };
     const none = await api("POST", "/api/messages", { text: "remind me to reply to the bank tomorrow" });
     assert.notEqual(none.json?.state?.messages?.at(-1)?.meta?.google?.kind, "email");
+    // "Did you add it?" is a status question: answered from Nikki's records, never from the conversation.
+    const last = async () => (await api("GET", "/api/state")).json.state.messages.at(-1);
+    routeAnswers["did you add the dinner invite to my calendar?"] = { ...base, category: "action_status", action: "status", subject: "dinner invite" };
+    const st = await api("POST", "/api/messages", { text: "did you add the dinner invite to my calendar?" });
+    const sm = st.json.state.messages.at(-1);
+    assert.equal(sm.meta.google.kind, "status", sm.text);
+    assert.equal(sm.meta.understood, "action_status");
+    assert.match(sm.text, /haven't added anything about "dinner invite"/);
+    assert.match(sm.text, /can't add events to Google Calendar yet/);
+    const { createMeeting } = await import("../db.js");
+    const { localNow, addDays } = await import("../time.js");
+    createMeeting(db(), { date: addDays(localNow("Asia/Kolkata").date, 1), title: "Dinner with Nivi", start: "19:00", end: "21:00" });
+    await api("POST", "/api/messages", { text: "did you add the dinner invite to my calendar?" });
+    const sm2 = await last();
+    assert.match(sm2.text, /Dinner with Nivi \(.*7:00 PM\): saved in Nikki's calendar \(not Google Calendar\)/, sm2.text);
+    // Asking Nikki to do something it can't: an honest answer, no action.
+    routeAnswers["send it to asha"] = { ...base, category: "action_request", action: "unsupported", reply: "I can't send email" };
+    await api("POST", "/api/messages", { text: "send it to asha" });
+    assert.match((await last()).text, /^I can't send email\. I can only read your email for now: I never send/);
+    // "Add dinner tomorrow at 7": the planner is told plainly that Google Calendar is read-only.
+    routeAnswers["add dinner tomorrow at 7 to my calendar"] = { ...base, category: "action_request", action: "calendar_add" };
+    const plannerCalls = seen.length;
+    await api("POST", "/api/messages", { text: "add dinner tomorrow at 7 to my calendar" });
+    assert.ok(seen.length > plannerCalls, "the planner answered it");
+    assert.match(JSON.stringify(seen.at(-1).messages), /note_about_this_message[\s\S]*cannot create or change Google Calendar events yet/);
+    // The AI can read a calendar question in any wording, and its dates are checked.
+    routeAnswers["anything on my agenda fri"] = { ...base, category: "information", action: "calendar", from: "2026-12-04", to: "2026-12-04", label: "Friday" };
+    await api("POST", "/api/messages", { text: "anything on my agenda fri" });
+    const cl = await last();
+    assert.equal(cl.meta.google.kind, "calendar");
+    const { toRoute } = await import("../understand.js");
+    const c = { today: "2026-11-30", text: "x", shownCount: 0, multiAccount: false, gmail: true };
+    assert.deepEqual(toRoute({ action: "calendar", from: "garbage", to: "2027-06-01" }, c), { route: "answer", category: "information", intent: { kind: "calendar", from: "2026-11-30", to: "2026-12-31", label: "Your calendar" } });
+    assert.deepEqual((toRoute({ action: "free", from: "2026-12-01", start: "18:00", end: "09:00" }, c) as any).intent, { kind: "free", date: "2026-12-01", start: "09:00", end: "18:00", label: "That time" });
+    assert.equal((toRoute({ action: "email_explain", pick: 7 }, c) as any).intent.pick, undefined, "a pick outside the shown list is ignored");
+    assert.equal((toRoute({ action: "email_list" }, { ...c, gmail: false }) as any).route, "reply", "no Gmail: says so");
+    assert.equal(toRoute({ action: "anything else", category: "nonsense" }, c)!.route, "planner");
+    const { keywords } = await import("../actionStatus.js");
+    assert.deepEqual(keywords("Did you add the dinner invite from Nivedita to my calendar?"), ["dinner", "nivedita"]);
     // "y last email" is a typo for "my", never a sender called "y" (the word patterns, when the AI can't be used).
     assert.equal((understandIntent("what does y last email say", d) as any).query, "in:inbox");
     // Nothing to point at: "what does it say?" with no email shown goes to the planner as before.

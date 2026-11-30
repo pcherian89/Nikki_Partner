@@ -16,6 +16,8 @@ export interface ProviderRequest {
   signal?: AbortSignal;
   /** What the call is for, for AI usage tracking (defaults to "planner"). */
   workflow?: string;
+  /** Use a different model for this call (e.g. a cheaper one for understanding a message). Defaults to the planner's. */
+  model?: string;
 }
 
 export interface ProviderResult {
