@@ -200,6 +200,23 @@ CREATE TABLE IF NOT EXISTS google_events (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS google_events_account ON google_events(account_id);
+-- Stage 2: reply drafts kept in Nikki until you send them yourself (one open draft per conversation).
+CREATE TABLE IF NOT EXISTS email_drafts (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  thread_id TEXT,
+  to_addr TEXT NOT NULL DEFAULT '',
+  subject TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'draft',
+  reply_to_sender TEXT,
+  reply_to_subject TEXT,
+  gmail_link TEXT,
+  gmail_draft_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS email_drafts_account ON email_drafts(account_id);
 -- Phase 1A: how many requests Nikki made to Google each day (no content).
 CREATE TABLE IF NOT EXISTS provider_calls (
   day TEXT NOT NULL,
@@ -213,7 +230,7 @@ CREATE TABLE IF NOT EXISTS provider_calls (
 
 /** Tables cleared by "Delete my data" in addition to the planning tables. Sessions, the activity log, AI spend and
  *  system jobs are kept: they are needed for security and for the budget, and the log records ids only. */
-export const SYSTEM_WIPE_TABLES = ["notifications", "actions", "agent_runs", "job_runs", "google_events"];
+export const SYSTEM_WIPE_TABLES = ["notifications", "actions", "agent_runs", "job_runs", "google_events", "email_drafts"];
 
 /** Columns added after a table first shipped (additive only). Applied on every start; a no-op once present. */
 const ADDED_COLUMNS: [table: string, column: string, type: string][] = [
