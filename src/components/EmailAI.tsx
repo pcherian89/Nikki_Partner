@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { SendPreview } from "./SendPreview";
 import { api, ApiError } from "../api";
 import type { AppActions } from "../App";
 import { GoogleApproval } from "./GoogleCards";
@@ -119,7 +120,7 @@ export function EmailDraftView({ draft, link, onChange }: { draft: Any; link?: s
   const timer = useRef<number | undefined>(undefined);
   const latest = useRef(body);
   // Release 3: sending, only where you allowed it. First a confirmation with exactly what goes, then your tap.
-  const [sending, setSending] = useState<{ action: Any; summary: Any } | null>(null);
+  const [sending, setSending] = useState<{ action: Any; summary: Any; preview?: Any } | null>(null);
   const [sent, setSent] = useState<Any | null>(null);
   const { run, modal } = useStepUp();
   const id = draft.draftId ?? draft.id;
@@ -305,19 +306,8 @@ export function EmailDraftView({ draft, link, onChange }: { draft: Any; link?: s
       {sending && (
         <div className="send-confirm" role="group" aria-label="Check before sending">
           <p className="label small">Check before sending</p>
-          <dl className="send-facts small">
-            <dt>From</dt>
-            <dd>{sending.summary.from}{sending.summary.accountLabel && sending.summary.accountLabel !== sending.summary.from ? ` (${sending.summary.accountLabel})` : ""}</dd>
-            <dt>To</dt>
-            <dd>{sending.summary.to.join(", ")}</dd>
-            {sending.summary.cc.length > 0 && (<><dt>Cc</dt><dd>{sending.summary.cc.join(", ")}</dd></>)}
-            {sending.summary.bcc.length > 0 && (<><dt>Bcc</dt><dd>{sending.summary.bcc.join(", ")}</dd></>)}
-            <dt>Subject</dt>
-            <dd>{sending.summary.subject || "(no subject)"}</dd>
-            <dt>Email</dt>
-            <dd>{sending.summary.replyThreadId ? "A reply in the same conversation" : "A new email"} · {sending.summary.body.split(/\s+/).filter(Boolean).length} words · no attachments</dd>
-          </dl>
-          <p className="small muted">It goes as soon as you tap Send now and can’t be unsent. Nikki asks for your password if you haven’t entered it in the last 15 minutes.</p>
+          <SendPreview p={sending.preview ?? { ...sending.summary, reply: !!sending.summary.replyThreadId, attachments: [], replyingTo: null }} />
+          <p className="small muted">Read it through: this is exactly what goes, nothing more. It goes as soon as you tap Send now and can’t be unsent. If anything changes after this, Nikki asks you again. Nikki checks it’s you (Face ID or password) if you haven’t in the last 15 minutes.</p>
           <div className="row gap wrap">
             <button className="btn small primary" disabled={!!busy} onClick={confirmSend}>{busy === "send" ? "Sending…" : "Send now"}</button>
             <button className="btn small ghost" disabled={!!busy} onClick={() => setSending(null)}>Not now</button>

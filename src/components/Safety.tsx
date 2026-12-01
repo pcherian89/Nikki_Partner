@@ -1,4 +1,6 @@
 import { GoogleApproval } from "./GoogleCards";
+import { PasskeySection, passkeyName, useHasPasskey, verifyWithPasskey } from "./Passkeys";
+import { InboxSendPreview } from "./SendPreview";
 import { FormEvent, ReactNode, useCallback, useEffect, useState } from "react";
 import { api, ApiError, apiUpload } from "../api";
 import type { AppActions } from "../App";
@@ -90,6 +92,20 @@ function StepUpModal({ twoFactor, onDone }: { twoFactor: boolean; onDone: (ok: b
   const [pw, setPw] = useState("");
   const [code, setCode] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  const hasPasskey = useHasPasskey();
+  const [usingKey, setUsingKey] = useState(false);
+  const usePasskey = async () => {
+    setUsingKey(true);
+    setErr(null);
+    try {
+      await verifyWithPasskey();
+      onDone(true);
+    } catch (e2) {
+      setErr((e2 as Error).message);
+    } finally {
+      setUsingKey(false);
+    }
+  };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     try {
@@ -103,10 +119,18 @@ function StepUpModal({ twoFactor, onDone }: { twoFactor: boolean; onDone: (ok: b
     <div className="modal-backdrop" onClick={() => onDone(false)}>
       <form className="modal card" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
         <h2 className="h3">Confirm it’s you</h2>
-        <p className="small muted">This step is sensitive, so Nikki asks for your password again on this device. It stays confirmed for 15 minutes.</p>
+        <p className="small muted">This step is sensitive, so Nikki checks it’s you on this device. It stays confirmed for 15 minutes.</p>
+        {hasPasskey && (
+          <>
+            <button type="button" className="btn primary" disabled={usingKey} onClick={usePasskey}>
+              {usingKey ? "Waiting…" : `Use ${passkeyName()}`}
+            </button>
+            <p className="small muted">Or type your password:</p>
+          </>
+        )}
         <label className="field">
           <span>Password</span>
-          <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoFocus autoComplete="current-password" />
+          <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoFocus={!hasPasskey} autoComplete="current-password" />
         </label>
         {twoFactor && (
           <label className="field">
@@ -116,7 +140,7 @@ function StepUpModal({ twoFactor, onDone }: { twoFactor: boolean; onDone: (ok: b
         )}
         {err && <p className="error-text">{err}</p>}
         <div className="row gap">
-          <button className="btn primary" disabled={!pw}>
+          <button className={`btn ${hasPasskey ? "" : "primary"}`} disabled={!pw}>
             Confirm
           </button>
           <button type="button" className="btn ghost" onClick={() => onDone(false)}>
@@ -175,7 +199,7 @@ export function SafetySections({ actions }: { actions: AppActions }) {
       {modal}
       <HandlingCard ov={ov} call={call} actions={actions} />
       <BudgetCard ov={ov} call={call} />
-      <SecurityCard ov={ov} call={call} />
+      <SecurityCard ov={ov} call={call} run={run} toast={actions.toast} />
     </>
   );
 }
@@ -455,7 +479,7 @@ export function NotificationChoices({ toast }: { toast: AppActions["toast"] }) {
   );
 }
 
-function SecurityCard({ ov, call }: { ov: Any; call: Call }) {
+function SecurityCard({ ov, call, run, toast }: { ov: Any; call: Call; run: <T>(fn: () => Promise<T>) => Promise<T>; toast: (t: { text: string; tone?: "error" }) => void }) {
   const s = ov.security;
   const [setup, setSetup] = useState<{ secret: string; uri: string } | null>(null);
   const [code, setCode] = useState("");
@@ -514,6 +538,12 @@ function SecurityCard({ ov, call }: { ov: Any; call: Call }) {
           </button>
         )}
       </More>
+
+      {s.passwordSet && (
+        <More title="Face ID for approvals" hint="optional">
+          <PasskeySection run={run} toast={toast} />
+        </More>
+      )}
 
       <More title="Two-step sign-in" hint={s.twoFactor ? "on" : "off"}>
         {!s.twoFactor && !setup && (
@@ -1025,7 +1055,11 @@ function ApprovalCard({ a, focused, act }: { a: Any; focused: boolean; act: Act 
       {!editing ? (
         <>
           <h2 className="approval-title">{p.title ?? a.title}</h2>
-          {(p.date || p.estimateMinutes || p.body) && (
+          {a.kind === "google.email_send" ? (
+            <InboxSendPreview id={a.id} />
+          ) : a.details ? (
+            <p className="small approval-details">{a.details}</p>
+          ) : (p.date || p.estimateMinutes || p.body) && (
             <p className="approval-when">
               {p.date ? fmtLocal(p.date, p.time) : p.estimateMinutes ? `About ${p.estimateMinutes} minutes` : p.body}
             </p>

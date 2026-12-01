@@ -84,6 +84,61 @@ export function describeChange(db: DB, c: CalChange): string {
   return `Change “${b?.summary ?? c.summary}” in Google Calendar (${where}): ${parts.join(", ") || "update it"}${guests}.`;
 }
 
+/** Readable time-zone name, e.g. "India Standard Time". */
+export function tzName(tz: string): string {
+  try {
+    const part = new Intl.DateTimeFormat("en-GB", { timeZone: tz, timeZoneName: "long" }).formatToParts(new Date()).find((x) => x.type === "timeZoneName")?.value;
+    return part ? `${part} (${tz})` : tz;
+  } catch {
+    return tz;
+  }
+}
+const longDate = (date: string, today: string) => {
+  const d = new Date(`${date}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+  return date === today ? `${d} (today)` : date === addDays(today, 1) ? `${d} (tomorrow)` : d;
+};
+const lengthText = (start: string, end: string) => {
+  const m = toMinutes(end) - toMinutes(start);
+  const hrs = Math.floor(m / 60);
+  const min = m % 60;
+  return [hrs ? `${hrs} hour${hrs === 1 ? "" : "s"}` : "", min ? `${min} minutes` : ""].filter(Boolean).join(" ");
+};
+
+/**
+ * Every detail of a calendar change, one per line, for the message you approve: the event, which calendar, the date,
+ * the time with its time zone, how long, repeats, place, guests and whether Google emails anyone.
+ */
+export function changeDetails(db: DB, c: CalChange): string {
+  const acc = googleAccount(db, c.accountId);
+  const today = localNow(c.tz).date;
+  const main = !c.calendarId || c.calendarId === "primary" || c.calendarId === acc?.email;
+  const lines: string[] = [];
+  lines.push(`Event: ${c.op === "update" && c.before && c.before.summary !== c.summary ? `${c.before.summary} → ${c.summary}` : c.summary}`);
+  lines.push(`Calendar: ${acc ? accountName(acc) : "your calendar"}${acc?.email && acc.email !== accountName(acc) ? ` (${acc.email})` : ""}, ${main ? "main calendar" : c.calendarId}`);
+  const slot = (x: { date: string; start: string | null; end: string | null }, allDay: boolean) =>
+    allDay || !x.start || !x.end ? `${longDate(x.date, today)}, all day` : `${longDate(x.date, today)}, ${h12(x.start)}–${h12(x.end)}`;
+  const b = c.before;
+  const moved = c.op === "update" && b && (b.date !== c.date || b.start !== c.start || b.end !== c.end);
+  if (c.op === "delete") lines.push(`When: ${slot(b ?? c, c.allDay)}`);
+  else if (moved) {
+    lines.push(`Was: ${slot(b!, !b!.start)}`);
+    lines.push(`Now: ${slot(c, c.allDay)}`);
+  } else lines.push(`When: ${slot(c, c.allDay)}`);
+  if (!c.allDay && c.start && c.end && c.op !== "delete") {
+    lines.push(`Time zone: ${tzName(c.tz)}`);
+    lines.push(`Length: ${lengthText(c.start, c.end)}`);
+  }
+  if (c.recurrence) lines.push(`Repeats: ${plainRule(c.recurrence)}`);
+  if (c.location) lines.push(`Place: ${c.location}`);
+  if (c.op !== "delete") lines.push(`Guests: ${c.attendees.length ? c.attendees.join(", ") + (c.op === "update" ? " (added)" : "") : c.op === "update" ? "unchanged" : "none"}`);
+  lines.push(
+    c.attendees.length
+      ? `Emails: Google emails ${c.op === "update" ? "the event's guests" : "an invitation to " + c.attendees.join(", ")}.`
+      : `Emails: none. Google won't email anyone about this${c.op === "create" ? "" : ", including any guests already on the event"}.`,
+  );
+  return lines.join("\n");
+}
+
 export function plainRule(rule: string): string {
   const f = /FREQ=(\w+)/.exec(rule)?.[1];
   const days = /BYDAY=([\w,]+)/.exec(rule)?.[1];
@@ -300,6 +355,7 @@ registerActionHandler<CalChange>({
   noun: "Calendar",
   approveLabel: "Yes, do it",
   consequence: "Changes only this event in your Google Calendar. Nobody else is emailed.",
+  details: (db, c) => changeDetails(db, c),
   level: "change",
 });
 
@@ -310,6 +366,7 @@ registerActionHandler<CalChange>({
   noun: "Calendar invitation",
   approveLabel: "Yes, send the invitation",
   consequence: "Changes this event in your Google Calendar, and Google emails the guests listed.",
+  details: (db, c) => changeDetails(db, c),
   level: "consequential",
 });
 

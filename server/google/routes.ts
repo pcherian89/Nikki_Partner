@@ -18,10 +18,10 @@ import { accessToken } from "./accounts.js";
 import { deleteDraft, listDrafts, restoreVersion, updateDraft } from "./drafts.js";
 import { saveToGmail, stopGmailDrafts } from "./gmailDrafts.js";
 import { stopCalendarEdit } from "./calendarWrite.js";
-import { proposeSend, setSending } from "./emailSend.js";
+import { proposeSend, sendPreview, setSending, type EmailSend } from "./emailSend.js";
 import { draftReply, EMAIL_AI_DAILY_LIMIT, emailAiCallsToday, explainEmail, forgetUnderstandCache, REWRITE_STYLES, rewriteDraft } from "./understand.js";
 import { confirmKeySaved, recoveryStatus, runRestoreCheck } from "./recovery.js";
-import { actionForApproval, failWaiting, finishWaiting } from "../system/actions.js";
+import { actionForApproval, failWaiting, finishWaiting, getAction } from "../system/actions.js";
 
 /** Stage 1A routes. Everything under /api needs sign-in; only the Google callback (/oauth/google/callback) doesn't,
  *  and it is protected by a single-use, 10-minute state tied to the signed-in device that started it. */
@@ -276,10 +276,18 @@ googleRouter.post("/api/google/accounts/:id/stop-calendar-edit", h((req, res) =>
 
 // Release 3: sending. Step 1 shows exactly what would be sent (one action, nothing sent yet). Step 2 is your tap on
 // "Send now", which goes through the normal approval (/api/system/actions/:id/approve), with a password check.
-googleRouter.post("/api/email-drafts/:id/send", h((req, res) => {
+googleRouter.post("/api/email-drafts/:id/send", h(async (req, res) => {
   personalOnly(req);
   const r = proposeSend(db(), String(req.params.id));
-  res.json({ action: { id: r.action.id, paramsHash: r.action.paramsHash, status: r.action.status, title: r.action.title }, summary: { ...r.summary, accountLabel: r.accountLabel } });
+  res.json({ action: { id: r.action.id, paramsHash: r.action.paramsHash, status: r.action.status, title: r.action.title }, summary: { ...r.summary, accountLabel: r.accountLabel }, preview: await sendPreview(db(), r.summary) });
+}));
+
+/** The full email behind a "Send now" card in the chat (exactly what was approved for sending, nothing summarised). */
+googleRouter.get("/api/google/send-preview/:actionId", h(async (req, res) => {
+  personalOnly(req);
+  const a = getAction(db(), String(req.params.actionId));
+  if (!a || a.kind !== "google.email_send") throw new UserFacingError("That email is no longer waiting to be sent.", 404, "not_found");
+  res.json({ preview: await sendPreview(db(), a.params as unknown as EmailSend) });
 }));
 
 googleRouter.post("/api/google/accounts/:id/sending", h((req, res) => {

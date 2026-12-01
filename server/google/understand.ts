@@ -77,13 +77,16 @@ const neutral = (s: string) => s.replace(/<\/?email[^>]*>/gi, "");
 async function load(db: DB, accountId: string, threadId: string) {
   const c = await getConversation(db, accountId, threadId);
   const last = c.messages.at(-1);
+  // Reply to the person who wrote to you most recently, not whoever started the conversation, and never to yourself.
+  const you = (c.account.email ?? "").toLowerCase();
+  const them = c.messages.findLast((m) => (m.senderEmail ?? "").toLowerCase() !== you);
   const ref: ThreadRef = {
     accountId,
     accountEmail: c.account.email,
     threadId,
     subject: c.subject,
-    sender: c.messages.find((m) => m.senderEmail !== c.account.email)?.sender ?? last?.sender ?? "",
-    senderEmail: c.messages.find((m) => m.senderEmail !== c.account.email)?.senderEmail ?? last?.senderEmail ?? null,
+    sender: them?.sender ?? last?.sender ?? "",
+    senderEmail: them?.senderEmail ?? last?.senderEmail ?? null,
     link: c.link,
   };
   // Newest messages matter most: keep the latest in full and cut older ones first.

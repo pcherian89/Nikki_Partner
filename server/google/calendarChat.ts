@@ -3,7 +3,7 @@ import { UserFacingError } from "../errors.js";
 import { addDays, fromMinutes, localNow, toMinutes, weekdayOf } from "../time.js";
 import { accountName, googleAccount, usableAccounts } from "./accounts.js";
 import { eventsBetween } from "./calendarSync.js";
-import { clashes, editableAccounts, freeSlots, pickAccount, proposeCalendarChange, sameEventExists, type CalChange } from "./calendarWrite.js";
+import { changeDetails, clashes, editableAccounts, freeSlots, pickAccount, proposeCalendarChange, sameEventExists, type CalChange } from "./calendarWrite.js";
 import { ask } from "./understand.js";
 
 /**
@@ -222,7 +222,7 @@ function card(db: DB, change: CalChange, extra: string): CalendarReply {
   const clashText = clash.length ? ` Heads up: it overlaps ${clash.map((x) => `“${x.title}” (${h12(x.start)}–${h12(x.end)})`).join(" and ")}.` : "";
   const ask = change.attendees.length ? " Tap “Yes, send the invitation” to go ahead." : " Shall I go ahead?";
   return {
-    text: `${text}${clashText}${extra ? ` ${extra}` : ""}${ask}`,
+    text: `${text}\n\n${changeDetails(db, change)}${clashText ? `\n\n${clashText.trim()}` : ""}${extra ? `\n\n${extra}` : ""}\n\n${ask.trim()}`,
     meta: {
       understood: "action_request",
       calendarAction: { id: action.id, paramsHash: action.paramsHash, status: action.status, approveLabel: change.attendees.length ? "Yes, send the invitation" : change.op === "delete" ? "Yes, cancel it" : change.op === "update" ? "Yes, change it" : "Yes, add it", consequential: action.level === "consequential" },

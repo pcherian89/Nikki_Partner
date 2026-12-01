@@ -22,6 +22,8 @@ Object.assign(process.env, {
   PORT: "5199",
   NODE_ENV: "production",
 });
+// PREVIEW_PASSWORD=… shows the password screens (Face ID for approvals); the example data is still all made up.
+if (process.env.PREVIEW_PASSWORD) process.env.APP_PASSWORD = process.env.PREVIEW_PASSWORD;
 
 const { app } = await import("../server/index.js");
 const { getDb, createTask, saveProfile, getProfile } = (await import("../server/db.js")) as any;
@@ -161,8 +163,13 @@ const db = getDb("personal");
 await bootstrapSystem(db);
 const server = app.listen(5199);
 const base = "http://localhost:5199";
+let cookie = "";
+if (process.env.APP_PASSWORD) {
+  const r = await fetch(base + "/api/auth/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: process.env.APP_PASSWORD }) });
+  cookie = (r.headers.get("set-cookie") ?? "").split(";")[0];
+}
 const api = async (method: string, url: string, body?: unknown) => {
-  const r = await fetch(base + url, { method, headers: { "content-type": "application/json", "x-workspace": "personal", "x-timezone": "Asia/Kolkata" }, body: body === undefined ? undefined : JSON.stringify(body), redirect: "manual" });
+  const r = await fetch(base + url, { method, headers: { "content-type": "application/json", "x-workspace": "personal", "x-timezone": "Asia/Kolkata", ...(cookie ? { cookie } : {}) }, body: body === undefined ? undefined : JSON.stringify(body), redirect: "manual" });
   return r.headers.get("content-type")?.includes("json") ? r.json() : r.text();
 };
 saveProfile(db, { ...getProfile(db), name: "Pothen" });
@@ -170,7 +177,7 @@ await makeBackup(db);
 await api("POST", "/api/google/recovery/check");
 await api("POST", "/api/google/recovery/key-saved", { saved: true });
 const st: any = await api("GET", "/api/google/status");
-await fetch(`${base}/api/system/backups/${st.recovery.latestBackup.file}`, { headers: { "x-workspace": "personal" } }).then((r) => r.arrayBuffer());
+await fetch(`${base}/api/system/backups/${st.recovery.latestBackup.file}`, { headers: { "x-workspace": "personal", ...(cookie ? { cookie } : {}) } }).then((r) => r.arrayBuffer());
 const start: any = await api("POST", "/api/google/connect", { expectedEmail: ME, spaceId: "personal", label: "Personal" });
 await api("GET", `/oauth/google/callback?code=x&state=${encodeURIComponent(new URL(start.url).searchParams.get("state")!)}`);
 // The preview account shows the drafts permission as given, to show Save to Gmail.

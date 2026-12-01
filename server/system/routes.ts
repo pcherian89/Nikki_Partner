@@ -23,7 +23,7 @@ import { createAgent, deleteAgent, getAgent, listAgents, setAgentEnabled, update
 import { runAgent } from "../agents/engine.js";
 import { listTools } from "../agents/tools.js";
 import { listActivity, logActivity } from "./activity.js";
-import { actionKinds, approveAction, cancelAction, editAction, executeAction, getAction, listActions, rejectAction, requeueAfterResume, resolveUncertain, snoozeAction, waitingCount, type Action } from "./actions.js";
+import { actionDetails, actionKinds, approveAction, cancelAction, editAction, executeAction, getAction, listActions, rejectAction, requeueAfterResume, resolveUncertain, snoozeAction, waitingCount, type Action } from "./actions.js";
 import { backupPath, listBackups, makeBackup } from "./backup.js";
 import { lastOffsiteCheck, restoreFromBackup, verifyBackupFile } from "./offsite.js";
 import { getBudget, saveBudget, spend } from "./budget.js";
@@ -69,7 +69,7 @@ function present(d: ReturnType<typeof db>, list: Action[]) {
   const names = new Map(listAgents(d).map((a) => [a.id, a.name]));
   return list.map((a) => {
     const k = kinds.get(a.kind);
-    return { ...a, noun: k?.noun ?? a.kind, approveLabel: k?.approveLabel ?? "Approve", consequence: k?.consequence ?? "", external: !!k?.external, agentName: a.agentId ? names.get(a.agentId) ?? "An agent" : null };
+    return { ...a, noun: k?.noun ?? a.kind, approveLabel: k?.approveLabel ?? "Approve", consequence: k?.consequence ?? "", details: actionDetails(d, a), external: !!k?.external, agentName: a.agentId ? names.get(a.agentId) ?? "An agent" : null };
   });
 }
 

@@ -75,6 +75,7 @@ import { addMemory, removeMemory, updateMemory } from "./memory.js";
 import { addDays, isValidDate, isValidTime, isValidTimeZone, localNow } from "./time.js";
 import { validateMeeting, validatePlanDraft } from "./validate.js";
 import { authRouter, requireAuth } from "./security/auth.js";
+import { passkeyRouter } from "./security/passkeys.js";
 import { loadInlineScriptHashes, sameOriginOnly, securityHeaders } from "./security/http.js";
 import { systemRouter } from "./system/routes.js";
 import { handlingRouter } from "./handlingRoutes.js";
@@ -95,6 +96,7 @@ app.use((req, res, next) => (req.path === "/api/import" ? next() : smallJson(req
 app.use(securityHeaders);
 app.use(sameOriginOnly);
 app.use(authRouter);
+app.use(passkeyRouter);
 
 // Public but secret: calendar apps can't log in, so the long random token is the key.
 app.get("/cal/:file", (req, res) => {

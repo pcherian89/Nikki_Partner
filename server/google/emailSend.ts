@@ -85,6 +85,39 @@ export function proposeSend(db: DB, draftId: string): { action: Action; summary:
   return { action, summary: p, accountLabel: accountName(acc) };
 }
 
+/** Everything you see before tapping "Send now": the exact email, and the message it answers (read live from Gmail). */
+export interface SendPreview {
+  from: string;
+  accountLabel: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  body: string;
+  reply: boolean;
+  /** Nikki can't attach files yet, so this is always empty; the card says so. */
+  attachments: string[];
+  /** The latest message in the conversation from someone else (null for a new email, or if Gmail couldn't be read). */
+  replyingTo: { sender: string; senderEmail: string | null; date: string | null; subject: string; body: string; attachments: string[]; earlier: number } | null;
+  /** True when this is a reply but the conversation couldn't be read just now. */
+  conversationUnavailable: boolean;
+}
+
+export async function sendPreview(db: DB, p: EmailSend): Promise<SendPreview> {
+  const acc = googleAccount(db, p.accountId);
+  let replyingTo: SendPreview["replyingTo"] = null;
+  let unavailable = false;
+  if (p.replyThreadId) {
+    const c = await getConversation(db, p.accountId, p.replyThreadId).catch(() => null);
+    const msgs = c?.messages ?? [];
+    const me = (acc?.email ?? p.from).toLowerCase();
+    const theirs = [...msgs].reverse().find((m) => (m.senderEmail ?? "").toLowerCase() !== me) ?? msgs[msgs.length - 1];
+    if (theirs) replyingTo = { sender: theirs.sender || theirs.senderEmail || "", senderEmail: theirs.senderEmail, date: theirs.date, subject: theirs.subject, body: theirs.body.slice(0, 8000), attachments: theirs.attachments.map((a) => a.filename), earlier: Math.max(0, msgs.length - 1) };
+    else unavailable = true;
+  }
+  return { from: p.from, accountLabel: acc ? accountName(acc) : p.from, to: p.to, cc: p.cc, bcc: p.bcc, subject: p.subject, body: p.body, reply: !!p.replyThreadId, attachments: [], replyingTo, conversationUnavailable: unavailable };
+}
+
 const callRead = (db: DB, acc: GoogleAccount, tool: string, args: Record<string, unknown>) =>
   callReadTool({ db, accountId: acc.id, product: "gmail", tool, args, token: (force) => accessToken(db, acc.id, force) });
 
