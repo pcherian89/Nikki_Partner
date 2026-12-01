@@ -300,7 +300,7 @@ test("'What Nikki is handling' flags runs that didn't do their job, and says wha
 
 test("a scheduled briefing can be changed in conversation; the old one is replaced, not doubled", async () => {
   const { HANDLING: H } = await import("../handling.js");
-  for (const t of ["change my briefing to 7:30", "move the morning briefing to 9", "make the briefing weekdays only"]) assert.ok(H.test(t), t);
+  for (const t of ["change my briefing to 7:30", "move the morning briefing to 9", "make the briefing weekdays only", "stop the 1:15 briefing", "pause the 8 a.m. briefing"]) assert.ok(H.test(t), t);
   for (const r of listResponsibilities(db())) changeResponsibility(db(), r.id, "remove");
   process.env.NIKKI_FAKE_NOW = "2026-12-01T01:00:00Z";
   try {
@@ -348,6 +348,27 @@ test("the same commitment said twice is tracked once; a new date updates it", as
     const m = listCommitments(db()).filter((c) => c.who.toLowerCase() === "meera");
     assert.equal(m.length, 1);
     assert.equal(m[0].due, "2026-12-07");
+  } finally {
+    setProvider(null);
+    delete process.env.NIKKI_FAKE_NOW;
+  }
+});
+
+test("with two briefings, 'stop the 1:15 briefing' stops that one; an unclear request asks which", async () => {
+  for (const r of listResponsibilities(db())) changeResponsibility(db(), r.id, "remove");
+  const { addResponsibility } = await import("../handling.js");
+  addResponsibility(db(), { kind: "briefing", title: "A briefing every day at 1:10 PM", config: { time: "13:10", days: [0, 1, 2, 3, 4, 5, 6] } });
+  addResponsibility(db(), { kind: "briefing", title: "A briefing every day at 1:15 PM", config: { time: "13:15", days: [0, 1, 2, 3, 4, 5, 6] } });
+  process.env.NIKKI_FAKE_NOW = "2026-12-01T07:00:00Z";
+  try {
+    fakeAi({ intent: "remove", target: "the briefing" });
+    const unclear = await understandHandling(db(), "stop the briefing", "Asia/Kolkata");
+    assert.equal(listResponsibilities(db()).length, 2, "nothing stopped when it's unclear");
+    assert.match(unclear.kind === "done" ? unclear.text : "", /couldn't tell which/);
+    fakeAi({ intent: "remove", target: "1:15 briefing" });
+    const r = await understandHandling(db(), "stop the 1:15 briefing", "Asia/Kolkata");
+    assert.match(r.kind === "done" ? r.text : "", /Stopped: A briefing every day at 1:15 PM/);
+    assert.deepEqual(listResponsibilities(db()).map((x) => x.title), ["A briefing every day at 1:10 PM"]);
   } finally {
     setProvider(null);
     delete process.env.NIKKI_FAKE_NOW;
