@@ -1,6 +1,6 @@
 import { config } from "../config.js";
 import { getDb } from "../db.js";
-import { checkPlannerAllowed, onCreditExhausted, recordUsage } from "../system/budget.js";
+import { backgroundAgent, checkPlannerAllowed, onCreditExhausted, recordUsage } from "../system/budget.js";
 import { AnthropicProvider } from "./anthropic.js";
 import { ProviderError, type PlannerProvider, type ProviderRequest, type ProviderResult } from "./types.js";
 
@@ -21,11 +21,11 @@ function meter(inner: PlannerProvider): PlannerProvider {
       checkPlannerAllowed(db);
       try {
         const r = await inner.generate(req);
-        await recordUsage(db, { workflow, model: r.model || inner.model, usage: r.usage ?? null, status: "ok" });
+        await recordUsage(db, { workflow, agentId: backgroundAgent(), model: r.model || inner.model, usage: r.usage ?? null, status: "ok" });
         return r;
       } catch (e) {
         // A failed call may still have been billed in part; it is recorded at zero and marked as an error.
-        await recordUsage(db, { workflow, model: inner.model, usage: null, status: "error" }).catch(() => {});
+        await recordUsage(db, { workflow, agentId: backgroundAgent(), model: inner.model, usage: null, status: "error" }).catch(() => {});
         if (e instanceof ProviderError && e.code === "credit") await onCreditExhausted(db).catch(() => {});
         throw e;
       }

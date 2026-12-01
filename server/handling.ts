@@ -3,7 +3,7 @@ import { UserFacingError } from "./errors.js";
 import { addDays, currentInstant, localNow, weekdayOf } from "./time.js";
 import { logActivity } from "./system/activity.js";
 import { controls } from "./system/controls.js";
-import { BudgetError, releaseReservation, reserve } from "./system/budget.js";
+import { BACKGROUND_AGENT, BudgetError, releaseReservation, reserve, runAsBackground } from "./system/budget.js";
 import { getPrefs, notify, notifyTz, savePrefs } from "./system/notifications.js";
 import { registerJobHandler, upsertJob } from "./system/jobs.js";
 import { dayBriefingAnswer, meetingPrepAnswer } from "./briefing.js";
@@ -398,13 +398,13 @@ async function once(db: DB, key: string, fn: () => Promise<void>): Promise<void>
 async function withBudget<T>(db: DB, workflow: string, fn: () => Promise<T>): Promise<T | { budget: string }> {
   let rid: string | null = null;
   try {
-    rid = reserve(db, workflow, null, BACKGROUND_ESTIMATE_USD);
+    rid = reserve(db, workflow, BACKGROUND_AGENT, BACKGROUND_ESTIMATE_USD);
   } catch (e) {
     if (e instanceof BudgetError) return { budget: e.message };
     throw e;
   }
   try {
-    return await fn();
+    return await runAsBackground(fn);
   } finally {
     releaseReservation(db, rid);
   }

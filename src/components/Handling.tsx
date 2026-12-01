@@ -79,7 +79,9 @@ export function HomeStand({ actions }: { actions: AppActions }) {
         <button
           className="btn small"
           onClick={() => {
-            actions.setView("today");
+            // The briefing appears in the chat, so go there and say so (on phones the chat is the Nikki side of Today).
+            actions.openChat();
+            actions.toast({ text: "Preparing your briefing in the chat…" });
             actions.send("brief me");
           }}
         >

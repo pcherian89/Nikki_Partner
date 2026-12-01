@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { clockIso, getSetting, newId, setSetting, type DB } from "../db.js";
 import { UserFacingError } from "../errors.js";
 import { currentInstant, localNow } from "../time.js";
@@ -139,7 +140,8 @@ export function spend(db: DB): Spend {
   const { day, month } = periods(db);
   const b = getBudget(db);
   const monthUsd = sum(db, "SELECT SUM(cost_usd) AS v FROM ai_usage WHERE month = ?", month);
-  const dayUsd = sum(db, "SELECT SUM(cost_usd) AS v FROM ai_usage WHERE day = ?", day);
+  // The daily limit is for background work only (owner's choice): your own chat never uses it up.
+  const dayUsd = sum(db, "SELECT SUM(cost_usd) AS v FROM ai_usage WHERE day = ? AND agent_id IS NOT NULL", day);
   const heldUsd = sum(db, "SELECT SUM(amount_usd) AS v FROM budget_reservations WHERE status = 'held' AND month = ?", month);
   const percent = b.monthlyUsd > 0 ? Math.round((monthUsd / b.monthlyUsd) * 1000) / 10 : monthUsd > 0 ? 100 : 0;
   const c = controls(db);
@@ -181,9 +183,9 @@ export function reserve(db: DB, workflow: string, agentId: string | null, estima
     const { day, month } = periods(db);
     const b = getBudget(db);
     const held = sum(db, "SELECT SUM(amount_usd) AS v FROM budget_reservations WHERE status = 'held' AND month = ?", month);
-    const heldDay = sum(db, "SELECT SUM(amount_usd) AS v FROM budget_reservations WHERE status = 'held' AND day = ?", day);
+    const heldDay = sum(db, "SELECT SUM(amount_usd) AS v FROM budget_reservations WHERE status = 'held' AND day = ? AND agent_id IS NOT NULL", day);
     const m = sum(db, "SELECT SUM(cost_usd) AS v FROM ai_usage WHERE month = ?", month);
-    const d = sum(db, "SELECT SUM(cost_usd) AS v FROM ai_usage WHERE day = ?", day);
+    const d = sum(db, "SELECT SUM(cost_usd) AS v FROM ai_usage WHERE day = ? AND agent_id IS NOT NULL", day);
     if (m + held + estimateUsd > b.monthlyUsd) throw new BudgetError(`This month's AI budget ($${b.monthlyUsd.toFixed(2)}) would be exceeded, so the agent stopped.`, 402, "budget_month");
     if (d + heldDay + estimateUsd > b.dailyUsd) throw new BudgetError(`Today's AI limit ($${b.dailyUsd.toFixed(2)}) would be exceeded, so the agent stopped.`, 402, "budget_day");
     if (agentId && b.perAgentMonthlyUsd[agentId] !== undefined) {
@@ -267,3 +269,12 @@ export async function onCreditExhausted(db: DB) {
     dedupeKey: `credit:${periods(db).day}`,
   });
 }
+
+/**
+ * Background work (scheduled briefings, meeting prep, agents) runs inside this context, so the model calls it makes are
+ * recorded against the background daily limit. Everything you ask for yourself in chat is not.
+ */
+const background = new AsyncLocalStorage<string>();
+export const BACKGROUND_AGENT = "nikki.background";
+export const runAsBackground = <T>(fn: () => Promise<T>, agentId = BACKGROUND_AGENT) => background.run(agentId, fn);
+export const backgroundAgent = () => background.getStore() ?? null;
