@@ -58,6 +58,10 @@ import { answerIntent, briefingIntent, composeAnswer, detectIntent, pickAccounts
 import { applyProposal, HANDLING, understandHandling, type Proposal as HandlingProposal } from "./handling.js";
 import { calendarChangeAnswer } from "./google/calendarChat.js";
 import { editableAccounts, pastTense, rememberAccount } from "./google/calendarWrite.js";
+import { proposeSend } from "./google/emailSend.js";
+
+/** "send it", "ok send it now", "please send the reply". */
+const SEND_IT = /^\s*(?:ok(?:ay)?,?\s*|yes,?\s*|great,?\s*)?(?:please\s+)?send (?:it|this|that|the (?:draft|reply|email|mail))(?: now| please| for me)*[.!]?\s*$/i;
 import { approveAction, executeAction, getAction, rejectAction } from "./system/actions.js";
 import { usableAccounts } from "./google/accounts.js";
 import { needsUnderstanding, understandMessage } from "./understand.js";
@@ -440,8 +444,26 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
       const message = addMessage(db, { role: "assistant", text, meta: { kind: input.kind, understood: "preference_change" } as ChatMessage["meta"] });
       return { message, proposal: null };
     }
+    // "Send it" right after a draft: shows exactly what would be sent, and waits for your tap on "Send now" (with your
+    // password). Typing alone never sends.
+    const lastDraft = (lastNikki?.meta as { google?: { kind?: string; draft?: { draftId?: string } } } | undefined)?.google;
+    if (lastDraft?.kind === "email_draft" && lastDraft.draft?.draftId && SEND_IT.test(input.text)) {
+      let text: string;
+      let meta: Record<string, unknown> = { kind: input.kind, understood: "action_request" };
+      try {
+        const p = proposeSend(db, lastDraft.draft.draftId);
+        const s = p.summary;
+        text = `Ready to send “${s.subject || "(no subject)"}” to ${s.to.join(", ")}${s.cc.length ? `, cc ${s.cc.join(", ")}` : ""} from ${s.from}. It goes when you tap “Send now” below${p.action.status === "pending" ? "" : ` (${p.action.status})`}; it can't be unsent.`;
+        meta = { ...meta, calendarAction: { id: p.action.id, paramsHash: p.action.paramsHash, status: p.action.status, approveLabel: "Send now", consequential: true } };
+      } catch (e) {
+        text = e instanceof UserFacingError ? e.message : "I couldn't get that ready to send. Nothing was sent.";
+      }
+      addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+      const message = addMessage(db, { role: "assistant", text, meta: meta as ChatMessage["meta"] });
+      return { message, proposal: null };
+    }
     // A calendar change Nikki showed ("Add “Dinner” … Shall I go ahead?"): your yes approves exactly that change.
-    const calOffer = (lastNikki?.meta as { calendarAction?: { id: string; paramsHash: string; consequential?: boolean } } | undefined)?.calendarAction;
+    const calOffer = (lastNikki?.meta as { calendarAction?: { id: string; paramsHash: string; consequential?: boolean; approveLabel?: string } } | undefined)?.calendarAction;
     const NO = /^\s*(no|nope|don'?t|not now|leave it)\b/i;
     if (calOffer && (CONFIRM_WORDS.test(input.text) || /^\s*yes,? (?:add|change|cancel|move) it\s*$/i.test(input.text) || NO.test(input.text))) {
       const yes = !NO.test(input.text);
@@ -451,8 +473,8 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
       if (!a) text = "That change is no longer there. Ask me again.";
       else if (!yes) {
         if (a.status === "pending") rejectAction(db, a.id);
-        text = "OK, I've left your calendar as it is.";
-      } else if (calOffer.consequential) text = "This one emails other people, so please tap “Yes, send the invitation” on the card above (it may ask for your password).";
+        text = a.kind === "google.email_send" ? "OK, I haven't sent it. The draft is still in Email → Drafts." : "OK, I've left your calendar as it is.";
+      } else if (calOffer.consequential) text = `This one reaches other people, so please tap “${calOffer.approveLabel ?? "Yes"}” on the card above (it may ask for your password).`;
       else {
         try {
           let done = a.status === "pending" ? approveAction(db, a.id, calOffer.paramsHash, null) : a;

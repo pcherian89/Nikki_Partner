@@ -45,6 +45,7 @@ const google = {
   askFor: new Set<string>(), // tools Google asks about (elicitation)
   failNext: null as null | "network" | "refuse",
   sent: [] as Record<string, any>[],
+  drafts: new Map<string, Record<string, any>>(),
   nextId: 1,
 };
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
@@ -72,7 +73,11 @@ function applyWrite(tool: string, a: Record<string, any>) {
     return {};
   }
   if (tool === "send_message" || tool === "reply") {
-    const m = { id: `sent${google.nextId++}`, threadId: a.replyThreadId ?? `th${google.nextId}`, ...a, tool };
+    // Sending a Gmail draft sends that draft's own content, and it leaves Drafts.
+    const d = a.draftId ? google.drafts.get(a.draftId) : null;
+    if (a.draftId && !d) return null;
+    if (d) google.drafts.delete(a.draftId);
+    const m = { id: `sent${google.nextId++}`, threadId: a.replyThreadId ?? `th${google.nextId}`, ...(d ? { to: d.to, subject: d.subject, body: d.body } : {}), ...a, tool };
     google.sent.push(m);
     return m;
   }
@@ -139,6 +144,18 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
     return reply({ threads: hits.map((m) => ({ id: m.threadId, messages: [{ id: m.id, sender: "Pothen <pothen.test@gmail.com>", subject: m.subject ?? "Re", date: "2026-12-01T06:31:00Z", labelIds: ["SENT"], toRecipients: m.to ?? [] }] })) });
   }
   if (name === "list_labels") return reply({ labels: [] });
+  if (name === "get_thread") return reply({ id: a.threadId, messages: [{ id: "m-asha", threadId: a.threadId, sender: "Asha Rao <asha@venue.example>", subject: "Venue contract", date: "2026-12-01T02:10:00Z", plaintextBody: "Can you confirm?", labelIds: ["INBOX"] }] });
+  if (name === "create_draft") {
+    const d = { id: `r-${google.nextId++}`, messageId: `dm-${google.nextId}`, ...a };
+    google.drafts.set(d.id, d);
+    return reply(d);
+  }
+  if (name === "get_draft") return google.drafts.has(a.draftId) ? reply(google.drafts.get(a.draftId)) : json({ jsonrpc: "2.0", id: rpc.id, result: { isError: true, content: [{ type: "text", text: "Not Found" }] } });
+  if (name === "update_draft") {
+    const d = google.drafts.get(a.draftId)!;
+    Object.assign(d, a, { messageId: `dm-${google.nextId++}` });
+    return reply(d);
+  }
   return json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32601, message: "unknown tool" } });
 }) as typeof fetch;
 
@@ -327,4 +344,122 @@ test("'find an hour for Revivo work tomorrow' picks the first free hour around y
   const r = planChange(db(), { op: "find_time", summary: "Revivo work", date: "2026-12-02", minutes: 60, windowStart: "09:00", windowEnd: "18:00" }, { tz: TZ, events: [], today: "2026-12-01", nowTime: "12:00" });
   assert.match(r.text, /^Add “Revivo work” to Google Calendar .*tomorrow, 9 AM–10 AM/);
   assert.match(r.text, /You're free tomorrow 9 AM–6 PM; tell me another time/);
+});
+
+// ---------- Release 3: sending approved email ----------
+
+const { keepDraft, keepNewDraft, getDraft, updateDraft } = await import("../google/drafts.js");
+const { emailSendStatus } = await import("../google/emailSend.js");
+const sends = () => google.sent.filter((m) => m.tool === "send_message");
+
+test("sending is off until you turn it on per account, and needs the drafts permission first; nothing is sent meanwhile", async () => {
+  const d = keepNewDraft(db(), { accountId, to: "asha@venue.example", subject: "Headcount", body: "Hi Asha, we'll be 40. Pothen" });
+  let r = await api("POST", `/api/email-drafts/${d.id}/send`, {});
+  assert.equal(r.status, 403);
+  assert.equal(r.json.code, "sending_not_allowed");
+  assert.match(r.json.error, /save it to Gmail Drafts and send it there, or turn on “Allow sending”/);
+  r = await api("POST", `/api/google/accounts/${accountId}/sending`, { on: true });
+  assert.equal(r.status, 409, "no drafts permission yet");
+  // The drafts permission (Google's "compose" access) given earlier on Google's screen:
+  db().prepare("UPDATE connected_accounts SET services = ? WHERE id = ?").run(JSON.stringify([...accounts.googleAccount(db(), accountId)!.services, "gmail_drafts"]), accountId);
+  r = await api("POST", `/api/google/accounts/${accountId}/sending`, { on: true });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok(accounts.googleAccount(db(), accountId)!.services.includes("gmail_send"));
+  assert.equal(getDraft(db(), d.id)!.sendAllowed, true);
+  assert.equal(sends().length, 0);
+});
+
+test("Send: shows exactly what goes; only your tap sends it, once; Sent mail is checked; the draft is marked sent", async () => {
+  const d = keepNewDraft(db(), { accountId, to: "Asha Rao <asha@venue.example>", cc: "ravi@sponsor.example", subject: "Headcount for 12 Dec", body: "Hi Asha,\n\nWe'll be 40 people.\n\nPothen" });
+  const p = await api("POST", `/api/email-drafts/${d.id}/send`, {});
+  assert.equal(p.status, 200, JSON.stringify(p.json));
+  assert.deepEqual(p.json.summary.to, ["asha@venue.example"]);
+  assert.deepEqual(p.json.summary.cc, ["ravi@sponsor.example"]);
+  assert.equal(p.json.summary.from, "pothen.test@gmail.com");
+  assert.equal(p.json.action.status, "pending");
+  assert.equal(sends().length, 0, "nothing sent before your tap");
+  // Tapping Send twice shows the same one: never two.
+  assert.equal((await api("POST", `/api/email-drafts/${d.id}/send`, {})).json.action.id, p.json.action.id);
+  const ok = await api("POST", `/api/system/actions/${p.json.action.id}/approve`, { paramsHash: p.json.action.paramsHash });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.equal(ok.json.action.status, "succeeded");
+  assert.equal(ok.json.action.result.verified, true, "found in Sent mail");
+  assert.equal(sends().length, 1);
+  const w = google.writes.at(-1)!;
+  assert.equal(w.tool, "send_message");
+  assert.deepEqual(w.args, { to: ["asha@venue.example"], subject: "Headcount for 12 Dec", body: "Hi Asha,\n\nWe'll be 40 people.\n\nPothen", cc: ["ravi@sponsor.example"] });
+  assert.equal(getDraft(db(), d.id)!.status, "done");
+  const again = await api("POST", `/api/system/actions/${p.json.action.id}/approve`, { paramsHash: p.json.action.paramsHash });
+  assert.notEqual(again.status, 200);
+  assert.equal(sends().length, 1, "approving again never sends again");
+  assert.equal((await api("POST", `/api/email-drafts/${d.id}/send`, {})).json.code, "draft_done");
+  assert.match(emailSendStatus(db(), "the headcount email")!, /^Yes\. Sent “Headcount for 12 Dec” to asha@venue\.example .*I can see it in Sent mail/);
+});
+
+test("a draft changed after you approved it is not sent; a reply goes into its conversation", async () => {
+  const d = keepNewDraft(db(), { accountId, to: "asha@venue.example", subject: "Parking", body: "Is there parking?" });
+  const p = (await api("POST", `/api/email-drafts/${d.id}/send`, {})).json;
+  updateDraft(db(), d.id, { body: "Is there parking for 10 cars?" });
+  const r = await api("POST", `/api/system/actions/${p.action.id}/approve`, { paramsHash: p.action.paramsHash });
+  assert.equal(r.json.action.status, "failed");
+  assert.match(r.json.action.error, /changed after you approved it/);
+  assert.equal(sends().filter((m) => m.subject === "Parking").length, 0);
+
+  const reply = keepDraft(db(), { accountId, threadId: "t-asha01", to: "asha@venue.example", subject: "Re: Venue contract", body: "Confirmed: 40 people.", replyToSender: "Asha Rao", replyToSubject: "Venue contract", link: null } as any);
+  const p2 = (await api("POST", `/api/email-drafts/${reply.id}/send`, {})).json;
+  const r2 = await api("POST", `/api/system/actions/${p2.action.id}/approve`, { paramsHash: p2.action.paramsHash });
+  assert.equal(r2.json.action.status, "succeeded", JSON.stringify(r2.json));
+  assert.equal(google.writes.at(-1)!.args.replyThreadId, "t-asha01");
+});
+
+test("a draft saved in Gmail is brought up to date and sent from Gmail, so no copy is left behind to send twice", async () => {
+  const d = keepNewDraft(db(), { accountId, to: "asha@venue.example", subject: "Menu", body: "Veg menu please." });
+  assert.equal((await api("POST", `/api/email-drafts/${d.id}/gmail`, {})).status, 200);
+  updateDraft(db(), d.id, { body: "Veg menu for 40, please." });
+  const p = (await api("POST", `/api/email-drafts/${d.id}/send`, {})).json;
+  const r = await api("POST", `/api/system/actions/${p.action.id}/approve`, { paramsHash: p.action.paramsHash });
+  assert.equal(r.json.action.status, "succeeded", JSON.stringify(r.json));
+  const w = google.writes.at(-1)!;
+  assert.deepEqual(Object.keys(w.args), ["draftId"]);
+  assert.equal(sends().at(-1)!.body, "Veg menu for 40, please.", "the latest text, synced to Gmail first");
+  assert.equal(google.drafts.size, 0, "no leftover in Gmail Drafts");
+});
+
+test("if the answer is lost mid-send, Nikki looks in Sent mail after a restart and never sends it again", async () => {
+  const d = keepNewDraft(db(), { accountId, to: "asha@venue.example", subject: "Invoice", body: "Invoice attached separately." });
+  const p = (await api("POST", `/api/email-drafts/${d.id}/send`, {})).json;
+  google.failNext = "network";
+  const r = await api("POST", `/api/system/actions/${p.action.id}/approve`, { paramsHash: p.action.paramsHash });
+  assert.equal(r.json.action.status, "uncertain");
+  assert.match(emailSendStatus(db(), "invoice")!, /^I'm not sure/);
+  db().prepare("UPDATE actions SET status = 'executing' WHERE id = ?").run(p.action.id);
+  await recoverActions(db());
+  assert.equal(getAction(db(), p.action.id)!.status, "succeeded");
+  assert.equal(sends().filter((m) => m.subject === "Invoice").length, 1, "sent exactly once");
+  assert.equal(getDraft(db(), d.id)!.status, "done");
+});
+
+test("'send it' in chat shows what would go and waits for the tap; typing yes never sends", async () => {
+  const d = keepNewDraft(db(), { accountId, to: "asha@venue.example", subject: "Thanks", body: "Thanks for today." });
+  const { addMessage } = await import("../db.js");
+  addMessage(db(), { role: "assistant", text: "Here's a draft.", meta: { google: { kind: "email_draft", draft: { draftId: d.id, to: d.to, subject: d.subject, body: d.body } } } as any });
+  const before = sends().length;
+  await api("POST", "/api/messages", { text: "ok send it" });
+  let m = last();
+  assert.match(m.text, /^Ready to send “Thanks” to asha@venue\.example from pothen\.test@gmail\.com\. It goes when you tap “Send now”/);
+  assert.equal((m.meta as any).calendarAction.consequential, true);
+  await api("POST", "/api/messages", { text: "yes" });
+  m = last();
+  assert.match(m.text, /please tap “Send now” on the card above/);
+  assert.equal(sends().length, before, "nothing sent by typing");
+});
+
+test("turning sending off stops it at once, even for an email you'd already confirmed", async () => {
+  const d = keepNewDraft(db(), { accountId, to: "asha@venue.example", subject: "Later", body: "Talk later." });
+  const p = (await api("POST", `/api/email-drafts/${d.id}/send`, {})).json;
+  assert.equal((await api("POST", `/api/google/accounts/${accountId}/sending`, { on: false })).status, 200);
+  const r = await api("POST", `/api/system/actions/${p.action.id}/approve`, { paramsHash: p.action.paramsHash });
+  assert.equal(r.json.action.status, "failed");
+  assert.match(r.json.action.error, /Sending is turned off/);
+  assert.equal(sends().filter((m) => m.subject === "Later").length, 0);
 });

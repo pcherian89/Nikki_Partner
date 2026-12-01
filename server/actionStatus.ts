@@ -1,4 +1,5 @@
 import { calendarChangeStatus, editableAccounts } from "./google/calendarWrite.js";
+import { emailSendStatus } from "./google/emailSend.js";
 import type { DB } from "./db.js";
 import { addDays, localNow } from "./time.js";
 
@@ -133,6 +134,11 @@ const describe = (i: StatusItem) => `${i.title}${i.when ? ` (${i.when})` : ""}: 
 /** The reply to "did you add/save/set …?". */
 export function statusAnswer(db: DB, subject: string, tz: string, aboutCalendar: boolean): { text: string; meta: Record<string, unknown> } {
   // Release 3: a Google Calendar change Nikki proposed or made is answered from its action record first.
+  // An email Nikki was asked to send: from its send record (and Sent mail), never from the conversation.
+  if (!aboutCalendar && /\b(send|sent|email|mail|reply|replied)\b/i.test(subject)) {
+    const sent = emailSendStatus(db, subject);
+    if (sent) return { text: sent, meta: { google: { kind: "status" }, status: { subject: subject.trim() || "that", items: [] } } };
+  }
   if (aboutCalendar) {
     const done = calendarChangeStatus(db, subject);
     if (done) return { text: done, meta: { google: { kind: "status" }, status: { subject: subject.trim() || "that", items: [] } } };

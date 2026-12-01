@@ -4608,3 +4608,10 @@ button.g-row { background: none; border: 0; color: inherit; font: inherit; text-
 .handling-row { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
 .handling-row p { margin: 4px 0 0; }
 .handling-row .label { margin-right: 8px; }
+
+/* Release 3: check before sending */
+.send-confirm { margin: 10px 0; padding: 12px 14px; border: 1px solid var(--line, rgba(127,127,127,.25)); border-radius: 12px; }
+.send-confirm .label { margin: 0 0 6px; }
+.send-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0 0 8px; }
+.send-facts dt { color: var(--text-2); }
+.send-facts dd { margin: 0; overflow-wrap: anywhere; }

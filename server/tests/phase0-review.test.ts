@@ -187,7 +187,7 @@ test("only agents can put items in the inbox: chat requests are confirmed in cha
     }
   };
   walk(dir);
-  assert.deepEqual(users.sort(), ["agents/tools.ts", "google/calendarWrite.ts", "system/actions.ts"]);
+  assert.deepEqual(users.sort(), ["agents/tools.ts", "google/calendarWrite.ts", "google/emailSend.ts", "system/actions.ts"]);
 });
 
 test("the test-notification button is gone from the server", async () => {

@@ -237,5 +237,5 @@ export function toRoute(o: Record<string, unknown>, c: { today: string; text: st
 export const CALENDAR_ADD_NOTE =
   "The user wants something in their calendar. Nikki cannot create or change Google Calendar events yet. Save it as a Nikki commitment (meetings) so it shows in Nikki's calendar, and say plainly that it is in Nikki, not in Google Calendar. Never say it was added to Google Calendar.";
 
-const UNSUPPORTED_EMAIL = "I can only read your email for now: I never send, delete, archive or change anything in Gmail. I can draft a reply for you to send yourself.";
+const UNSUPPORTED_EMAIL = "I can't delete, archive, forward, label or mark email as read. I can draft a reply or a new email; you send it from Gmail, or from the draft's Send button if you've allowed sending for that account.";
 const UNSUPPORTED_OTHER = "I can't change things outside Nikki yet. I can save it in Nikki as a task, a reminder or a commitment instead.";

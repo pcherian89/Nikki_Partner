@@ -26,7 +26,7 @@ import { recoveryStatus } from "./recovery.js";
  * an email you approved, one email per tap; Nikki never sends by itself.
  * "calendar_edit": you allowed Nikki to add and change events in this Google Calendar, one change per tap.
  */
-export type Service = "gmail" | "calendar" | "gmail_drafts" | "calendar_edit";
+export type Service = "gmail" | "calendar" | "gmail_drafts" | "calendar_edit" | "gmail_send";
 
 export interface GoogleAccount extends ConnectedAccount {
   email: string | null;
@@ -388,6 +388,9 @@ export async function finishConnect(db: DB, q: { code?: string; state?: string; 
   const asked = (row.scopes || GOOGLE_SCOPES.join(" ")).split(/\s+/).filter(Boolean);
   if (granted.includes(SCOPE_GMAIL_COMPOSE) && asked.includes(SCOPE_GMAIL_COMPOSE) && services.includes("gmail")) services.push("gmail_drafts");
   if (granted.includes(SCOPE_CALENDAR_EVENTS) && asked.includes(SCOPE_CALENDAR_EVENTS) && services.includes("calendar")) services.push("calendar_edit");
+  // "Allow sending" is Nikki's own switch on top of the drafts permission: it stays on across a reconnect only while
+  // the drafts permission is still granted.
+  if (services.includes("gmail_drafts") && googleAccount(db, accountId)?.services.includes("gmail_send")) services.push("gmail_send");
   if (!services.length) return reject("no_scopes", "Neither Gmail nor Calendar was allowed on Google's screen, so there was nothing to connect. Start again and tick both boxes.");
   if (!refresh) return reject("no_refresh", "Google didn't give Nikki lasting access. Start again; if it keeps happening, remove Nikki under myaccount.google.com → Security → Third-party connections, then reconnect.");
   // Drafts permission you gave before but didn't ask for this time is tolerated and left unused (Nikki won't save drafts).

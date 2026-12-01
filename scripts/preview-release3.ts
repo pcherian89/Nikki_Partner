@@ -51,6 +51,7 @@ const events: any[] = [
   { id: "ev-board", summary: "Board call", start: { dateTime: "2026-12-01T15:00:00+05:30" }, end: { dateTime: "2026-12-01T16:00:00+05:30" }, location: "Zoom" },
 ];
 const gDrafts = new Map<string, any>();
+const sent: any[] = [];
 setGoogleFetch((async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
   if (url.hostname !== "fake.google.test") throw new Error("preview never reaches real Google");
@@ -66,6 +67,9 @@ setGoogleFetch((async (input: string | URL | Request, init?: RequestInit) => {
   const a = rpc.params?.arguments ?? {};
   const reply = (r: unknown) => json({ jsonrpc: "2.0", id: rpc.id, result: { structuredContent: r, content: [] } });
   if (name === "list_labels") return reply({ labels: [] });
+  if (name === "search_threads" && /in:sent/.test(String(a.query))) {
+    return reply({ threads: sent.map((m) => ({ id: m.threadId, messages: [{ id: m.id, sender: `Pothen <${ME}>`, subject: m.subject, date: m.date, labelIds: ["SENT"], toRecipients: m.to }] })) });
+  }
   if (name === "search_threads") {
     const q = String(a.query ?? "");
     const hits = /venue|asha/i.test(q) ? threads.filter((t) => /asha/i.test(t.messages[0].sender)) : threads;
@@ -78,6 +82,11 @@ setGoogleFetch((async (input: string | URL | Request, init?: RequestInit) => {
     return reply(d);
   }
   if (name === "get_draft") return reply(gDrafts.get(a.draftId));
+  if (name === "send_message") {
+    const m = { id: `sent-${sent.length + 1}`, threadId: a.replyThreadId ?? `th-sent-${sent.length + 1}`, to: a.to, subject: a.subject, date: "2026-12-01T03:31:00Z" };
+    sent.push(m);
+    return reply(m);
+  }
   if (name === "update_draft") return reply(Object.assign(gDrafts.get(a.draftId), a));
   if (name === "list_calendars") return reply({ calendars: [{ id: ME, summary: "Pothen" }] });
   if (name === "list_events") return reply({ events: a.calendarId === ME ? events : [] });
@@ -170,6 +179,7 @@ await api("GET", `/oauth/google/callback?code=x&state=${encodeURIComponent(new U
 const s3: any = await api("POST", "/api/google/connect", { accountId: start.accountId, calendarEdit: true });
 await api("GET", `/oauth/google/callback?code=x&state=${encodeURIComponent(new URL(s3.url).searchParams.get("state")!)}`);
 await api("POST", `/api/google/accounts/${start.accountId}/sync`, {});
+await api("POST", `/api/google/accounts/${start.accountId}/sending`, { on: true });
 createTask(db, { title: "Send sponsorship budget", type: "action", status: "todo", deadline: "2026-12-01" } as any);
 keepDraft(db, { accountId: start.accountId, threadId: "t-asha01", to: "asha@venue.example", subject: "Re: Venue contract for the 12 Dec event", body: "Hi Asha,\n\nThanks for sending this. We'll be 40 people. I'll sign and return the contract by Wednesday.\n\nBest,\nPothen", replyToSender: "Asha Rao", replyToSubject: "Venue contract for the 12 Dec event", link: "https://mail.google.com/mail/u/0/#all/t-asha01" });
 // Release 2 examples: a weekday briefing, a follow-up, commitments both ways and a quiet-Sunday rule.

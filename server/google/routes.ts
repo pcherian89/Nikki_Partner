@@ -18,6 +18,7 @@ import { accessToken } from "./accounts.js";
 import { deleteDraft, listDrafts, restoreVersion, updateDraft } from "./drafts.js";
 import { saveToGmail, stopGmailDrafts } from "./gmailDrafts.js";
 import { stopCalendarEdit } from "./calendarWrite.js";
+import { proposeSend, setSending } from "./emailSend.js";
 import { draftReply, EMAIL_AI_DAILY_LIMIT, emailAiCallsToday, explainEmail, forgetUnderstandCache, REWRITE_STYLES, rewriteDraft } from "./understand.js";
 import { confirmKeySaved, recoveryStatus, runRestoreCheck } from "./recovery.js";
 import { actionForApproval, failWaiting, finishWaiting } from "../system/actions.js";
@@ -270,6 +271,22 @@ googleRouter.post("/api/google/accounts/:id/stop-drafts", h((req, res) => {
 googleRouter.post("/api/google/accounts/:id/stop-calendar-edit", h((req, res) => {
   personalOnly(req);
   stopCalendarEdit(db(), String(req.params.id));
+  res.json({ ok: true });
+}));
+
+// Release 3: sending. Step 1 shows exactly what would be sent (one action, nothing sent yet). Step 2 is your tap on
+// "Send now", which goes through the normal approval (/api/system/actions/:id/approve), with a password check.
+googleRouter.post("/api/email-drafts/:id/send", h((req, res) => {
+  personalOnly(req);
+  const r = proposeSend(db(), String(req.params.id));
+  res.json({ action: { id: r.action.id, paramsHash: r.action.paramsHash, status: r.action.status, title: r.action.title }, summary: { ...r.summary, accountLabel: r.accountLabel } });
+}));
+
+googleRouter.post("/api/google/accounts/:id/sending", h((req, res) => {
+  personalOnly(req);
+  const b = parse(z.object({ on: z.boolean() }), req.body);
+  if (b.on) requireRecentAuth(req);
+  setSending(db(), String(req.params.id), b.on);
   res.json({ ok: true });
 }));
 

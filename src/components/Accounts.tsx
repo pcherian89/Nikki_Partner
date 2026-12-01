@@ -55,7 +55,7 @@ export function AccountsCard({ actions }: { actions: AppActions }) {
     const g = q.get("google");
     if (!g) return;
     if (g === "connected") setBanner({ ok: true, text: "Connected. Nikki is reading your calendar now; email search is ready." });
-    else if (g === "drafts") setBanner({ ok: true, text: "Done. Drafts now have a “Save to Gmail Drafts” button for this account. Nikki never sends them." });
+    else if (g === "drafts") setBanner({ ok: true, text: "Done. Drafts now have a “Save to Gmail Drafts” button for this account. Nikki doesn’t send them unless you also turn on sending." });
     else if (g === "calendar_edit") setBanner({ ok: true, text: "Done. You can now ask Nikki to add, move or cancel events in this calendar. Nikki shows you each change and waits for your yes." });
     else if (g === "calendar_edit_declined") setBanner({ ok: false, text: "Calendar changes weren’t ticked on Google’s screen, so this calendar stays read-only. Everything else works as before." });
     else if (g === "drafts_declined") setBanner({ ok: false, text: "Saving drafts wasn’t ticked on Google’s screen, so drafts stay in Nikki. Everything else works as before." });
@@ -175,7 +175,7 @@ function AccountRow({ a, st, busy, call, onReconnect, onAllowDrafts, onAllowCale
       </div>
       <p className="small muted account-meta">
         Personal Google account · {space} space
-        {a.services.includes("gmail") && ` · Gmail${a.services.includes("gmail_drafts") ? " (can save drafts)" : ", read-only"}`}
+        {a.services.includes("gmail") && ` · Gmail${a.services.includes("gmail_send") ? " (drafts; sends after your tap)" : a.services.includes("gmail_drafts") ? " (can save drafts)" : ", read-only"}`}
         {a.services.includes("calendar") && ` · Calendar${a.services.includes("calendar_edit") ? " (changes after your yes)" : ", read-only"}`}
         {" · no agents"}
       </p>
@@ -449,18 +449,50 @@ function AddAccount({ st, busy, call, onConnect, onCancel }: { st: Any; busy: st
 function DraftsPermission({ a, st, busy, call, onAllow }: { a: Any; st: Any; busy: string | null; call: Any; onAllow: () => void }) {
   const on = a.services.includes("gmail_drafts");
   const [open, setOpen] = useState(false);
+  const [sendOpen, setSendOpen] = useState(false);
   if (on) {
+    const sending = a.services.includes("gmail_send");
     return (
-      <p className="small muted account-meta">
-        Nikki can save drafts in this Gmail’s Drafts folder. It never sends them.{" "}
-        <button
-          className="link small"
-          disabled={busy === `drafts:${a.id}`}
-          onClick={() => call("POST", `/api/google/accounts/${a.id}/stop-drafts`, {}, "Nikki has stopped saving drafts in this account.", `drafts:${a.id}`)}
-        >
-          Stop saving drafts
-        </button>
-      </p>
+      <>
+        <p className="small muted account-meta">
+          Nikki can save drafts in this Gmail’s Drafts folder.{" "}
+          <button
+            className="link small"
+            disabled={busy === `drafts:${a.id}`}
+            onClick={() => call("POST", `/api/google/accounts/${a.id}/stop-drafts`, {}, "Nikki has stopped saving drafts (and sending) in this account.", `drafts:${a.id}`)}
+          >
+            Stop saving drafts
+          </button>
+        </p>
+        {sending ? (
+          <p className="small muted account-meta">
+            Sending is on: a draft’s “Send…” button shows exactly what goes, then sends only after you tap “Send now” (with your password if it’s been 15 minutes).{" "}
+            <button className="link small" disabled={busy === `send:${a.id}`} onClick={() => call("POST", `/api/google/accounts/${a.id}/sending`, { on: false }, "Sending is off for this account.", `send:${a.id}`)}>
+              Turn sending off
+            </button>
+          </p>
+        ) : !sendOpen ? (
+          <p className="small muted account-meta">
+            Nikki doesn’t send from this account; you send from Gmail.{" "}
+            <button className="link small" onClick={() => setSendOpen(true)}>Allow sending from Nikki…</button>
+          </p>
+        ) : (
+          <div className="drafts-permission small">
+            <p>
+              <strong>Let Nikki send emails from {a.email}, each only when you tap “Send now”?</strong>
+            </p>
+            <p className="muted">
+              No new Google permission is needed: Google’s drafts permission already allows sending, and until now Nikki simply didn’t use it. With this on, every email shows you the account, recipients and subject first, and needs your tap and password. Nikki never sends on its own, never forwards, never attaches files and never sends from a different account. You can turn it off here any time.
+            </p>
+            <div className="row gap wrap">
+              <button className="btn small primary" disabled={busy === `send:${a.id}`} onClick={async () => (await call("POST", `/api/google/accounts/${a.id}/sending`, { on: true }, "Sending is on for this account. Each email still needs your tap.", `send:${a.id}`)) && setSendOpen(false)}>
+                Turn on sending
+              </button>
+              <button className="btn small ghost" onClick={() => setSendOpen(false)}>Not now</button>
+            </div>
+          </div>
+        )}
+      </>
     );
   }
   if (!open) {
@@ -477,7 +509,7 @@ function DraftsPermission({ a, st, busy, call, onAllow }: { a: Any; st: Any; bus
         <strong>Save drafts straight into {a.email}’s Gmail Drafts?</strong> You’d then open them in Gmail, check them and send them yourself.
       </p>
       <p className="muted">
-        Google will show a screen asking to let Nikki “manage drafts and send emails”. That is Google’s narrowest permission for drafts, and its wording covers sending. Nikki is built so it can only save and update drafts: it has no way to send, reply, forward or delete. You can stop it here at any time, or remove Nikki in your Google Account.
+        Google will show a screen asking to let Nikki “manage drafts and send emails”. That is Google’s narrowest permission for drafts, and its wording covers sending. Nikki only saves and updates drafts with it. It sends nothing unless you separately turn on sending here, and even then only each email you confirm. It never forwards or deletes. You can stop it here at any time, or remove Nikki in your Google Account.
       </p>
       <div className="row gap wrap">
         <button className="btn small primary" disabled={!st.recovery.ready || busy === "connect"} onClick={onAllow}>Continue to Google</button>

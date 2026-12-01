@@ -106,7 +106,7 @@ export function EmailView({ state, actions }: { state: AppState; actions: AppAct
     <div className="page email-page">
       <div className="page-head">
         <h1 className="h2">Email</h1>
-        <p className="muted small">Your Gmail, read-only. Nikki never marks, moves, labels or deletes anything. For approvals, use the Inbox (the bell).</p>
+        <p className="muted small">Your Gmail. Nikki never marks, moves, labels, archives or deletes anything, and sends only an email you confirm. For approvals, use the Inbox (the bell).</p>
       </div>
       <div className="tabs" role="tablist" aria-label="Email sections">
         <button role="tab" aria-selected={tab === "mail"} className={`tab ${tab === "mail" ? "active" : ""}`} onClick={() => setTab("mail")}>
@@ -246,7 +246,7 @@ function DraftsList({ tz, actions, onCount, onOpen }: { tz: string; actions: App
   return (
     <div className="card drafts-card">
       <p className="small muted">
-        Emails Nikki wrote for you, kept in Nikki until you delete them. Nikki never sends them: save one to Gmail’s Drafts (in an account where you allowed it) or copy it, then send it yourself and mark it as sent. Asking for a new version keeps the earlier one, so nothing is lost.
+        Emails Nikki wrote for you, kept in Nikki until you delete them. Send one from here where you’ve allowed sending (you check exactly what goes first), save it to Gmail’s Drafts, or copy it and send it yourself. Asking for a new version keeps the earlier one, so nothing is lost.
       </p>
       {!shown.length && <p className="empty-note small">{open.length || done.length ? "No open drafts." : "No drafts yet. Ask Nikki in chat, e.g. “Reply to Asha’s email saying I’ll confirm on Monday” or “Write an email to the accountant asking for the November statement”."}</p>}
       <ul className="draft-list">
@@ -262,7 +262,7 @@ function DraftsList({ tz, actions, onCount, onOpen }: { tz: string; actions: App
                 </span>
               </span>
               <span className="draft-meta small muted">
-                <span className={`tag ${d.status === "done" ? "subtle" : ""}`}>{d.status === "done" ? "Sent by you" : "Draft"}</span>
+                <span className={`tag ${d.status === "done" ? "subtle" : ""}`}>{d.status === "done" ? "Sent" : "Draft"}</span>
                 <span>{d.storedIn === "gmail" ? "In Gmail" : "In Nikki"} · edited {when(d.updatedAt)}</span>
               </span>
             </button>
@@ -274,10 +274,18 @@ function DraftsList({ tz, actions, onCount, onOpen }: { tz: string; actions: App
                     {d.threadId && <button className="link" onClick={() => onOpen({ accountId: d.accountId, threadId: d.threadId })}>open the email</button>}
                   </p>
                 )}
-                <EmailDraftView draft={{ ...d, draftId: d.id, from: d.accountEmail }} link={d.gmailLink ?? undefined} />
+                <EmailDraftView
+                  draft={{ ...d, draftId: d.id, from: d.accountEmail }}
+                  link={d.gmailLink ?? undefined}
+                  onChange={(nd) => {
+                    if (!nd?.sentNote) return;
+                    actions.toast({ text: nd.sentNote });
+                    load();
+                  }}
+                />
                 <div className="row gap wrap">
                   {d.status === "draft" ? (
-                    <button className="btn small" onClick={() => patch(d, { status: "done" }, "Marked as sent. It stays under Sent by you.")}>I’ve sent it</button>
+                    <button className="btn small" onClick={() => patch(d, { status: "done" }, "Marked as sent. It stays under Sent.")}>I’ve sent it</button>
                   ) : (
                     <button className="btn small" onClick={() => patch(d, { status: "draft" }, "Back in your drafts.")}>Move back to drafts</button>
                   )}
@@ -290,7 +298,7 @@ function DraftsList({ tz, actions, onCount, onOpen }: { tz: string; actions: App
       </ul>
       {done.length > 0 && (
         <button className="link small" onClick={() => setShowDone(!showDone)}>
-          {showDone ? "Hide sent drafts" : `Show ${done.length} sent by you`}
+          {showDone ? "Hide sent drafts" : `Show ${done.length} sent`}
         </button>
       )}
     </div>
