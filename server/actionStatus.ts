@@ -70,7 +70,7 @@ export function findStatus(db: DB, subject: string, tz: string): StatusItem[] {
     if (!matches(r.title, words)) continue;
     const at = new Date(r.remind_at);
     const when = Number.isNaN(at.getTime()) ? undefined : new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true }).format(at);
-    const state = r.status === "pending" ? "a reminder is set" : r.status === "fired" ? "a reminder, already shown" : `a reminder (${r.status})`;
+    const state = r.status === "pending" ? "a reminder is set" : r.status === "fired" ? "a reminder, already shown" : r.status === "done" ? "a reminder, marked done" : `a reminder (${r.status})`;
     out.push({ kind: "reminder", title: r.title, state, when });
   }
 
@@ -105,8 +105,24 @@ export function findStatus(db: DB, subject: string, tz: string): StatusItem[] {
   };
   for (const a of actions) if (matches(a.title, words)) out.push({ kind: "action", title: a.title, state: ACTION_STATE[a.status] ?? a.status });
 
-  const drafts = db.prepare("SELECT subject, status, reply_to_sender FROM email_drafts WHERE updated_at >= ? ORDER BY updated_at DESC LIMIT 50").all(since) as { subject: string; status: string; reply_to_sender: string | null }[];
-  for (const d of drafts) if (matches(`${d.subject} ${d.reply_to_sender ?? ""}`, words)) out.push({ kind: "draft", title: d.subject || "(no subject)", state: d.status === "done" ? "a draft you marked as sent" : "a draft in Email → Drafts, not sent" });
+  // Drafts say where they are: only in Nikki, or also in Gmail's Drafts (and whether that copy is up to date).
+  const drafts = db
+    .prepare(
+      `SELECT d.subject, d.status, d.reply_to_sender, d.gmail_saved_at, a.email AS email
+       FROM email_drafts d LEFT JOIN connected_accounts a ON a.id = d.account_id WHERE d.updated_at >= ? ORDER BY d.updated_at DESC LIMIT 50`,
+    )
+    .all(since) as { subject: string; status: string; reply_to_sender: string | null; gmail_saved_at: string | null; email: string | null }[];
+  for (const d of drafts) {
+    if (!matches(`${d.subject} ${d.reply_to_sender ?? ""}`, words)) continue;
+    const where = d.email ? ` in ${d.email}` : "";
+    const state =
+      d.status === "done"
+        ? "a draft you marked as sent"
+        : d.gmail_saved_at
+          ? `saved in Gmail Drafts${where}, not sent (you send it from Gmail)`
+          : `a draft in Nikki only (Email → Drafts), not yet in Gmail and not sent. Tap Save to Gmail Drafts on it to put it in Gmail${where}`;
+    out.push({ kind: "draft", title: d.subject || "(no subject)", state });
+  }
 
   return out.slice(0, 8);
 }
@@ -123,12 +139,25 @@ export function statusAnswer(db: DB, subject: string, tz: string, aboutCalendar:
   if (!items.length) {
     text = `No, I haven't added anything about "${what}". ${aboutCalendar ? calNote : "Tell me what you'd like and I'll do it."}`;
   } else {
-    const lines = items.map((i) => `• ${describe(i)}`).join("\n");
-    const head = madeByNikki.some((i) => i.state.startsWith("saved") || i.state.includes("is set") || i.state === "done")
-      ? "Here's what I found in your records:"
-      : items.some((i) => i.kind === "google_event")
-        ? "I didn't add it, but it's already in your calendar:"
-        : "Here's what I found. Nothing has been saved by me yet:";
+    // Answer the question first: when it's about Gmail or a draft, the draft's state leads.
+    const aboutDraft = /\b(gmail|draft|email|mail|reply)\b/i.test(subject);
+    const ordered = aboutDraft ? [...items.filter((i) => i.kind === "draft"), ...items.filter((i) => i.kind !== "draft")] : items;
+    const lines = ordered.map((i) => `• ${describe(i)}`).join("\n");
+    const firstDraft = ordered.find((i) => i.kind === "draft");
+    const head =
+      aboutDraft && firstDraft
+        ? firstDraft.state.startsWith("saved in Gmail")
+          ? "Yes, it's saved in your Gmail Drafts. It hasn't been sent:"
+          : firstDraft.state.includes("not yet in Gmail")
+            ? "Not yet. The draft is only in Nikki, not in Gmail:"
+            : "Here's where it stands:"
+        : madeByNikki.some((i) => i.state.startsWith("saved") || i.state.includes("is set") || i.state === "done")
+          ? "Here's what I found in your records:"
+          : items.some((i) => i.kind === "google_event")
+            ? "I didn't add it, but it's already in your calendar:"
+            : madeByNikki.some((i) => i.kind === "suggestion" || i.kind === "action")
+              ? "Not yet. Here's where it stands:"
+              : "Here's what I found:";
     const tail = aboutCalendar && !items.some((i) => i.kind === "google_event") ? `\n\n${calNote}` : "";
     text = `${head}\n${lines}${tail}`;
   }

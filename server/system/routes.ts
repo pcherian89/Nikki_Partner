@@ -91,7 +91,7 @@ function overview(req: Request) {
     controls: controls(d),
     agentStatus: agentStatus(d),
     spaces: listSpaces(d),
-    accounts: listAccounts(d),
+    accounts: listAccounts(d).map((a) => ({ ...a, drafts: ((d.prepare("SELECT services FROM connected_accounts WHERE id = ?").get(a.id) as { services?: string } | undefined)?.services ?? "").includes("gmail_drafts") })),
     budget: { settings: getBudget(d), spend: spend(d) },
     notifications: { unread: listNotifications(d, { limit: 1 }).unread, prefs: getPrefs(d), categories: CATEGORIES.map((c) => ({ id: c, label: CATEGORY_LABEL[c] })) },
     agents: listAgents(d).map((a) => ({ ...a, lastRun: d.prepare("SELECT id, status, started_at AS startedAt, summary, cost_usd AS costUsd FROM agent_runs WHERE agent_id = ? ORDER BY started_at DESC LIMIT 1").get(a.id) ?? null })),

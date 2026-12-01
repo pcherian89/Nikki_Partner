@@ -223,7 +223,7 @@ export function NotificationsCard({ state, actions }: { state: AppState; actions
         <strong>In Nikki:</strong> reminders always appear on Today when they’re due. This works whenever you open the app.
       </p>
       <p className="small">
-        <strong>When Nikki is closed:</strong>{" "}
+        <strong>When Nikki is closed, on this device:</strong>{" "}
         {!live ? (
           "Switch to your real workspace to set this up."
         ) : !supported ? (
@@ -236,6 +236,7 @@ export function NotificationsCard({ state, actions }: { state: AppState; actions
           <span className="tag subtle">Off</span>
         )}
       </p>
+      <p className="tiny muted">This is set separately on each device. Turning it on here doesn't change your iPhone, and the other way round.</p>
       {n.lastTestAt && !n.verified && <p className="muted small">A test was sent but this device hasn’t confirmed receiving it. Closed-app reminders are not confirmed to work.</p>}
       {live && supported && (
         <div className="row gap wrap">

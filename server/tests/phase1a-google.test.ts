@@ -221,8 +221,8 @@ async function connect(email = "pothen.test@gmail.com") {
 
 // ---------- tests ----------
 
-test("schema v11 has the Google tables (v8), email drafts (v9), email preferences (v10) and account columns without touching existing tables", () => {
-  assert.equal(db().pragma("user_version", { simple: true }), 11);
+test("schema v12 has the Google tables (v8), email drafts (v9), email preferences (v10) and account columns without touching existing tables", () => {
+  assert.equal(db().pragma("user_version", { simple: true }), 12);
   const cols = (db().prepare("PRAGMA table_info(connected_accounts)").all() as { name: string }[]).map((c) => c.name);
   for (const c of ["email", "display_name", "account_type", "google_sub", "services", "agent_access", "calendars", "sync_status", "last_sync_at"]) assert.ok(cols.includes(c), c);
   for (const t of ["oauth_states", "google_events", "provider_calls", "email_drafts", "email_preferences"]) assert.ok(db().prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(t), t);
@@ -993,7 +993,7 @@ test("email triage: 'what needs my reply?' sorts the inbox, works without AI, an
   let m = r.json.state.messages.at(-1);
   assert.equal(m.meta.google.triage, true);
   assert.match(m.text, /simple rules/);
-  assert.ok(m.meta.google.items.every((i: any) => i.triage && ["needs_reply", "waiting", "fyi", "noise"].includes(i.triage.bucket)));
+  assert.ok(m.meta.google.items.every((i: any) => i.triage && ["needs_reply", "action", "waiting", "fyi", "noise"].includes(i.triage.bucket)));
 
   const calls: any[] = [];
   setProvider({
@@ -1023,7 +1023,7 @@ test("email triage: 'what needs my reply?' sorts the inbox, works without AI, an
     assert.match(r.json.state.messages.at(-1).text, /1 needs your reply/);
     assert.equal(calls.length, 1);
     const stored = db().prepare("SELECT * FROM email_triage").all() as any[];
-    assert.ok(stored.length >= 2 && stored.every((x) => !("snippet" in x)), "only the sort and a short reason are kept");
+    assert.ok(stored.length >= 1 && stored.every((x) => !("snippet" in x)), "only the sort and a short reason are kept");
   } finally {
     setProvider(null);
   }

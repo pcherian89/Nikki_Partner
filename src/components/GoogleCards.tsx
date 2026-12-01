@@ -23,7 +23,7 @@ const dayLabel = (d: string, today: string) => {
   return new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).format(dt);
 };
 
-const TRIAGE_LABEL: Record<string, string> = { needs_reply: "Needs your reply", waiting: "Waiting on others", fyi: "Worth knowing", noise: "Newsletters and automated" };
+const TRIAGE_LABEL: Record<string, string> = { needs_reply: "Needs your reply", action: "Needs your action", waiting: "Waiting on others", fyi: "Worth knowing", noise: "Newsletters and automated" };
 
 export function GoogleCard({ g, tz, actions }: { g: Any; tz: string; actions: AppActions }) {
   if (g.kind === "email") {

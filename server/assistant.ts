@@ -54,7 +54,8 @@ import { buildFacts, computeTaskMeta, deadlinesThisWeek, suggestNext } from "./d
 import type { Viewer } from "./timer.js";
 
 export { UserFacingError } from "./errors.js";
-import { answerIntent, briefingIntent, composeAnswer, detectIntent, pickAccounts } from "./google/chat.js";
+import { answerIntent, briefingIntent, composeAnswer, detectIntent, pickAccounts, plainAsk } from "./google/chat.js";
+import { applyProposal, HANDLING, understandHandling, type Proposal as HandlingProposal } from "./handling.js";
 import { usableAccounts } from "./google/accounts.js";
 import { needsUnderstanding, understandMessage } from "./understand.js";
 import { statusAnswer } from "./actionStatus.js";
@@ -435,6 +436,41 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
       addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
       const message = addMessage(db, { role: "assistant", text, meta: { kind: input.kind, understood: "preference_change" } as ChatMessage["meta"] });
       return { message, proposal: null };
+    }
+    // Ongoing help Nikki offered to set up ("A briefing every weekday at 8 AM?") starts only on your yes.
+    const handlingOffer = (lastNikki?.meta as { handlingProposal?: HandlingProposal } | undefined)?.handlingProposal;
+    if (handlingOffer && (CONFIRM_WORDS.test(input.text) || /^\s*yes,? (?:set it up|track it|save it)\s*$/i.test(input.text) || /^\s*(no|nope|don'?t|cancel|not now)\b/i.test(input.text))) {
+      const yes = !/^\s*(no|nope|don'?t|cancel|not now)\b/i.test(input.text);
+      let text = "OK, I haven't set anything up.";
+      if (yes) {
+        try {
+          text = applyProposal(db, handlingOffer);
+        } catch (e) {
+          text = e instanceof UserFacingError ? `I couldn't set that up: ${e.message}` : "I couldn't set that up. Please try again.";
+        }
+      }
+      addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+      const message = addMessage(db, { role: "assistant", text, meta: { kind: input.kind, understood: "delegation" } as ChatMessage["meta"] });
+      return { message, proposal: null };
+    }
+    // "Brief me every weekday at 8", "tell me when Asha replies", "Ravi owes me the deck by Friday", "pause the briefing".
+    if (HANDLING.test(plainAsk(input.text)) && input.text.length <= 400) {
+      inFlight.add(ws);
+      let reply: Awaited<ReturnType<typeof understandHandling>>;
+      try {
+        reply = await understandHandling(db, plainAsk(input.text), input.timezone);
+      } finally {
+        inFlight.delete(ws);
+      }
+      if (reply.kind !== "none") {
+        addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+        const meta =
+          reply.kind === "propose"
+            ? { kind: input.kind, understood: "delegation", handlingProposal: reply.proposal, quickReplies: [reply.proposal.type === "commitment" ? "Yes, track it" : "Yes, set it up", "No"] }
+            : { kind: input.kind, understood: "delegation" };
+        const message = addMessage(db, { role: "assistant", text: reply.kind === "propose" ? reply.question : reply.text, meta: meta as ChatMessage["meta"] });
+        return { message, proposal: null };
+      }
     }
     // "Which account should this come from?": your answer names one of your accounts.
     const composing = (lastNikki?.meta as { composeProposal?: { to: string; about: string } } | undefined)?.composeProposal;

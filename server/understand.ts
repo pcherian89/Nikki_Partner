@@ -5,7 +5,7 @@ import { getProvider } from "./provider/index.js";
 import { getBudget, spend } from "./system/budget.js";
 import { addDays, weekdayOf } from "./time.js";
 import { usableAccounts } from "./google/accounts.js";
-import { shownEmails, type Intent } from "./google/chat.js";
+import { plainAsk, shownEmails, type Intent } from "./google/chat.js";
 
 /**
  * Understanding a chat message: one step that works out what the user MEANS before anything answers it.
@@ -61,7 +61,7 @@ export type Route =
 const EMAILISH = /\b(e-?mails?|mails?|inbox|gmail|messages?|newsletters?|repl(?:y|ied|ies)|respond(?:ed)?|wrote|written|sent me|unread|senders?|subject|attachments?|drafts?|forward|cc|bcc)\b/i;
 const CALENDARISH = /\b(calendar|diary|schedule[ds]?|meetings?|events?|appointments?|agenda|invites?|invitations?|busy|booked|free|available|availability|what(?:'s| is)? on|whats on)\b/i;
 /** Questions about whether Nikki did something: "did you add…", "have you set…", "is it done?", "was it saved?". */
-const STATUSISH = /\b(?:did|have|has|had)\s+(?:you|nikki|it|that|this)\b|\b(?:is|was)\s+(?:it|that|this)\s+(?:done|added|saved|sent|set|booked|in|on)\b|\bdid (?:it|that) (?:work|go through)\b/i;
+const STATUSISH = /\b(?:is|was|are|were)\s+(?:the|my|it|that|this|those|these)\b[^?]{0,40}\b(?:done|added|saved|sent|set|booked|scheduled|created|in (?:my |the )?(?:calendar|gmail|drafts))\b|\b(?:did|have|has|had)\s+(?:you|u|nikki|it|that|this)\b|\b(?:is|was)\s+(?:it|that|this)\s+(?:done|added|saved|sent|set|booked|in|on)\b|\bdid (?:it|that) (?:work|go through)\b/i;
 /** Telling Nikki how to treat a sender or topic: "prioritise Asha", "the bank is important", "ignore Medium". */
 const PREFISH = /\b(prioriti[sz]e|deprioriti[sz]e|ignore|(?:is|are) (?:important|a priority)|alert me (?:about|when)|watch (?:for|out for))\b/i;
 /** "Write another version", "give me an alternative": a second draft instead of revising the first. */
@@ -69,7 +69,8 @@ const ANOTHER = /\b(another|second|alternative|different) (version|draft|option|
 const FOLLOW_UP = /\b(it|that|this|those|these|them|one|first|second|third|fourth|fifth|last|latest|top|full|actual|whole|original|say|says|said|mean|about|open|show|read|summari[sz]e|explain|same|instead|again|shorter|longer|warmer|move|change)\b/i;
 
 /** True when a message should be understood before it is answered (cheap: only messages that touch these areas). */
-export function needsUnderstanding(db: DB, text: string): boolean {
+export function needsUnderstanding(db: DB, raw: string): boolean {
+  const text = plainAsk(raw);
   if (text.length > 400) return false;
   if (EMAILISH.test(text) || CALENDARISH.test(text) || STATUSISH.test(text) || PREFISH.test(text)) return true;
   if (!FOLLOW_UP.test(text) || text.length > 160) return false;

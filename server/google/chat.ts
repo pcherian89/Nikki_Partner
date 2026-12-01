@@ -241,16 +241,17 @@ function notConnected(db: DB): ChatAnswer {
   };
 }
 
-function approvalAnswer(db: DB, ap: ApprovalRequest): ChatAnswer {
-  const who = listGoogleAccounts(db).find((a) => a.id === ap.accountId)?.email ?? "your Gmail";
+export function approvalAnswer(db: DB, ap: ApprovalRequest, what: "gmail" | "calendar" = "gmail", after = ""): ChatAnswer {
+  const who = listGoogleAccounts(db).find((a) => a.id === ap.accountId)?.email ?? (what === "calendar" ? "your calendar" : "your Gmail");
+  const thing = what === "calendar" ? `the calendar of ${who}` : who;
   return {
-    text: `Google wants your permission before Nikki can read ${who}. Choose below; only your tap answers Google, and Nikki stays read-only.`,
-    meta: { google: { kind: "approval", approval: ap, accountEmail: who, source: "Gmail · asked by Google · nothing was read yet" } },
+    text: `Google wants your permission before Nikki can read ${thing}. Choose below; only your tap answers Google, and Nikki stays read-only.${after ? ` ${after}` : ""}`,
+    meta: { google: { kind: "approval", approval: ap, accountEmail: who, source: `${what === "calendar" ? "Google Calendar" : "Gmail"} · asked by Google · nothing was read yet` } },
   };
 }
 
 /** Emails Nikki showed or explained most recently in chat, newest card first: for "what does it say?", "the second one". */
-export function shownEmails(db: DB): { accountId: string; threadId: string; sender: string; subject: string; date?: string | null }[] {
+export function shownEmails(db: DB): { accountId: string; threadId: string; sender: string; subject: string; date?: string | null; senderEmail?: string | null }[] {
   const rows = db.prepare("SELECT meta FROM messages WHERE role = 'assistant' AND meta LIKE '%\"google\"%' ORDER BY seq DESC LIMIT 15").all() as { meta: string }[];
   for (const r of rows) {
     let g: Record<string, any> | undefined;
@@ -260,9 +261,9 @@ export function shownEmails(db: DB): { accountId: string; threadId: string; send
       continue;
     }
     if (!g) continue;
-    if (["email_explain", "email_draft", "email_open"].includes(g.kind) && g.accountId && g.threadId) return [{ accountId: g.accountId, threadId: g.threadId, sender: g.sender ?? "", subject: g.subject ?? "" }];
+    if (["email_explain", "email_draft", "email_open"].includes(g.kind) && g.accountId && g.threadId) return [{ accountId: g.accountId, threadId: g.threadId, sender: g.sender ?? "", subject: g.subject ?? "", senderEmail: g.senderEmail ?? null }];
     if (g.kind === "email" && Array.isArray(g.items) && g.items.length) {
-      return g.items.filter((i: any) => i?.accountId && i?.threadId).map((i: any) => ({ accountId: i.accountId, threadId: i.threadId, sender: i.sender ?? "", subject: i.subject ?? "", date: i.date ?? null }));
+      return g.items.filter((i: any) => i?.accountId && i?.threadId).map((i: any) => ({ accountId: i.accountId, threadId: i.threadId, sender: i.sender ?? "", subject: i.subject ?? "", date: i.date ?? null, senderEmail: i.senderEmail ?? null }));
     }
   }
   return [];
@@ -512,13 +513,55 @@ export function freeIntent(text: string, today: string, workStart = "09:00", wor
 }
 
 /** "Brief me", "catch me up", "what does my day look like": the day's briefing. */
-const BRIEF = /^(?:hey\s+)?(?:nikki[,!]?\s+)?(?:please\s+)?(?:can you\s+|could you\s+)?(?:give me (?:a |my )?(?:quick )?(?:briefing|brief|rundown|summary of (?:my|the) day)|brief me|catch me up|(?:my |the )?(?:morning |daily |evening )?briefing|what does (?:my|the) day look like|what'?s my day (?:look(?:ing)? )?like|run me through (?:my|the) day|how does (?:my|the) day look)\b/i;
+const BRIEF = /^(?:hey\s+)?(?:nikki[,!]?\s+)?(?:please\s+)?(?:can you\s+|could you\s+)?(?:give me (?:a |my )?(?:quick )?(?:briefing|brief|rundown|summary of (?:my|the) day)|brief me|catch me up|(?:my |the )?(?:morning |daily |evening )?briefing|what does (?:my |the )?(?:day|today|tomorrow)(?:'s| (?:day|schedule))? look like|what'?s (?:my )?(?:day|today|tomorrow) (?:look(?:ing)? )?like|run me through (?:my |the )?(?:day|today|tomorrow)|how does (?:my |the )?(?:day|today|tomorrow) look)\b/i;
 /** "Prepare me for the board call", "prep for my 3 PM", "get me ready for my next meeting". */
 const PREP = /^(?:hey\s+)?(?:nikki[,!]?\s+)?(?:please\s+)?(?:can you\s+|could you\s+|help me\s+)?(?:prep(?:are)?|get me ready|brief me)\s+(?:me\s+)?(?:for|on|ahead of|before)\s+(.+?)[?.!]*$/i;
 const MEETINGISH = /\b(meeting|call|interview|session|catch.?up|board|review|1:1|one.on.one|lunch|dinner|presentation|pitch|demo|appointment|next|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/i;
 
+/** Words Nikki's routing listens for. A small typing slip in one of them ("breif", "meetng", "inbx") still counts. */
+const VOCAB = ["brief", "briefing", "prepare", "meeting", "meetings", "reply", "replies", "email", "emails", "inbox", "calendar", "tomorrow", "today", "schedule", "remind", "reminder", "important", "notifications", "draft", "drafts", "saved", "gmail", "weekday", "weekdays", "morning", "promised", "owes"];
+/** Real words that are one letter away from a routing word and must stay as they are. */
+const KEEP = new Set(["replay", "remain", "brie", "drafty", "meting", "owed", "owe", "save", "saves", "notification", "dreaft"]);
+function near(a: string, b: string): number {
+  // Damerau-Levenshtein distance, capped (only 0, 1, 2 matter here).
+  if (Math.abs(a.length - b.length) > 2) return 3;
+  const d: number[][] = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  return d[a.length][b.length];
+}
+export function fixTypos(text: string): string {
+  return text.replace(/[A-Za-z]{4,}/g, (w) => {
+    const lw = w.toLowerCase();
+    if (VOCAB.includes(lw) || KEEP.has(lw)) return w;
+    let best: string | null = null;
+    let bestD = 9;
+    for (const v of VOCAB) {
+      const allowed = v.length >= 8 ? 2 : 1;
+      const dist = near(lw, v);
+      if (dist <= allowed && dist < bestD) (best = v), (bestD = dist);
+    }
+    return best ?? w;
+  });
+}
+
+/** Wording only: quote marks, stray punctuation, spaces and small typing slips don't change what a message asks. */
+export const plainAsk = (text: string) =>
+  fixTypos(
+    text
+      .trim()
+      .replace(/^[\s"'`\u201c\u201d\u2018\u2019\u00ab\u00bb]+|[\s"'`\u201c\u201d\u2018\u2019\u00ab\u00bb]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim(),
+  );
+
 export function briefingIntent(text: string, today: string): Intent | null {
-  const t = text.trim();
+  const t = plainAsk(text);
   const p = PREP.exec(t);
   if (p && MEETINGISH.test(p[1])) {
     const date = /\btomorrow\b/i.test(p[1]) ? addDays(today, 1) : /\btoday\b/i.test(p[1]) ? today : undefined;
@@ -528,7 +571,8 @@ export function briefingIntent(text: string, today: string): Intent | null {
   return null;
 }
 
-export function detectIntent(text: string, today: string, opts: { workStart?: string; workEnd?: string } = {}): Intent | null {
+export function detectIntent(raw: string, today: string, opts: { workStart?: string; workEnd?: string } = {}): Intent | null {
+  const text = plainAsk(raw);
   if (text.length > 300) return null;
   if (ACCESS.test(text)) return { kind: "access" };
   const brief = briefingIntent(text, today);
@@ -583,6 +627,22 @@ const itemOf = (r: EmailSummary, all: GoogleAccount[], accounts: GoogleAccount[]
 });
 
 /** "What needs my reply?": the same search, sorted into needs reply / waiting / worth knowing / noise. */
+/**
+ * A readable sender: the person's name when the email gives one, otherwise the organisation from the address
+ * ("hello@notify.railway.app" -> "Railway", "no-reply@accounts.google.com" -> "Google").
+ */
+export function senderName(sender: string, email?: string | null): string {
+  const name = sender.replace(/<[^>]*>/, "").replace(/"/g, "").trim();
+  if (name && !/@/.test(name)) return name;
+  const addr = (email || name).toLowerCase();
+  const host = addr.split("@")[1] ?? "";
+  const parts = host.split(".").filter(Boolean);
+  if (parts.length < 2) return name || addr;
+  const two = parts.slice(-2).join(".");
+  const org = /^(co|com|org|net|gov|ac|edu|bank)\.[a-z]{2}$/.test(two) && parts.length >= 3 ? parts[parts.length - 3] : parts[parts.length - 2];
+  return org ? org.charAt(0).toUpperCase() + org.slice(1) : addr;
+}
+
 async function triageAnswer(
   db: DB,
   intent: Extract<Intent, { kind: "email" }>,
@@ -595,28 +655,30 @@ async function triageAnswer(
     return { text, meta: { google: { kind: "notice" } } };
   }
   const { map, aiUnavailable } = await triageThreads(db, results, { today });
-  const order: Record<Bucket, number> = { needs_reply: 0, waiting: 1, fyi: 2, noise: 3 };
+  const order: Record<Bucket, number> = { needs_reply: 0, action: 1, waiting: 2, fyi: 3, noise: 4 };
   const rows = results
     .map((r) => ({ r, t: map.get(`${r.accountId}|${r.threadId}`)! }))
     .sort((a, b) => order[a.t.bucket] - order[b.t.bucket] || Number(b.t.urgent) - Number(a.t.urgent) || Number(b.r.standing === "important") - Number(a.r.standing === "important") || (Date.parse(b.r.date ?? "") || 0) - (Date.parse(a.r.date ?? "") || 0));
   // Where you wrote last, show who you're waiting on rather than your own name.
   const mine = (r: EmailSummary) => !!r.accountEmail && r.senderEmail?.toLowerCase() === r.accountEmail.toLowerCase();
   const toWhom = (r: EmailSummary) => (r.to[0] ?? "").replace(/<[^>]*>/, "").replace(/"/g, "").trim() || "them";
-  const items = rows.map(({ r, t }) => ({ ...itemOf(r, c.all, c.accounts), ...(mine(r) ? { sender: `You → ${toWhom(r)}` } : {}), triage: { bucket: t.bucket, urgent: t.urgent, reason: t.reason } }));
+  const items = rows.map(({ r, t }) => ({ ...itemOf(r, c.all, c.accounts), sender: mine(r) ? `You → ${toWhom(r)}` : senderName(r.sender, r.senderEmail), triage: { bucket: t.bucket, urgent: t.urgent, reason: t.reason } }));
   const count = (b: Bucket) => rows.filter((x) => x.t.bucket === b).length;
-  const line = ({ r, t }: (typeof rows)[number]) => `• ${t.urgent ? "⚠ " : ""}${r.standing === "important" ? "★ " : ""}${mine(r) ? `You → ${toWhom(r)}` : r.sender}: “${r.subject}”${t.reason ? ` (${t.reason})` : ""}${c.all.length > 1 ? ` · ${accountName(c.accounts.find((a) => a.id === r.accountId) ?? { label: r.accountEmail ?? "", email: r.accountEmail })}` : ""}`;
+  const line = ({ r, t }: (typeof rows)[number]) => `• ${t.urgent ? "⚠ " : ""}${r.standing === "important" ? "★ " : ""}${mine(r) ? `You → ${toWhom(r)}` : senderName(r.sender, r.senderEmail)}: “${r.subject}”${t.reason ? ` (${t.reason})` : ""}${c.all.length > 1 ? ` · ${accountName(c.accounts.find((a) => a.id === r.accountId) ?? { label: r.accountEmail ?? "", email: r.accountEmail })}` : ""}`;
   const needs = rows.filter((x) => x.t.bucket === "needs_reply");
+  const todo = rows.filter((x) => x.t.bucket === "action");
   const waiting = rows.filter((x) => x.t.bucket === "waiting");
   const parts: string[] = [];
-  parts.push(needs.length ? `${needs.length} need${needs.length === 1 ? "s" : ""} your reply:\n${needs.slice(0, 6).map(line).join("\n")}${needs.length > 6 ? `\n…and ${needs.length - 6} more below.` : ""}` : "Nothing needs your reply right now.");
+  parts.push(needs.length ? `${needs.length} need${needs.length === 1 ? "s" : ""} your reply:\n${needs.slice(0, 6).map(line).join("\n")}${needs.length > 6 ? `\n…and ${needs.length - 6} more below.` : ""}` : "Nobody is waiting for a reply from you.");
+  if (todo.length) parts.push(`Needs your action, not a reply (${todo.length}):\n${todo.slice(0, 3).map(line).join("\n")}`);
   if (waiting.length) parts.push(`Waiting on others (${waiting.length}):\n${waiting.slice(0, 3).map(line).join("\n")}`);
   const rest = [count("fyi") ? `${count("fyi")} worth knowing` : "", count("noise") ? `${count("noise")} newsletters or automated` : ""].filter(Boolean).join(", ");
   if (rest) parts.push(`Also: ${rest} (below).`);
   if (aiUnavailable) parts.push(`(Sorted with simple rules, not AI: ${aiUnavailable})`);
   if (c.errors.length) parts.push(`(Couldn't reach ${c.errors.length} account${c.errors.length === 1 ? "" : "s"}.)`);
-  const where = c.accounts.length === 1 ? ` in ${accountName(c.accounts[0])}` : c.all.length > 1 ? " across your accounts" : "";
+  const where = c.accounts.length === 1 ? `In ${accountName(c.accounts[0])}: ` : c.all.length > 1 ? `Across your ${c.accounts.length} accounts: ` : "";
   return {
-    text: `${intent.label}${where}. ${parts.join("\n\n")}`,
+    text: `${where}${parts.join("\n\n")}`,
     meta: {
       google: {
         kind: "email",
