@@ -2,7 +2,8 @@ import { clockIso, getTask, recentMessages, type DB } from "./db.js";
 import { UserFacingError } from "./errors.js";
 import { addDays, currentInstant, localNow } from "./time.js";
 import { commitmentLine, listCommitments } from "./commitments.js";
-import { usableAccounts } from "./google/accounts.js";
+import { accountName, usableAccounts } from "./google/accounts.js";
+import { addRule, findFolders, listRules, removeRule as removeDriveRule, ruleLine, type RuleKind } from "./google/driveRules.js";
 import { listPreferences, removePreference } from "./google/preferences.js";
 import { reviewHeadline } from "./handling.js";
 import { filteredRecently, getFinding, listFindings, reviewInbox, reviewSummary, sinceSummary, type Finding } from "./inbox.js";
@@ -26,7 +27,15 @@ export const FILTERED = /\b(?:what|which emails?) (?:did )?you (?:filter(?:ed)?(
 export const WHY = /^\s*why (?:is|was) (?:this|that|it) (?:important|urgent|flagged|there)\b|^\s*why did you (?:add|flag|create) (?:this|that|it)\b/i;
 export const UNIGNORE = /\b(?:don'?t|do not|stop|never) ignor(?:e|ing)\s+(.{2,60}?)\s*[.!]?\s*$/i;
 
-export const isInboxAsk = (t: string) => t.length <= 300 && (CHECK_NOW.test(t) || FORGETTING.test(t) || CHANGED.test(t) || FILTERED.test(t) || WHY.test(t) || UNIGNORE.test(t));
+// Drive folder rules: "ignore my Personal folder", "use the Revivo folder for Revivo", "keep the Family folder out of briefings".
+export const FOLDER_IGNORE = /\b(?:ignore|skip|never (?:use|read)|don'?t (?:use|read|look (?:in|at)|search))\s+(?:my\s+|the\s+|this\s+)?(.{2,60}?)\s+folder\s*[.!]?\s*$/i;
+export const FOLDER_ONLY = /\buse (?:my\s+|the\s+|this\s+)?(.{2,60}?)\s+folder (?:for|when it'?s about|for anything about)\s+(.{2,40}?)\s*[.!]?\s*$/i;
+export const FOLDER_ROUTINE = /\b(?:keep|leave)\s+(?:my\s+|the\s+|this\s+)?(.{2,60}?)\s+folder out of (?:routine |my )?(?:briefings?|updates?|reviews?)\b|\b(?:don'?t use|not)\s+(?:my\s+|the\s+|this\s+)?(.{2,60}?)\s+folder in (?:routine |my )?(?:briefings?|updates?)\b/i;
+export const FOLDER_LIST = /\b(?:what|which) folders? (?:are you|do you) (?:ignoring|using|skipping)\b|\b(?:show|list) (?:me )?(?:my )?folder rules\b/i;
+export const FOLDER_UNDO = /\bstop ignoring (?:my\s+|the\s+)?(.{2,60}?)\s+folder\b|\bremove the (?:rule for (?:my\s+|the\s+)?)?(.{2,60}?)\s+folder rule\b/i;
+const isFolderAsk = (t: string) => FOLDER_IGNORE.test(t) || FOLDER_ONLY.test(t) || FOLDER_ROUTINE.test(t) || FOLDER_LIST.test(t) || FOLDER_UNDO.test(t);
+
+export const isInboxAsk = (t: string) => t.length <= 300 && (CHECK_NOW.test(t) || FORGETTING.test(t) || CHANGED.test(t) || FILTERED.test(t) || WHY.test(t) || UNIGNORE.test(t) || isFolderAsk(t));
 
 type Answer = { text: string; meta: Record<string, unknown> };
 const at = (iso: string, tz: string) => new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "short", hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(iso)).replace(/\b(am|pm)\b/, (x) => x.toUpperCase());
@@ -43,6 +52,7 @@ function findingLine(f: Finding, tz: string): string {
 }
 
 export async function inboxChatAnswer(db: DB, text: string, tz: string): Promise<Answer | null> {
+  if (isFolderAsk(text)) return folderAnswer(db, text);
   if (CHECK_NOW.test(text)) return checkNow(db, tz);
   if (WHY.test(text)) return whyAnswer(db, tz);
   if (FILTERED.test(text)) return filteredAnswer(db, tz);
@@ -150,4 +160,52 @@ function unignore(db: DB, raw: string): Answer {
   for (const p of hits) removePreference(db, p.id);
   if (hits.length) return { text: `Done. I'm no longer ignoring ${hits.map((p) => p.value).join(", ")}: their emails will be read at the next review. You can see your sender settings under Email → Senders.`, meta: { kind: "notice" } };
   return { text: `I'm not ignoring “${want}”. Notices from banks, payments, security, bookings, travel and official bodies are always kept, even when they come from no-reply addresses. To make sure, say “${want} is important”.`, meta: { kind: "notice" } };
+}
+
+// ---------- Drive folder rules ----------
+
+async function folderAnswer(db: DB, text: string): Promise<Answer> {
+  const accounts = usableAccounts(db, "drive");
+  const note = (t: string) => ({ text: t, meta: { kind: "notice" } });
+  if (FOLDER_LIST.test(text)) {
+    const rules = listRules(db);
+    return note(rules.length ? `Your folder rules:\n${rules.map((r) => `• ${ruleLine(r, accounts)}`).join("\n")}\n\nThese only limit what Nikki uses; Google's permission stays read-only. Say “stop ignoring the X folder” to remove one.` : "You have no folder rules. You can say “ignore my Personal folder”, “use the Revivo folder for Revivo” or “keep the Family folder out of briefings”.");
+  }
+  const undo = FOLDER_UNDO.exec(text);
+  if (undo) {
+    const want = (undo[1] ?? undo[2] ?? "").toLowerCase().trim();
+    const hit = listRules(db).filter((r) => r.folderName.toLowerCase().includes(want));
+    if (!hit.length) return note(`I don't have a rule for a folder called “${want}”. Ask “what folders are you ignoring?” to see them.`);
+    for (const r of hit) removeDriveRule(db, r.id);
+    return note(`Done. Removed: ${hit.map((r) => ruleLine(r, accounts)).join("; ")}.`);
+  }
+  if (!accounts.length) return note("Nikki can't read Google Drive yet, so there's nothing to limit. Allow it under Context → Accounts (“Allow Drive”) first.");
+  const only = FOLDER_ONLY.exec(text);
+  const routine = FOLDER_ROUTINE.exec(text);
+  const ignore = FOLDER_IGNORE.exec(text);
+  const kind: RuleKind = only ? "only_for" : routine ? "no_routine" : "ignore";
+  const name = (only?.[1] ?? routine?.[1] ?? routine?.[2] ?? ignore?.[1] ?? "").trim();
+  const topic = only ? only[2].replace(/^(?:the|my)\s+/i, "").trim() : null;
+  const found: { acc: (typeof accounts)[number]; id: string; title: string }[] = [];
+  const missed: string[] = [];
+  for (const acc of accounts) {
+    try {
+      for (const f of await findFolders(db, acc, name)) found.push({ acc, ...f });
+    } catch {
+      missed.push(accountName(acc));
+    }
+  }
+  const exact = found.filter((f) => f.title.toLowerCase() === name.toLowerCase());
+  const pick = exact.length === 1 ? exact[0] : found.length === 1 ? found[0] : null;
+  if (!pick) {
+    if (!found.length) return note(`I couldn't find a folder called “${name}” in Google Drive${missed.length ? ` (I couldn't search ${missed.join(" and ")} this time)` : ""}. Check its exact name.`);
+    return note(`Several folders match “${name}”: ${found.slice(0, 6).map((f) => `“${f.title}” (${accountName(f.acc)})`).join(", ")}. Tell me the exact name.`);
+  }
+  try {
+    const r = await addRule(db, pick.acc, { id: pick.id, title: pick.title }, kind, topic);
+    const inside = r.tree.length > 1 ? ` (and the ${r.tree.length - 1} folder${r.tree.length === 2 ? "" : "s"} inside it)` : "";
+    return note(`Done. ${ruleLine(r, accounts)}${kind === "ignore" ? inside : ""}. This only limits what Nikki uses; it doesn't change anything in Drive or Google's permission. Say “what folders are you ignoring?” to see your rules.`);
+  } catch (e) {
+    return note(`I couldn't save that rule: ${e instanceof UserFacingError ? e.message : "Google Drive didn't answer"}.`);
+  }
 }

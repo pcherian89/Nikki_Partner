@@ -46,7 +46,35 @@ const google = {
   sent: [] as { id: string; messages: Msg[] }[],
   tools: [] as string[],
   failSearch: false,
+  /** Drive: folders and files, each with its parent folder. */
+  drive: [
+    { id: "fold-personal", title: "Personal", folder: true, parent: "root" },
+    { id: "fold-travel", title: "Travel", folder: true, parent: "fold-personal" },
+    { id: "fold-revivo", title: "Revivo", folder: true, parent: "root" },
+    { id: "fold-family", title: "Family", folder: true, parent: "root" },
+    { id: "file-passport", title: "Passport scan notes", folder: false, parent: "fold-travel" },
+    { id: "file-passport2", title: "Passport renewal checklist", folder: false, parent: "root" },
+    { id: "file-rev-in", title: "Revivo budget", folder: false, parent: "fold-revivo" },
+    { id: "file-rev-out", title: "Revivo budget (old personal copy)", folder: false, parent: "root" },
+    { id: "file-fam", title: "Family holiday budget", folder: false, parent: "fold-family" },
+  ] as { id: string; title: string; folder: boolean; parent: string }[],
+  driveQueries: [] as string[],
 };
+/** A small evaluator for the Drive query forms Nikki writes. */
+function driveSearch(q: string) {
+  google.driveQueries.push(q);
+  const words = [...q.matchAll(/title contains '([^']+)'/g)].map((x) => x[1].toLowerCase());
+  const folderOnly = /mimeType = 'application\/vnd\.google-apps\.folder'/.test(q);
+  const parentOf = q.match(/^'([^']+)' in parents and mimeType = 'application/);
+  const notIn = [...q.matchAll(/not '([^']+)' in parents/g)].map((x) => x[1]);
+  const onlyIn = q.match(/\(('[^']+' in parents(?: or '[^']+' in parents)*)\)/);
+  const only = onlyIn ? [...onlyIn[1].matchAll(/'([^']+)'/g)].map((x) => x[1]) : null;
+  return google.drive
+    .filter((f) => (parentOf ? f.parent === parentOf[1] && f.folder : folderOnly ? f.folder : !f.folder))
+    .filter((f) => parentOf || words.every((w) => f.title.toLowerCase().includes(w)))
+    .filter((f) => !notIn.includes(f.parent) && (!only || only.includes(f.parent)))
+    .map((f) => ({ id: f.id, title: f.title, mimeType: f.folder ? "application/vnd.google-apps.folder" : "application/vnd.google-apps.document", modifiedTime: "2026-11-30T10:00:00Z", viewUrl: `https://docs.google.com/document/d/${f.id}/edit` }));
+}
 function resetMail() {
   google.inbox = [
     { id: "t-asha", messages: [m("a1", "Asha Rao <asha@venue.example>", "Venue contract", "2026-12-01T04:00:00Z", "Hi Pothen, could you send the signed contract by Friday? Thanks, Asha")] },
@@ -77,6 +105,7 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
   const a = (rpc.params?.arguments ?? {}) as Record<string, any>;
   google.tools.push(name);
   const reply = (result: unknown) => json({ jsonrpc: "2.0", id: rpc.id, result: { structuredContent: result, content: [] } });
+  if (url.pathname.startsWith("/drive/") && name === "search_files") return reply({ files: driveSearch(String(a.query)) });
   if (name === "search_threads") {
     if (google.failSearch) return json({ jsonrpc: "2.0", id: rpc.id, result: { isError: true, content: [{ type: "text", text: "Backend error" }] } });
     const q = String(a.query);
@@ -487,4 +516,52 @@ test("the inbox API lists items with their sources and lets you act on them", as
   const one = r.json.findings.find((f: any) => f.status === "new");
   const k = await api("POST", `/api/inbox/findings/${one.id}`, { action: "keep" });
   assert.equal(k.json.findings.find((f: any) => f.id === one.id).status, "kept");
+});
+
+// ---------- 6. Drive: which version, and your folder rules ----------
+
+test("choosing a file: final beats a newer draft (and says so), a higher version beats a lower one, copies come last", async () => {
+  const { chooseVersion, baseTitle } = await import("../google/drive.js");
+  const h = (title: string, modifiedTime: string) => ({ accountId: "a", account: "A", id: title, title, mimeType: "application/vnd.google-apps.document", kind: "Google Doc", modifiedTime, owner: null, link: null, snippet: "" });
+  assert.equal(baseTitle("Revivo proposal v3 DRAFT"), baseTitle("Revivo proposal v2 - FINAL"));
+  let r = chooseVersion([h("Revivo proposal v3 draft", "2026-11-30T10:00:00Z"), h("Revivo proposal v2 FINAL", "2026-11-20T10:00:00Z"), h("Revivo proposal v1", "2026-11-01T10:00:00Z")]);
+  assert.equal(r.best!.title, "Revivo proposal v2 FINAL");
+  assert.match(r.unsure!, /marked final, but “Revivo proposal v3 draft” was changed more recently/);
+  r = chooseVersion([h("Budget final", "2026-11-30T10:00:00Z"), h("Budget draft", "2026-11-20T10:00:00Z")]);
+  assert.equal(r.best!.title, "Budget final");
+  assert.equal(r.unsure, null);
+  r = chooseVersion([h("Copy of Budget", "2026-11-30T10:00:00Z"), h("Budget", "2026-11-20T10:00:00Z")]);
+  assert.equal(r.best!.title, "Budget");
+  r = chooseVersion([h("Proposal v2", "2026-11-20T10:00:00Z"), h("Proposal v4", "2026-11-10T10:00:00Z")]);
+  assert.equal(r.best!.title, "Proposal v4");
+  assert.ok(r.unsure, "a newer file with a lower version number is worth a check");
+});
+
+test("folder rules: ignore a folder (and the folders inside it), one folder for a topic, and leave a folder out of briefings", async () => {
+  const start = await api("POST", "/api/google/connect", { accountId, drive: true });
+  google.scope += " https://www.googleapis.com/auth/drive.readonly";
+  await api("GET", `/oauth/google/callback?code=4/abc&state=${encodeURIComponent(new URL(start.json.url).searchParams.get("state")!)}`);
+  const { searchDocuments } = await import("../google/drive.js");
+  const titles = async (words: string[], routine = false) => (await searchDocuments(db(), { words, routine })).hits.map((x) => x.title).sort();
+
+  assert.deepEqual(await titles(["passport"]), ["Passport renewal checklist", "Passport scan notes"]);
+  let msg = await send("ignore my Personal folder");
+  assert.match(msg.text, /^Done\. Ignore “Personal” \(pothen\.test@gmail\.com\) and the folders inside it \(and the 1 folder inside it\)/);
+  assert.match(msg.text, /doesn't change anything in Drive or Google's permission/);
+  assert.deepEqual(await titles(["passport"]), ["Passport renewal checklist"], "a file in a folder inside Personal is left out too");
+
+  msg = await send("use the Revivo folder for Revivo");
+  assert.match(msg.text, /For revivo, look only in “Revivo”/);
+  assert.deepEqual(await titles(["revivo", "budget"]), ["Revivo budget"], "the copy outside the Revivo folder isn't used");
+
+  msg = await send("keep the Family folder out of briefings");
+  assert.match(msg.text, /Leave “Family” .* out of briefings, project updates and reviews/);
+  assert.deepEqual(await titles(["holiday"]), ["Family holiday budget"], "still found when you ask directly");
+  assert.deepEqual(await titles(["holiday"], true), [], "but not in a briefing");
+
+  msg = await send("what folders are you ignoring?");
+  assert.match(msg.text, /Your folder rules:\n• Ignore “Personal”/);
+  msg = await send("stop ignoring the Personal folder");
+  assert.match(msg.text, /^Done\. Removed: Ignore “Personal”/);
+  assert.deepEqual(await titles(["passport"]), ["Passport renewal checklist", "Passport scan notes"]);
 });

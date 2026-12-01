@@ -4,6 +4,7 @@ import { logActivity } from "../system/activity.js";
 import { spend } from "../system/budget.js";
 import { accessToken, accountName, googleAccount, markNeedsReconnect, usableAccounts, type GoogleAccount } from "./accounts.js";
 import { arr, callReadTool, GoogleError } from "./mcp.js";
+import { listRules, refreshRules, ruleClauses, topicHeldElsewhere } from "./driveRules.js";
 import { ask } from "./understand.js";
 
 /**
@@ -44,6 +45,8 @@ export interface DocSearch {
   since?: string | null;
   /** Only this account (its name or email), when you named one. */
   account?: string;
+  /** A briefing, project update or review (not something you asked about directly): "no_routine" folders are left out. */
+  routine?: boolean;
 }
 
 export const driveAccounts = (db: DB) => usableAccounts(db, "drive");
@@ -146,9 +149,15 @@ export async function searchDocuments(db: DB, s: DocSearch): Promise<{ hits: Doc
     const named = accounts.filter((a) => accountName(a).toLowerCase().includes(want) || (a.email ?? "").toLowerCase().includes(want));
     if (named.length) accounts = named;
   }
+  // Your folder rules (ignore this folder; for this topic only that folder; not in routine briefings), in the query itself.
+  const rules = listRules(db);
+  if (rules.length) await refreshRules(db, accounts).catch(() => undefined);
+  const live = listRules(db);
+  const w0 = searchWords(s);
+  accounts = accounts.filter((a) => !topicHeldElsewhere(live, a.id, w0));
   const run = async (query: string) => {
     const results = await Promise.allSettled(
-      accounts.map((acc) => onAccount(db, acc, async () => arr<Record<string, any>>((await callDrive(db, acc, "search_files", { query, pageSize: MAX_RESULTS, orderBy: "modifiedTime desc", snippetVerbosity: "BRIEF", includeRichMetadata: true })).files).map((f) => toHit(acc, f)))),
+      accounts.map((acc) => onAccount(db, acc, async () => arr<Record<string, any>>((await callDrive(db, acc, "search_files", { query: [query, ...ruleClauses(live, acc.id, w0, !!s.routine)].join(" and "), pageSize: MAX_RESULTS, orderBy: "modifiedTime desc", snippetVerbosity: "BRIEF", includeRichMetadata: true })).files).map((f) => toHit(acc, f)))),
     );
     const hits: DocHit[] = [];
     const missed: string[] = [];
@@ -169,6 +178,59 @@ export async function searchDocuments(db: DB, s: DocSearch): Promise<{ hits: Doc
   }
   found.hits.sort((a, b) => (b.modifiedTime ?? "").localeCompare(a.modifiedTime ?? ""));
   return { hits: found.hits.slice(0, MAX_RESULTS), missed: found.missed, searched: accounts.map(accountName), query };
+}
+
+// ---------- which version? ----------
+
+const FINAL = /\b(final|approved|signed|executed|agreed|clean)\b/i;
+const DRAFT = /\b(draft|wip|working|for review|comments?|tracked|redline)\b/i;
+const OLD = /\b(old|archived?|superseded|obsolete|backup|copy of|do not use|outdated)\b|^copy of /i;
+const VERSION = /\b(?:v|ver\.?|version|rev\.?|r)\s?(\d{1,3})(?:\.(\d{1,2}))?\b/i;
+
+export function versionStatus(title: string): { status: "final" | "draft" | "old" | "plain"; version: number } {
+  const m = VERSION.exec(title);
+  const version = m ? Number(m[1]) + Number(m[2] ?? 0) / 100 : 0;
+  const status = OLD.test(title) ? "old" : FINAL.test(title) && !DRAFT.test(title) ? "final" : DRAFT.test(title) ? "draft" : "plain";
+  return { status, version };
+}
+/** The title without version, status and date words: files with the same base are versions of one document. */
+export const baseTitle = (title: string) =>
+  title
+    .toLowerCase()
+    .replace(/\.[a-z0-9]{2,4}$/, "")
+    .replace(VERSION, " ")
+    .replace(/\b(final|approved|signed|executed|agreed|clean|draft|wip|working|for review|comments?|tracked|redline|old|archived?|superseded|obsolete|backup|copy of|do not use|outdated|revised|updated|latest|new)\b/g, " ")
+    .replace(/\b\d{1,4}[-./]\d{1,2}(?:[-./]\d{1,4})?\b|\b20\d\d\b/g, " ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+
+/**
+ * Picks the file you most likely mean from search results (newest first): among versions of the same document, a
+ * final or approved one beats a draft, a higher version number beats a lower one, and "old", "archive" or "copy of"
+ * come last. When a newer draft and an older final exist, or two different documents match equally, it says it is
+ * unsure, so a consequential step (attaching, sending) is checked with you rather than guessed.
+ */
+export function chooseVersion(hits: DocHit[]): { best: DocHit | null; others: DocHit[]; unsure: string | null } {
+  if (!hits.length) return { best: null, others: [], unsure: null };
+  const newest = hits[0];
+  const base = baseTitle(newest.title);
+  const same = hits.filter((h) => baseTitle(h.title) === base);
+  const rank = { final: 3, plain: 2, draft: 1, old: 0 } as const;
+  const sorted = [...same].sort((a, b) => {
+    const x = versionStatus(a.title);
+    const y = versionStatus(b.title);
+    return rank[y.status] - rank[x.status] || y.version - x.version || (b.modifiedTime ?? "").localeCompare(a.modifiedTime ?? "");
+  });
+  const best = sorted[0];
+  const others = hits.filter((h) => h !== best);
+  let unsure: string | null = null;
+  const bs = versionStatus(best.title);
+  const newerDraft = same.find((h) => h !== best && (h.modifiedTime ?? "") > (best.modifiedTime ?? "") && versionStatus(h.title).status !== "old");
+  if (newerDraft && bs.status === "final") unsure = `“${best.title}” is marked final, but “${newerDraft.title}” was changed more recently.`;
+  else if (newerDraft) unsure = `“${newerDraft.title}” is newer, but “${best.title}” looks like the later version.`;
+  else if (bs.status !== "final" && same.some((h) => h !== best && versionStatus(h.title).status === bs.status && versionStatus(h.title).version === bs.version)) unsure = `There are several files called something like “${best.title}”.`;
+  else if (same.length === 1 && hits.length > 1 && baseTitle(hits[1].title) !== base && hits[1].modifiedTime?.slice(0, 10) === newest.modifiedTime?.slice(0, 10)) unsure = `“${hits[1].title}” also matches and was changed the same day.`;
+  return { best, others, unsure };
 }
 
 /** One file's details (no content), for attaching it. */
