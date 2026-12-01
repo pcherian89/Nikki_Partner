@@ -215,6 +215,7 @@ export function GoogleCard({ g, tz, actions }: { g: Any; tz: string; actions: Ap
             </li>
           ))}
         </ul>
+        {g.approval && <GoogleApproval approval={g.approval} onDone={(allowed) => allowed && g.retryText && actions.send(g.retryText)} />}
         <p className="g-source small muted">Google Drive · read just now · Nikki only reads files, never changes them</p>
       </div>
     );

@@ -501,7 +501,7 @@ export async function attachFound(db: DB, draftId: string, words: string, today:
   if (!driveAccounts(db).length) return " I couldn't attach a file: Nikki can't read Google Drive yet. Allow it under Context → Accounts (“Allow Drive”), then ask again.";
   try {
     const found = await searchDocuments(db, { words: words.split(/\s+/).filter(Boolean) });
-    const ask = found.failures.find((f) => f.approval)?.approval;
+    const ask = found.failures.find((f) => f.approval)?.approval ?? found.sharedAsks[0];
     if (ask && !found.hits.length) {
       attachAsks.set(draftId, ask);
       return ` Nothing is attached yet: Google is asking for your permission before Nikki can read Drive. Answer it on the draft below, and I'll attach the file straight after.`;

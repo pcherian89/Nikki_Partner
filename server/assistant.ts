@@ -612,7 +612,7 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
         try {
           const r = await documentsAnswer(db, route, input.timezone);
           const g = (r.meta as { google?: Record<string, unknown> } | undefined)?.google;
-          if (g?.kind === "approval") g.retryText = input.text; // searched again automatically after your tap
+          if (g?.kind === "approval" || g?.approval) g.retryText = input.text; // searched again automatically after your tap
           addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
           const message = addMessage(db, { role: "assistant", text: r.text, meta: { kind: input.kind, ...r.meta, understood: route.category } as ChatMessage["meta"] });
           return { message, proposal: null };
