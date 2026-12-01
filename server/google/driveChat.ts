@@ -3,6 +3,7 @@ import { UserFacingError } from "../errors.js";
 import { localNow } from "../time.js";
 import { askDocument, chooseVersion, failureText, readDocument, searchDocuments, sourceLine, type DocHit } from "./drive.js";
 import { GoogleError } from "./mcp.js";
+import { approvalAnswer } from "./chat.js";
 
 /**
  * Release 4 in chat: "find the latest proposal", "summarise the Revivo budget sheet", "what commitments are in the
@@ -48,6 +49,9 @@ export async function documentsAnswer(db: DB, r: DocRoute, timezone: string): Pr
       const found = await searchDocuments(db, { words: r.words, type: r.type, since: r.since, account: r.account });
       missed = found.missed;
       const what = r.words.join(" ") || "that";
+      // Google's one-time question before Drive is read: show it as a card (only your tap answers; the search then runs).
+      const ask = found.failures.find((f) => f.approval)?.approval;
+      if (ask && !found.hits.length) return approvalAnswer(db, ask, "drive", "Once you allow it, I'll search again.") as Reply;
       const failed = failureText(found.failures, found.searched);
       // When Drive itself failed, say that, not "no match".
       if (found.failures.length && found.failures.length >= found.searched.length) return notice(`${failed} Nothing was changed. Context → Accounts shows Drive's status; tap “Check Drive” there after fixing it.`);

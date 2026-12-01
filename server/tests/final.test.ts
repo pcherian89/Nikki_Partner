@@ -49,6 +49,7 @@ const google = {
   tools: [] as string[],
   failSearch: false,
   driveFail: "",
+  driveAsks: false,
   /** Drive: folders and files, each with its parent folder. */
   drive: [
     { id: "fold-personal", title: "Personal", folder: true, parent: "root" },
@@ -111,6 +112,8 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
   const reply = (result: unknown) => json({ jsonrpc: "2.0", id: rpc.id, result: { structuredContent: result, content: [] } });
   if (url.pathname.startsWith("/drive/") && name === "search_files") {
     // As Google does: a sort order on a fullText search is refused; and a whole-Drive failure when set.
+    if (google.driveAsks && !rpc.params.inputResponses) return json({ jsonrpc: "2.0", id: rpc.id, result: { resultType: "input_required", requestState: "d1", inputRequests: { approval_choice: { method: "elicitation/create", params: { mode: "form", message: "Allow Nikki to search your Drive?", requestedSchema: { type: "object", properties: { approval_choice: { type: "string", enum: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"], enumNames: ["Allow once", "Always allow", "Don't allow"] } } } } } } } });
+    if (rpc.params.inputResponses?.approval_choice?.content?.approval_choice === "ALLOW_TOOL_ALWAYS") google.driveAsks = false;
     if (google.driveFail) return json({ jsonrpc: "2.0", id: rpc.id, result: { isError: true, content: [{ type: "text", text: google.driveFail }] } });
     if (a.orderBy && /fullText/.test(String(a.query))) return json({ jsonrpc: "2.0", id: rpc.id, result: { isError: true, content: [{ type: "text", text: "Sorting is not supported for queries with fullText terms." }] } });
     return reply({ files: driveSearch(String(a.query)) });
@@ -690,4 +693,21 @@ test("'please find attached' with nothing attached is caught", async () => {
   assert.equal(mentionsAttachment("Hi,\n\nPlease find attached the Operation Meghalaya 2027 – Daily Dashboard."), true);
   assert.equal(mentionsAttachment("I've enclosed the budget."), true);
   assert.equal(mentionsAttachment("Thanks for the update, see you Friday."), false);
+});
+
+test("Drive: Google's one-time question is shown as a card (not an error); after 'Always allow' the search runs and the account shows Drive working", async () => {
+  const { driveCheck } = await import("../google/drive.js");
+  ai.understand = { category: "search", action: "documents", pick: 0, gmailQuery: "", limit: 0, label: "", question: "", instruction: "", account: "", from: "", to: "", start: "", end: "", subject: "", reply: "", prefKind: "", prefValue: "", recipient: "", docWords: "Meghalaya", docType: "", docPick: 0, attach: "" };
+  google.driveAsks = true;
+  const msg = await send("find files containing Meghalaya");
+  assert.match(msg.text, /Google wants your permission before Nikki can read the Google Drive of pothen\.test@gmail\.com/);
+  const g = (msg.meta as any).google;
+  assert.equal(g.kind, "approval");
+  assert.equal(g.retryText, "find files containing Meghalaya", "searched again after the tap");
+  const r = await api("POST", `/api/google/approvals/${g.approval.id}`, { choice: "ALLOW_TOOL_ALWAYS" });
+  assert.equal(r.json.allowed, true);
+  assert.equal(driveCheck(db(), accountId)!.ok, true);
+  const again = await send("find files containing Meghalaya");
+  assert.match(again.text, /Operation Meghalaya 2027/);
+  ai.understand = null;
 });

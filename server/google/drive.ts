@@ -3,7 +3,7 @@ import { UserFacingError } from "../errors.js";
 import { logActivity } from "../system/activity.js";
 import { spend } from "../system/budget.js";
 import { accessToken, accountName, googleAccount, markNeedsReconnect, usableAccounts, type GoogleAccount } from "./accounts.js";
-import { arr, callReadTool, GoogleError } from "./mcp.js";
+import { arr, callReadTool, GoogleError, type ApprovalRequest } from "./mcp.js";
 import { listRules, refreshRules, ruleClauses, topicHeldElsewhere } from "./driveRules.js";
 import { ask } from "./understand.js";
 
@@ -152,6 +152,8 @@ export interface DriveCheck {
   /** Google's own words when it failed (no file names or contents). */
   message: string | null;
 }
+/** Google's own one-time question before an AI assistant reads Drive. Not an error: it waits for your tap. */
+export const APPROVAL_NOTE = "Google is asking for your permission before Nikki can read this Drive. Answer Google's question on the card (Allow once, or always for this kind of request); only your tap answers it.";
 const CHECK_KEY = (accountId: string) => `drive_check:${accountId}`;
 export function driveCheck(db: DB, accountId: string): DriveCheck | null {
   try {
@@ -171,6 +173,11 @@ function recordCheck(db: DB, acc: GoogleAccount, ok: boolean, message: string | 
   } else if (before && !before.ok) logActivity(db, "system", "drive.working_again", acc.id, {}, acc.spaceId);
 }
 
+export function markDriveWorking(db: DB, accountId: string) {
+  const acc = driveAccounts(db).find((a) => a.id === accountId);
+  if (acc) recordCheck(db, acc, true, null);
+}
+
 /** One small real request (one file's details, no content) to prove Drive answers for this account. */
 export async function checkDrive(db: DB, accountId: string): Promise<DriveCheck> {
   const acc = driveAccounts(db).find((a) => a.id === accountId);
@@ -179,7 +186,8 @@ export async function checkDrive(db: DB, accountId: string): Promise<DriveCheck>
     await onAccount(db, acc, () => searchOnce(db, acc, "trashed = false", 1));
     recordCheck(db, acc, true, null);
   } catch (e) {
-    recordCheck(db, acc, false, (e as Error).message);
+    const approval = e instanceof GoogleError && e.code === "approval_needed" && e.approval;
+    recordCheck(db, acc, false, approval ? APPROVAL_NOTE : (e as Error).message);
   }
   return driveCheck(db, accountId)!;
 }
@@ -204,6 +212,8 @@ export interface DriveFailure {
   account: string;
   accountId: string;
   message: string;
+  /** Google is asking for your permission before Drive is read (MCP form elicitation): shown as a card; only your tap answers. */
+  approval?: ApprovalRequest;
 }
 
 /** Searches every account you allowed (or the one you named), newest first. Accounts that fail are named, with why. */
@@ -230,8 +240,10 @@ export async function searchDocuments(db: DB, s: DocSearch): Promise<{ hits: Doc
         hits.push(...r.value);
         recordCheck(db, acc, true, null);
       } else {
-        const message = (r.reason as Error)?.message ?? "Google Drive didn't answer.";
-        failures.push({ account: accountName(acc), accountId: acc.id, message });
+        const err = r.reason as GoogleError;
+        const approval = err instanceof GoogleError && err.code === "approval_needed" ? err.approval : undefined;
+        const message = approval ? APPROVAL_NOTE : (err as Error)?.message ?? "Google Drive didn't answer.";
+        failures.push({ account: accountName(acc), accountId: acc.id, message, ...(approval ? { approval } : {}) });
         recordCheck(db, acc, false, message);
       }
     });
@@ -259,6 +271,7 @@ export async function searchDocuments(db: DB, s: DocSearch): Promise<{ hits: Doc
 export function failureText(f: DriveFailure[], searched: string[]): string {
   if (!f.length) return "";
   const why = [...new Set(f.map((x) => x.message))].join(" ");
+  if (f.every((x) => x.approval)) return ` ${APPROVAL_NOTE}`;
   if (f.length >= searched.length) return `I couldn't search Google Drive (${f.map((x) => x.account).join(" and ")}): the search itself failed, so this is not a “no match”. ${why}`;
   return ` I couldn't search ${f.map((x) => x.account).join(" and ")} this time (${why}), so it may be there.`;
 }

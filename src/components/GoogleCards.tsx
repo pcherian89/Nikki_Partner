@@ -141,6 +141,7 @@ export function GoogleCard({ g, tz, actions }: { g: Any; tz: string; actions: Ap
   if (g.kind === "email_draft" && g.draft) {
     return (
       <div className="g-card">
+        {g.attachAsk && <DriveAsk g={g} actions={actions} />}
         <EmailDraftView draft={g.draft} link={g.link} />
         <p className="g-source small muted">
           {g.source}
@@ -234,6 +235,29 @@ export function GoogleCard({ g, tz, actions }: { g: Any; tz: string; actions: Ap
  * Google's own permission question, with Google's own choices. Only your tap answers Google; Nikki never answers for
  * you. Whatever you choose, Nikki stays read-only (no sending, deleting, labelling or marking as read).
  */
+/** Google's Drive question on a draft: after your "Allow", the file you asked for is found and attached. */
+function DriveAsk({ g, actions }: { g: Any; actions: Any }) {
+  const [note, setNote] = useState<string | null>(null);
+  return (
+    <div className="g-approval-wrap">
+      <GoogleApproval
+        approval={g.attachAsk}
+        onDone={async (allowed) => {
+          if (!allowed) return setNote("Nothing was read or attached.");
+          try {
+            const r = await api<Any>("POST", `/api/email-drafts/${encodeURIComponent(g.draft.draftId)}/attach-found`, { words: g.attachWords });
+            setNote(r.note);
+            void actions.mutate("GET", "/api/state");
+          } catch (e) {
+            setNote((e as Error).message);
+          }
+        }}
+      />
+      {note && <p className="small">{note} Open the draft in Email → Drafts to see it.</p>}
+    </div>
+  );
+}
+
 export function GoogleApproval({ approval, onDone, forAction = false }: { approval: Any; onDone: (allowed: boolean) => void; forAction?: boolean }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -251,7 +275,7 @@ export function GoogleApproval({ approval, onDone, forAction = false }: { approv
               : `You chose “${label}”. ${r.action?.status === "failed" ? `It didn’t work: ${r.action.error ?? "Google refused"}.` : "Nikki is checking it in Google."}`
             : `You chose “${label}”. Nothing was changed.`
           : r.allowed
-            ? `You chose “${label}”. Reading your ${approval.product === "calendar" ? "calendar" : "email"} now…`
+            ? `You chose “${label}”. Reading your ${approval.product === "calendar" ? "calendar" : approval.product === "drive" ? "Google Drive" : "email"} now…`
             : `You chose “${label}”. Nothing was read.`,
       );
       onDone(r.allowed);

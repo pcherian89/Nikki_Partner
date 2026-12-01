@@ -581,7 +581,9 @@ function DrivePermission({ a, st, busy, call, onAllow }: { a: Any; st: Any; busy
             ? "Drive: Google granted permission, but Nikki hasn't completed a real Drive search yet."
             : c.ok
               ? `Drive: working. Last real search succeeded ${fmtRecent(c.at)}. Nikki finds and reads files when you ask (never changes them).`
-              : `Drive: permission granted, but Drive isn't working. Last attempt ${fmtRecent(c.at)}: ${c.message ?? "Google didn't answer."}`}
+              : /^Google is asking for your permission/.test(c.message ?? "")
+                ? `Drive: permission granted; Google also wants your answer to its own question before Nikki reads Drive. ${a.approval ? "Answer it above." : "Tap Check Drive now and Google will ask here."}`
+                : `Drive: permission granted, but Drive isn't working. Last attempt ${fmtRecent(c.at)}: ${c.message ?? "Google didn't answer."}`}
         </p>
         <p className="muted">
           <button className="link small" disabled={busy === `drivecheck:${a.id}`} onClick={() => call("POST", `/api/google/accounts/${a.id}/check-drive`, {}, undefined, `drivecheck:${a.id}`)}>
