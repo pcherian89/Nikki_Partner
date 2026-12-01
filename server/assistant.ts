@@ -54,7 +54,9 @@ import { buildFacts, computeTaskMeta, deadlinesThisWeek, suggestNext } from "./d
 import type { Viewer } from "./timer.js";
 
 export { UserFacingError } from "./errors.js";
-import { answerIntent, briefingIntent, composeAnswer, detectIntent, linkInsteadOfFile, pickAccounts, plainAsk } from "./google/chat.js";
+import { answerIntent, briefingIntent, composeAnswer, detectIntent, pickAccounts, plainAsk } from "./google/chat.js";
+import { currentDraft, editDraft, type DraftEdit } from "./google/draftFiles.js";
+import { shownDocs } from "./google/driveChat.js";
 import { inboxChatAnswer, isInboxAsk } from "./inboxChat.js";
 import { applyProposal, HANDLING, understandHandling, type Proposal as HandlingProposal } from "./handling.js";
 import { calendarChangeAnswer } from "./google/calendarChat.js";
@@ -465,19 +467,6 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
       const message = addMessage(db, { role: "assistant", text, meta: meta as ChatMessage["meta"] });
       return { message, proposal: null };
     }
-    // "Copy the link and put it in the email" right after a draft with an attached Drive file: the link goes into the
-    // email text instead of the attached copy. Nothing is sent, and Drive sharing isn't changed.
-    const draftMeta = lastDraft as { kind?: string; draft?: { draftId?: string } & Record<string, unknown> } | undefined;
-    if (draftMeta?.kind === "email_draft" && draftMeta.draft?.draftId && LINK_INSTEAD.test(input.text)) {
-      const done = linkInsteadOfFile(db, draftMeta.draft.draftId);
-      if (done) {
-        addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
-        const google = { ...(draftMeta as Record<string, unknown>), draft: { ...draftMeta.draft, body: done.draft.body, attachments: done.draft.attachments }, fetchedAt: new Date().toISOString() };
-        delete (google as Record<string, unknown>).attachAsk;
-        const message = addMessage(db, { role: "assistant", text: done.text, meta: { kind: input.kind, understood: "draft_creation", google } as ChatMessage["meta"] });
-        return { message, proposal: null };
-      }
-    }
     // A calendar change Nikki showed ("Add “Dinner” … Shall I go ahead?"): your yes approves exactly that change.
     const calOffer = (lastNikki?.meta as { calendarAction?: { id: string; paramsHash: string; consequential?: boolean; approveLabel?: string } } | undefined)?.calendarAction;
     const NO = /^\s*(no|nope|don'?t|not now|leave it)\b/i;
@@ -576,12 +565,12 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
       }
     }
     // "Which account should this come from?": your answer names one of your accounts.
-    const composing = (lastNikki?.meta as { composeProposal?: { to: string; about: string; attach?: string; attachLink?: boolean } } | undefined)?.composeProposal;
+    const composing = (lastNikki?.meta as { composeProposal?: { to: string; about: string; attach?: string; fileMode?: "link" | "file" | "both"; attachLink?: boolean } } | undefined)?.composeProposal;
     const chosen = composing && input.text.length <= 80 ? pickAccounts(usableAccounts(db, "gmail"), input.text.replace(/^(?:from|use)\s+/i, "").replace(/[.!]$/, "")) : null;
     if (composing && chosen?.length === 1 && !/^(all|both)/i.test(input.text.trim())) {
       inFlight.add(ws);
       try {
-        const answer = await composeAnswer(db, { ...composing, account: chosen[0].email ?? undefined }, input.timezone);
+        const answer = await composeAnswer(db, { ...composing, fileMode: composing.fileMode ?? (composing.attachLink ? "link" : undefined), account: chosen[0].email ?? undefined }, input.timezone);
         addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
         const message = addMessage(db, { role: "assistant", text: answer.text, meta: { kind: input.kind, ...answer.meta, understood: "draft_creation" } as ChatMessage["meta"] });
         return { message, proposal: null };
@@ -611,6 +600,15 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
         } finally {
           inFlight.delete(ws);
         }
+      } else if (route?.route === "draft_edit") {
+        inFlight.add(ws);
+        try {
+          const message = await draftEditMessage(db, input, route.edit, route.category);
+          if (message) return { message, proposal: null };
+        } finally {
+          inFlight.delete(ws);
+        }
+        intent = patterns();
       } else if (route?.route === "calendar_change") {
         inFlight.add(ws);
         try {
@@ -647,6 +645,11 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
       } else if (route?.route === "planner") {
         plannerNote = route.note ?? plannerNote;
         intent = null;
+      } else if (!route && LINK_INSTEAD.test(input.text) && currentDraft(db)) {
+        // The AI isn't available (budget used up): "use the link instead" on the draft still works, without rewording.
+        const message = await draftEditMessage(db, input, { instruction: "", to: "", cc: "", subject: "", account: "", fileMode: "link", attach: "", saveGmail: false }, "draft_change");
+        if (message) return { message, proposal: null };
+        intent = patterns();
       } else intent = patterns();
     } else intent = patterns();
     if (intent) {
@@ -919,3 +922,46 @@ function persistTurn(
   })();
 }
 
+
+
+/**
+ * A change to the draft being worked on ("make it shorter", "use my other account", "include the link instead",
+ * "save it"): applied to that draft, and the same draft card is shown again, updated. Null if there is no draft.
+ */
+async function draftEditMessage(db: DB, input: { text: string; kind: ChatMessage["meta"] extends infer M ? (M extends { kind?: infer K } ? K : never) : never; timezone: string }, e: { instruction: string; to: string; cc: string; subject: string; account: string; fileMode: DraftEdit["fileMode"]; attach: string; saveGmail: boolean }, category: string): Promise<ChatMessage | null> {
+  const cur = currentDraft(db);
+  if (!cur) return null;
+  let accountId: string | undefined;
+  let accountNote = "";
+  if (e.account) {
+    const all = usableAccounts(db, "gmail");
+    const picked = pickAccounts(all, e.account);
+    if (picked?.length === 1) accountId = picked[0].id;
+    else accountNote = ` I couldn't tell which account you meant; your accounts are ${all.map((a) => a.email ?? a.label).join(" and ")}.`;
+  }
+  let text: string;
+  let google: Record<string, unknown> = cur.google;
+  try {
+    const r = await editDraft(db, cur.draftId, { instruction: e.instruction, to: e.to, cc: e.cc, subject: e.subject, accountId, fileMode: e.fileMode, attach: e.attach, saveGmail: e.saveGmail }, { tz: input.timezone, linked: cur.linked, shown: shownDocs(db) });
+    text = r.text + accountNote;
+    const d = r.draft;
+    google = {
+      ...cur.google,
+      accountId: d.accountId,
+      accountIds: [d.accountId],
+      subject: d.subject,
+      draft: { ...(cur.google.draft as Record<string, unknown>), to: d.to, cc: d.cc, subject: d.subject, body: d.body, from: d.accountEmail, attachments: d.attachments, gmailAllowed: d.gmailAllowed, sendAllowed: d.sendAllowed },
+      linkedFiles: r.linked,
+      fetchedAt: new Date().toISOString(),
+      source: `Changed by Nikki as you asked · not sent`,
+    };
+    delete google.attachAsk;
+    delete google.attachWords;
+    if (r.ask) Object.assign(google, { attachAsk: r.ask, attachWords: e.attach });
+  } catch (err) {
+    if (!(err instanceof UserFacingError)) throw err;
+    text = err.message;
+  }
+  addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+  return addMessage(db, { role: "assistant", text, meta: { kind: input.kind, understood: category, google } as ChatMessage["meta"] });
+}

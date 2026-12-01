@@ -11,10 +11,10 @@ import { UserFacingError } from "../errors.js";
 import { composeEmail, draftReply, explainEmail } from "./understand.js";
 import { sendHint } from "./emailSend.js";
 import { chooseVersion, driveAccounts, failureText, searchDocuments, sourceLine, type DocHit } from "./drive.js";
-import { mentionsAttachment, MISSING_ATTACHMENT } from "../../shared/types.js";
-import { attachToDraft } from "./attachments.js";
-import { getDraft, updateDraft, type EmailDraftRecord } from "./drafts.js";
-import { removeAttachment } from "./attachments.js";
+import { mentionsAttachment, mentionsMissingLink, MISSING_ATTACHMENT, MISSING_LINK } from "../../shared/types.js";
+import { getDraft } from "./drafts.js";
+import { addressFor, applyFiles, draftFile, findFile, rememberAsk, takeAttachAsk, type FileMode } from "./draftFiles.js";
+export { attachFound, takeAttachAsk, withLink } from "./draftFiles.js";
 import { triageThreads, type Bucket } from "./triage.js";
 import { dayBriefingAnswer, meetingPrepAnswer, projectUpdateAnswer } from "../briefing.js";
 
@@ -33,7 +33,7 @@ export type Intent =
   | { kind: "clarify"; text: string }
   | { kind: "email"; query: string; label: string; limit: number; account?: string; triage?: boolean }
   | { kind: "email_explain"; query: string | null; question: string; label: string; pick?: number; account?: string }
-  | { kind: "email_draft"; query: string | null; instruction: string; label: string; pick?: number; account?: string; alternative?: boolean; attach?: string; attachLink?: boolean }
+  | { kind: "email_draft"; query: string | null; instruction: string; label: string; pick?: number; account?: string; alternative?: boolean; attach?: string; fileMode?: FileMode }
   | { kind: "email_open"; query: string | null; label: string; pick?: number; account?: string }
   | { kind: "calendar"; from: string; to: string; label: string }
   | { kind: "next_event" }
@@ -386,7 +386,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
     found = sortNewest(found, intent.query, all.map((a) => a.email ?? ""));
     if (!found.length) {
       return {
-        text: errors.length ? `I couldn't search Gmail just now. ${errors[0]}` : `I couldn't find an email ${intent.label.replace(/^(?:Email|Reply to the email)\s*/, "") || "like that"}. I searched Gmail for: ${[...tried].join(", then ")}.${heldBack(omitted)} Try their name as it appears in Gmail, or their email address.`,
+        text: errors.length ? `I couldn't search ${errors.length >= all.length ? "Gmail just now, so this is not a “no match”" : `all your accounts (${errors.join("; ")}), and found nothing in the rest`}. ${errors.length >= all.length ? errors[0] : ""}`.trim() : `I couldn't find an email ${intent.label.replace(/^(?:Email|Reply to the email)\s*/, "") || "like that"}. I searched Gmail for: ${[...tried].join(", then ")}.${heldBack(omitted)} Try their name as it appears in Gmail, or their email address.`,
         meta: { google: { kind: "notice" } },
       };
     }
@@ -446,9 +446,9 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
         },
       };
     }
-    const pre = intent.attach && intent.attachLink ? await linkFor(db, intent.attach) : null;
-    const { ref, draft } = await draftReply(db, { ...target, instruction: intent.instruction, today, alternative: intent.alternative, ...(pre ? { link: { title: pre.hit.title, url: pre.hit.link! } } : {}) });
-    const attached0 = pre ? linkWritten(db, draft.draftId, pre, today) : intent.attach ? await attachFound(db, draft.draftId, intent.attach, today, intent.attachLink) : "";
+    const pre = await prepareFile(db, intent.attach, intent.fileMode);
+    const { ref, draft } = await draftReply(db, { ...target, instruction: intent.instruction, today, alternative: intent.alternative, files: pre?.files });
+    const attached0 = finishFile(db, draft.draftId, pre, today);
     const attached = attached0 + missingAttachmentNote(db, draft.draftId);
     return {
       text: `Here's a draft reply to ${ref.sender || draft.to} about “${ref.subject}”.${all.length > 1 && ref.accountEmail ? ` It came to ${ref.accountEmail}, so reply from that account.` : ""}${attached} It's saved in Email → Drafts. ${sendHint(db, ref.accountId, "reply")}`,
@@ -462,7 +462,8 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
           sender: ref.sender,
           link: ref.link,
           draft: attached ? { ...draft, body: getDraft(db, draft.draftId)?.body ?? draft.body, attachments: getDraft(db, draft.draftId)?.attachments ?? [] } : draft,
-          ...attachAskMeta(draft.draftId, intent.attach, intent.attachLink),
+          ...attachAskMeta(draft.draftId, intent.attach, intent.fileMode),
+          ...linkedOf(pre),
           fetchedAt: new Date().toISOString(),
           source: `Written by Nikki's AI${all.length > 1 && ref.accountEmail ? ` · reply from ${ref.accountEmail}` : ""} · not sent`,
         },
@@ -483,118 +484,38 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
 /** "Please find attached" with nothing attached: say so plainly (the draft card and the send preview warn too). */
 function missingAttachmentNote(db: DB, draftId: string): string {
   const d = getDraft(db, draftId);
-  return d && !(d.attachments ?? []).length && mentionsAttachment(d.body ?? "") ? ` Careful: ${MISSING_ATTACHMENT}` : "";
+  if (!d) return "";
+  if (!(d.attachments ?? []).length && mentionsAttachment(d.body ?? "")) return ` Careful: ${MISSING_ATTACHMENT}`;
+  return mentionsMissingLink(d.body ?? "") ? ` Careful: ${MISSING_LINK}` : "";
 }
 
-/** Google's Drive question from the last attach attempt on a draft, so the draft card can show it. */
-const attachAsks = new Map<string, ApprovalRequest>();
-export const takeAttachAsk = (draftId: string) => {
-  const a = attachAsks.get(draftId);
-  attachAsks.delete(draftId);
-  return a ?? null;
-};
-
-const attachAskMeta = (draftId: string, words: string | undefined, link?: boolean) => {
+const attachAskMeta = (draftId: string, words: string | undefined, mode?: FileMode) => {
   const ask = takeAttachAsk(draftId);
-  return ask && words ? { attachAsk: ask, attachWords: words, ...(link ? { attachLink: true } : {}) } : {};
+  return ask && words ? { attachAsk: ask, attachWords: words, ...(mode && mode !== "file" ? { attachMode: mode } : {}) } : {};
 };
 
-/** Where a link goes in the email: before the sign-off ("Best regards, …") if there is one, else at the end. */
-export function withLink(body: string, title: string, url: string): string {
-  if (body.includes(url)) return body;
-  const text = body.replace(/\b(please )?find attached\b/i, (_m, p: string | undefined) => `${p ? (p[0] === "P" ? "Please " : "please ") : ""}find below the link to`);
-  const line = `${title}: ${url}`;
-  const lines = text.replace(/\s+$/, "").split("\n");
-  const signOff = lines.findLastIndex((l) => /^\s*(?:(?:with\s+)?(?:best|kind|warm|warmest)?\s*(?:regards|wishes)|thanks|thank you|many thanks|cheers|sincerely|yours(?: sincerely| truly)?|best)\b[,.!]?/i.test(l));
-  // No "Regards": a bare name on its own last line (after a blank line) is the signature.
-  const n = lines.length;
-  const bareName = n > 2 && !lines[n - 2].trim() && /^[\p{L}][\p{L}.' -]{0,40}$/u.test(lines[n - 1].trim()) && lines[n - 1].trim().split(/\s+/).length <= 3 ? n - 1 : -1;
-  const at = signOff > 0 ? signOff : bareName;
-  if (at > 0) return [...lines.slice(0, at), line, "", ...lines.slice(at)].join("\n").replace(/\n{3,}/g, "\n\n");
-  if (signOff > 0) return [...lines.slice(0, signOff), line, "", ...lines.slice(signOff)].join("\n").replace(/\n{3,}/g, "\n\n");
-  return `${lines.join("\n")}\n\n${line}`;
-}
-
-const LINK_NOTE = " The link opens only for people who already have access to the file; Nikki can't change sharing, so use Share in Google Drive if they need access.";
+/** Without the AI (budget used up): a request that clearly asks for a file's link rather than a copy. */
+export const wantsLink = (text: string) => /\blinks?\b/i.test(text) && !/\b(?:file|copy|excel|pdf|xlsx)\s+and\s+(?:the\s+)?link\b|\blink\s+and\s+(?:the\s+)?(?:file|copy)\b|\bboth\b/i.test(text);
 
 /**
- * "Copy the link into the email" after a draft: puts the Drive link of each attached file into the email text and
- * removes the attached copy. Null when the draft has no attached Drive file with a link.
+ * New emails and replies with a Drive file: the file is found first, so the email is written around it in the one
+ * drafting step; ordinary code then attaches the copy and checks the link. If it can't be found, the email is still
+ * written (without it) and Nikki says why.
  */
-export function linkInsteadOfFile(db: DB, draftId: string): { text: string; draft: EmailDraftRecord } | null {
-  const d = getDraft(db, draftId);
-  const files = (d?.attachments ?? []).filter((a) => a.link);
-  if (!d || !files.length) return null;
-  let body = d.body ?? "";
-  for (const f of files) body = withLink(body, f.title, f.link!);
-  updateDraft(db, draftId, { body });
-  for (const f of files) removeAttachment(db, draftId, f.fileId);
-  const names = files.map((f) => `“${f.title}”`).join(" and ");
-  return {
-    text: `Done: the email now has the link to ${names} instead of an attached copy.${LINK_NOTE} If you want the file attached as well, ask me to attach it again. The draft is below; nothing was sent.`,
-    draft: getDraft(db, draftId)!,
-  };
+async function prepareFile(db: DB, words: string | undefined, mode: FileMode | undefined) {
+  if (!words) return null;
+  const r = await findFile(db, words);
+  return { r, mode: mode ?? "file", files: r.ok ? [draftFile(r.found.hit, mode ?? "file")] : undefined };
 }
-
-/** True when the request asks for a file's link rather than a copy ("attach the link to the dashboard"). */
-export const wantsLink = (text: string) => /\blinks?\b/i.test(text) && !/\b(?:file|copy|excel|pdf|xlsx)\s+and\s+(?:the\s+)?link\b|\blink\s+and\s+(?:the\s+)?(?:file|copy)\b/i.test(text);
-
-/**
- * "Draft an email with the link to …": finds the file BEFORE the email is written, so the drafter can put the link
- * where it belongs. Null when it can't (Drive off, Google's question, no match, an error): the draft is then written
- * first and attachFound explains what happened.
- */
-export async function linkFor(db: DB, words: string): Promise<{ hit: DocHit; others: DocHit[]; unsure: string | null } | null> {
-  if (!driveAccounts(db).length) return null;
-  try {
-    const found = await searchDocuments(db, { words: words.split(/\s+/).filter(Boolean) });
-    if (!found.hits.length) return null;
-    const { best, others, unsure } = chooseVersion(found.hits);
-    return best?.link ? { hit: best, others, unsure } : null;
-  } catch {
-    return null;
+function finishFile(db: DB, draftId: string, p: Awaited<ReturnType<typeof prepareFile>>, today: string): string {
+  if (!p) return "";
+  if (!p.r.ok) {
+    if (p.r.ask) rememberAsk(draftId, p.r.ask);
+    return ` Nothing is ${p.mode === "link" ? "linked" : "attached"} yet: ${p.r.problem}`;
   }
+  return applyFiles(db, draftId, p.r.found, p.mode, today);
 }
-
-/** After the drafter wrote the email with the link: makes sure the link is there, and says which file it is. */
-function linkWritten(db: DB, draftId: string, l: { hit: DocHit; others: DocHit[]; unsure: string | null }, today: string): string {
-  const d = getDraft(db, draftId);
-  if (d && !(d.body ?? "").includes(l.hit.link!)) updateDraft(db, draftId, { body: withLink(d.body ?? "", l.hit.title, l.hit.link!) });
-  const alt = l.others.length ? ` Other matches: ${l.others.slice(0, 3).map((h) => `“${h.title}”`).join(", ")}.` : "";
-  const check = l.unsure ? ` Please check it's the right version before sending: ${l.unsure}` : "";
-  return ` It includes the link to “${l.hit.title}” (${sourceLine(l.hit, today)}).${LINK_NOTE}${check}${alt}`;
-}
-
-export async function attachFound(db: DB, draftId: string, words: string, today: string, asLink = false): Promise<string> {
-  if (!driveAccounts(db).length) return " I couldn't attach a file: Nikki can't read Google Drive yet. Allow it under Context → Accounts (“Allow Drive”), then ask again.";
-  try {
-    const found = await searchDocuments(db, { words: words.split(/\s+/).filter(Boolean) });
-    const ask = found.failures.find((f) => f.approval)?.approval ?? found.sharedAsks[0];
-    if (ask && !found.hits.length) {
-      attachAsks.set(draftId, ask);
-      return ` Nothing is attached yet: Google is asking for your permission before Nikki can read Drive. Answer it on the draft below, and I'll attach the file straight after.`;
-    }
-    if (found.failures.length && found.failures.length >= found.searched.length) return ` Nothing is attached: ${failureText(found.failures, found.searched)}`;
-    if (!found.hits.length) return ` I couldn't find a file matching “${words}” in Drive, so nothing is attached.${failureText(found.failures, found.searched)}`;
-    const { best: hit, others, unsure } = chooseVersion(found.hits);
-    if (!hit) return " I couldn't find that file, so nothing is attached.";
-    if (asLink) {
-      if (!hit.link) return ` I found “${hit.title}” but Google didn't give its link, so nothing was added.`;
-      const d = getDraft(db, draftId);
-      if (d) updateDraft(db, draftId, { body: withLink(d.body ?? "", hit.title, hit.link) });
-      const altL = others.length ? ` Other matches: ${others.slice(0, 3).map((h) => `“${h.title}”`).join(", ")}.` : "";
-      const checkL = unsure ? ` Please check it's the right version before sending: ${unsure}` : "";
-      return ` I added the link to “${hit.title}” (${sourceLine(hit, today)}) to the email text.${LINK_NOTE}${checkL}${altL}`;
-    }
-    attachToDraft(db, draftId, hit);
-    const alt = others.length ? ` ${unsure ? "Other matches" : "Not the right one? Other matches"}: ${others.slice(0, 3).map((h) => `“${h.title}”`).join(", ")}; you can swap it on the draft.` : "";
-    const check = unsure ? ` Please check it's the right version before sending: ${unsure}` : "";
-    return ` I attached “${hit.title}” (${sourceLine(hit, today)}).${check}${alt}`;
-  } catch (e) {
-    if (e instanceof UserFacingError || e instanceof GoogleError) return ` I couldn't attach the file: ${e.message}`;
-    throw e;
-  }
-}
+const linkedOf = (p: Awaited<ReturnType<typeof prepareFile>>) => (p?.r.ok && p.mode !== "file" && p.r.found.hit.link ? { linkedFiles: [p.r.found.hit] } : {});
 
 /** Works out which day(s) a calendar question is about. */
 export function calendarIntent(text: string, today: string): Extract<Intent, { kind: "calendar" }> | null {
@@ -897,14 +818,15 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
     let text: string;
     const held = omitted.reduce((n, o) => n + o.count, 0);
     const heldText = heldBack(omitted);
-    if (errors.length && !items.length) text = `I couldn't search Gmail just now. ${errors[0]}`;
+    if (errors.length >= accounts.length && !items.length) text = `I couldn't search Gmail just now, so this is not a “no match”. ${errors[0]}`;
+    else if (errors.length && !items.length) text = `I found no emails for that in the account${accounts.length - errors.length === 1 ? "" : "s"} I could search, but I couldn't search ${errors.join("; ")}. So the answer may be incomplete.`;
     else if (!items.length) text = `I didn't find any emails for that${where}. I searched Gmail for: ${intent.query}.${heldText}${!held && shapes.length ? ` (Google's reply contained: ${shapes.join(" | ")}${estimate ? `; it estimated ${estimate} match${estimate === 1 ? "" : "es"}` : ""}.)` : ""}`;
     else {
       const top = items.slice(0, 3).map((i) => `• ${i.standing === "important" ? "★ " : ""}${i.sender}: “${i.subject}”${i.date ? ` (${fmtWhen(i.date, tz)})` : ""}${i.accountName ? ` · ${i.accountName}` : ""}`).join("\n");
       text = `${intent.label}${where}: ${items.length}${more ? "+" : ""} conversation${items.length === 1 ? "" : "s"}.\n${top}${items.length > 3 ? "\n…and more below." : ""}`;
     }
     if (items.length && held) text += `\n(${heldText.trim()})`;
-    if (errors.length && items.length) text += `\n(Couldn't reach ${errors.length} account${errors.length === 1 ? "" : "s"}.)`;
+    if (errors.length && items.length) text += `\n(I couldn't search ${errors.join("; ")}, so this may be incomplete.)`;
     return {
       text,
       meta: {
@@ -1071,7 +993,7 @@ export const isGoogleError = (e: unknown): e is GoogleError => e instanceof Goog
  * A new email (not a reply). Nikki never guesses the sending account: with more than one Gmail account and none
  * named, it asks which one first.
  */
-export async function composeAnswer(db: DB, o: { to: string; about: string; account?: string; attach?: string; attachLink?: boolean }, tz: string): Promise<ChatAnswer> {
+export async function composeAnswer(db: DB, o: { to: string; about: string; account?: string; attach?: string; fileMode?: FileMode }, tz: string): Promise<ChatAnswer> {
   const all = usableAccounts(db, "gmail");
   if (!all.length) return notConnected(db);
   const picked = o.account ? pickAccounts(all, o.account) : all.length === 1 ? all : null;
@@ -1080,15 +1002,17 @@ export async function composeAnswer(db: DB, o: { to: string; about: string; acco
     const names = all.map((a) => accountName(a));
     return {
       text: `Which account should this email come from: ${names.join(" or ")}?`,
-      meta: { google: { kind: "reply" }, composeProposal: { to: o.to, about: o.about, ...(o.attach ? { attach: o.attach } : {}), ...(o.attachLink ? { attachLink: true } : {}) }, quickReplies: names.slice(0, 4) },
+      meta: { google: { kind: "reply" }, composeProposal: { to: o.to, about: o.about, ...(o.attach ? { attach: o.attach } : {}), ...(o.fileMode ? { fileMode: o.fileMode } : {}) }, quickReplies: names.slice(0, 4) },
     };
   }
   const acc = picked[0];
   try {
     const today = localNow(tz).date;
-    const pre = o.attach && o.attachLink ? await linkFor(db, o.attach) : null;
-    let d = await composeEmail(db, { accountId: acc.id, fromEmail: acc.email, to: o.to, about: o.about, today, ...(pre ? { link: { title: pre.hit.title, url: pre.hit.link! } } : {}) });
-    const attached = (pre ? linkWritten(db, d.id, pre, today) : o.attach ? await attachFound(db, d.id, o.attach, today, o.attachLink) : "") + missingAttachmentNote(db, d.id);
+    const pre = await prepareFile(db, o.attach, o.fileMode);
+    const to = o.to && !/@/.test(o.to) ? addressFor(db, o.to) : null;
+    let d = await composeEmail(db, { accountId: acc.id, fromEmail: acc.email, to: to?.email ?? o.to, about: o.about, today, files: pre?.files });
+    const toNote = to ? (to.email ? ` I used ${to.email} for ${o.to}, from your email; check it's right.` : to.choices.length ? ` I found more than one address for ${o.to} (${to.choices.join(", ")}), so add the right one in the draft.` : "") : "";
+    const attached = toNote + finishFile(db, d.id, pre, today) + missingAttachmentNote(db, d.id);
     if (attached) d = getDraft(db, d.id) ?? d;
     return {
       text: `Here's a draft${o.to ? ` to ${o.to}` : ""}, from ${accountName(acc)}.${attached} It's saved in Email → Drafts. ${sendHint(db, acc.id, "new")}${d.to ? "" : " Add the recipient's address in Drafts."}`,
@@ -1102,7 +1026,8 @@ export async function composeAnswer(db: DB, o: { to: string; about: string; acco
           sender: "",
           link: null,
           draft: { to: d.to, subject: d.subject, body: d.body, from: acc.email, draftId: d.id, gmailAllowed: d.gmailAllowed, sendAllowed: d.sendAllowed, attachments: d.attachments },
-          ...attachAskMeta(d.id, o.attach, o.attachLink),
+          ...attachAskMeta(d.id, o.attach, o.fileMode),
+          ...linkedOf(pre),
           fetchedAt: new Date().toISOString(),
           source: `Written by Nikki's AI · from ${acc.email ?? accountName(acc)} · not sent`,
         },

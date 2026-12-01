@@ -13,7 +13,7 @@ import { clearAccountClient, disconnectGoogle, renameAccount, setAccountClient, 
 import { overlappingFeeds, syncGoogleCalendar } from "./calendarSync.js";
 import { googleSetup } from "./config.js";
 import { checkGmail, forgetGmailCache, getConversation, searchEmail } from "./gmail.js";
-import { answerApproval, callsToday, GoogleError, pendingApproval, pendingApprovalsFor } from "./mcp.js";
+import { answerApproval, callsToday, gmailCheck, GoogleError, pendingApproval, pendingApprovalsFor } from "./mcp.js";
 import { accessToken } from "./accounts.js";
 import { deleteDraft, getDraft, listDrafts, restoreVersion, updateDraft } from "./drafts.js";
 import { attachFound } from "./chat.js";
@@ -62,7 +62,7 @@ function status() {
     setup: { configured: setup.configured, redirectUri: setup.redirectUri, problems: setup.problems },
     recovery: recoveryStatus(d),
     // Google's questions waiting for this account (for example before reading its calendar), answered on its card.
-    accounts: listGoogleAccounts(d).map((a) => ({ ...a, approval: a.status === "connected" ? (pendingApprovalsFor(a.id)[0] ?? null) : null, driveCheck: a.services.includes("drive") ? driveCheck(d, a.id) : null })),
+    accounts: listGoogleAccounts(d).map((a) => ({ ...a, approval: a.status === "connected" ? (pendingApprovalsFor(a.id)[0] ?? null) : null, driveCheck: a.services.includes("drive") ? driveCheck(d, a.id) : null, gmailCheck: a.services.includes("gmail") ? gmailCheck(d, a.id) : null })),
     spaces: listSpaces(d).filter((s) => s.enabled && !s.confidential).map((s) => ({ id: s.id, name: s.name })),
     callsToday: callsToday(d),
     overlappingFeeds: overlappingFeeds(d, getFeeds(d)),
@@ -335,9 +335,9 @@ googleRouter.post("/api/email-drafts/:id/attachments", h(async (req, res) => {
 /** After you answered Google's Drive question on a draft: find the file you asked for and attach it. */
 googleRouter.post("/api/email-drafts/:id/attach-found", h(async (req, res) => {
   personalOnly(req);
-  const b = parse(z.object({ words: z.string().min(1).max(160), link: z.boolean().optional() }).strict(), req.body);
+  const b = parse(z.object({ words: z.string().min(1).max(160), mode: z.enum(["file", "link", "both"]).optional() }).strict(), req.body);
   const id = String(req.params.id);
-  const note = (await attachFound(db(), id, b.words, localNow(tz()).date, b.link)).trim();
+  const note = (await attachFound(db(), id, b.words, localNow(tz()).date, b.mode)).trim();
   res.json({ note, draft: getDraft(db(), id) });
 }));
 

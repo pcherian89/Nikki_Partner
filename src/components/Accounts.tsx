@@ -183,9 +183,12 @@ function AccountRow({ a, st, busy, call, onReconnect, onAllowDrafts, onAllowCale
       </p>
       {connected && (
         <p className="small muted account-meta">
-          {a.syncStatus === "unavailable" ? "Calendar not available from Google yet. Gmail still works, any calendar link you added is still used, and Nikki tries again every 6 hours." : a.syncStatus === "syncing" || a.syncStatus === "waiting" ? "Reading your calendar…" : a.lastSyncAt ? `Calendar updated ${fmtRecent(a.lastSyncAt)}` : "Calendar not read yet"}
-          {" · email is fetched when you ask"}
+          {a.syncStatus === "unavailable" ? "Calendar not available from Google yet. Gmail isn’t affected, any calendar link you added is still used, and Nikki tries again every 6 hours." : a.syncStatus === "syncing" || a.syncStatus === "waiting" ? "Reading your calendar…" : a.lastSyncAt ? `Calendar updated ${fmtRecent(a.lastSyncAt)}` : "Calendar not read yet"}
+          {a.gmailCheck?.ok ? ` · Gmail last read ${fmtRecent(a.gmailCheck.at)}` : a.gmailCheck ? "" : " · Gmail not read yet (it's read when you ask)"}
         </p>
+      )}
+      {connected && a.gmailCheck && !a.gmailCheck.ok && (
+        <p className="small warn-text">Gmail didn’t answer when Nikki last tried ({fmtRecent(a.gmailCheck.at)}): {a.gmailCheck.message} Nikki tries again next time you ask; you only need to sign in again if this says so.</p>
       )}
       {a.lastError && a.syncStatus !== "unavailable" && !a.approval && <p className="small warn-text">{a.lastError}{a.syncStatus === "approval" ? " Tap Update now and Google will ask here." : ""}</p>}
       {a.approval && (

@@ -58,6 +58,7 @@ const events: any[] = [
 const files = [
   { id: "doc-proposal-council-01", title: "State Council analytics proposal v3", mimeType: "application/vnd.google-apps.document", modifiedTime: "2026-11-30T10:00:00Z", owner: ME, viewUrl: "https://docs.google.com/document/d/doc-proposal-council-01/edit", text: "Proposal: sports analytics pilot for the State Council. Revivo delivers the pilot dashboard by 15 Jan 2027. The Council shares athlete data by 10 Dec 2026. Fee: 4,50,000 in two parts." },
   { id: "doc-proposal-council-00", title: "State Council analytics proposal v2", mimeType: "application/vnd.google-apps.document", modifiedTime: "2026-11-18T10:00:00Z", owner: ME, viewUrl: "https://docs.google.com/document/d/doc-proposal-council-00/edit", text: "Earlier draft." },
+  { id: "sheet-meghalaya-dash", title: "Operation Meghalaya 2027 – Daily Dashboard", mimeType: "application/vnd.google-apps.spreadsheet", modifiedTime: "2026-12-01T02:00:00Z", owner: ME, viewUrl: "https://docs.google.com/spreadsheets/d/sheet-meghalaya-dash/edit", text: "Day,Participants,Status\n1,120,on track" },
   { id: "sheet-avagama-exp-01", title: "Avagama expenses Dec", mimeType: "application/vnd.google-apps.spreadsheet", modifiedTime: "2026-11-29T10:00:00Z", owner: ME, viewUrl: "https://docs.google.com/spreadsheets/d/sheet-avagama-exp-01/edit", text: "Item,Budget,Spent,Status,Due\nRooms,60000,72000,paid,2026-11-20\nFood,20000,9000,pending,2026-11-25\nTransport,15000,,pending,2026-12-05" },
 ];
 const gDrafts = new Map<string, any>();
@@ -144,6 +145,10 @@ setProvider({
     if (req.workflow === "understand") {
       const t = String(req.messages.at(-1).content);
       const msg = (t.match(/Message:\s*([^\n]*)/)?.[1] ?? t.split("\n").pop() ?? "").toLowerCase();
+      const base = { category: "draft_change", action: "draft_edit", pick: 0, gmailQuery: "", limit: 0, label: "", question: "", instruction: "", account: "", from: "", to: "", start: "", end: "", subject: "", reply: "", prefKind: "", prefValue: "", recipient: "", docWords: "", docType: "", docPick: 0, attach: "", fileMode: "", cc: "", saveGmail: false };
+      if (/link to the meghalaya/.test(msg)) return out({ ...base, category: "draft_creation", action: "email_compose", recipient: "ravi@sponsor.example", instruction: "share today's Meghalaya dashboard with Ravi", attach: "Meghalaya dashboard", fileMode: "link" });
+      if (/attach the file instead/.test(msg)) return out({ ...base, fileMode: "file" });
+      if (/use the link instead/.test(msg)) return out({ ...base, fileMode: "link", instruction: "make it shorter" });
       if (/attach/.test(msg)) return out({ category: "draft_creation", action: "email_compose", recipient: "asha@venue.example", instruction: "send the State Council proposal for her review", attach: "State Council proposal" });
       if (/review the avagama/.test(msg)) return out({ category: "analysis", action: "documents", docWords: "Avagama expenses", docType: "sheet", question: "Review this spreadsheet and tell me what needs attention", docPick: 0 });
       if (/latest proposal/.test(msg)) return out({ category: "search", action: "documents", docWords: "State Council proposal", docType: "doc", question: "", docPick: 0 });
@@ -191,6 +196,12 @@ setProvider({
     }
     if (req.workflow === "documents") {
       return out({ answer: "Three things need attention:\n• Rooms: spent 72,000 against a budget of 60,000 (12,000 over).\n• Food: still pending, and its due date (25 Nov) has passed.\n• Transport: no amount filled in yet; due 5 Dec.", points: [], caution: null });
+    }
+    if (req.workflow === "email_compose" && /Meghalaya/.test(req.messages[0].content)) return out({ subject: "Operation Meghalaya 2027: today's dashboard", body: "Hi Ravi,\n\nHere is today's Operation Meghalaya 2027 dashboard, so you can see where things stand:\nhttps://docs.google.com/spreadsheets/d/sheet-meghalaya-dash/edit\n\nIt updates live, so it will always show the latest figures.\n\nBest regards,\nPothen" });
+    if (req.workflow === "email_rewrite") {
+      const u = String(req.messages[0].content);
+      if (/copy is ATTACHED to the email/.test(u)) return out({ subject: "Operation Meghalaya 2027: today's dashboard", body: "Hi Ravi,\n\nI've attached today's Operation Meghalaya 2027 dashboard, so you can see where things stand.\n\nBest regards,\nPothen" });
+      return out({ subject: "Operation Meghalaya 2027: today's dashboard", body: "Hi Ravi,\n\nToday's Operation Meghalaya 2027 dashboard:\nhttps://docs.google.com/spreadsheets/d/sheet-meghalaya-dash/edit\n\nBest regards,\nPothen" });
     }
     if (req.workflow === "email_compose") return out({ subject: "State Council proposal for your review", body: "Hi Asha,\n\nI've attached the latest State Council analytics proposal. Could you look through it before Thursday and tell me if anything needs changing?\n\nThanks,\nPothen" });
     if (req.workflow === "briefing" && /Update|Project:/.test(req.system + req.messages[0].content) && /project or topic/.test(req.system)) {

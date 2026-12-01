@@ -5,7 +5,7 @@ import type { AppActions } from "../App";
 import { GoogleApproval } from "./GoogleCards";
 import { outcomeText } from "./ActionCard";
 import { useStepUp } from "./Safety";
-import { mentionsAttachment, MISSING_ATTACHMENT } from "../../shared/types";
+import { mentionsAttachment, mentionsMissingLink, MISSING_ATTACHMENT, MISSING_LINK } from "../../shared/types";
 
 /** Stage 1B views: what an email says (with one-tap tasks) and a reply draft you send yourself. */
 
@@ -162,6 +162,11 @@ function DraftFiles({ id, initial, disabled, onChange, changed, body = "" }: { i
       {!files.length && !disabled && mentionsAttachment(body) && (
         <p className="small warn-text" role="alert">
           {MISSING_ATTACHMENT}
+        </p>
+      )}
+      {!disabled && mentionsMissingLink(body) && (
+        <p className="small warn-text" role="alert">
+          {MISSING_LINK}
         </p>
       )}
       {files.length > 0 && (

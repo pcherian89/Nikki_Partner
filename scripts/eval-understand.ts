@@ -70,6 +70,25 @@ const cases: Case[] = [
   ["did nikki send that email", "", "status"],
   ["hav u booked the dinner", "", "status"],
 ];
+/** The final audit's drafting journey: a draft is being worked on and a Drive file was just shown. [message, check] */
+const DRAFT = "New email from me@example.com to ravi@client.example, subject “Meghalaya dashboard”; attached: nothing; links in the text: Operation Meghalaya 2027 – Daily Dashboard";
+const FILES = "1. Operation Meghalaya 2027 – Daily Dashboard (Google Sheet, me@example.com)";
+const draftCases: [string, (r: any) => boolean][] = [
+  ["actually attach the file instead", (r) => r?.route === "draft_edit" && r.edit.fileMode === "file"],
+  ["include both the link and the file", (r) => r?.route === "draft_edit" && r.edit.fileMode === "both"],
+  ["use the link instead", (r) => r?.route === "draft_edit" && r.edit.fileMode === "link"],
+  ["make it shorter", (r) => r?.route === "draft_edit" && /short/i.test(r.edit.instruction)],
+  ["use my other account", (r) => r?.route === "draft_edit" && /34|me34/i.test(r.edit.account)],
+  ["send it to asha instead", (r) => r?.route === "draft_edit" && /asha/i.test(r.edit.to)],
+  ["save it as a draft", (r) => r?.route === "draft_edit" && r.edit.saveGmail === true],
+  ["make it more formal and cc neha", (r) => r?.route === "draft_edit" && /formal/i.test(r.edit.instruction) && /neha/i.test(r.edit.cc)],
+  ["remove the attachment", (r) => r?.route === "draft_edit" && r.edit.fileMode === "none"],
+  ["did you save it?", (r) => r?.route === "status"],
+  ["draft an email to Ravi and include the link to the Meghalaya dashboard", (r) => r?.route === "compose" && r.fileMode === "link" && /meghalaya/i.test(r.attach ?? "")],
+  ["draft an email to Ravi and attach the Meghalaya dashboard", (r) => r?.route === "compose" && r.fileMode === "file"],
+  ["send me the link to that", (r) => r?.route === "documents" && r.linkOnly === true && r.pick === 1],
+];
+
 const toAction = (r: any) => (!r ? "none" : r.route === "answer" ? (r.intent.kind === "email" && r.intent.triage ? "email_triage" : ({ briefing: "briefing", meeting_prep: "meeting_prep",  email: "email_list", email_explain: "email_explain", email_open: "email_open", email_draft: "email_draft", calendar: "calendar", free: "free" } as Record<string, string>)[r.intent.kind]) : r.route === "status" ? "status" : r.route === "reply" ? (r.category === "clarification" ? "clarify" : "unsupported") : r.note ? "calendar_add" : "planner");
 
 for (const model of models) {
@@ -94,5 +113,20 @@ for (const model of models) {
     if (pass) ok++;
     else console.log(`  MISS [${model}] "${text}" expected ${expected}, got ${got}`);
   }
-  console.log(`${model}: ${ok}/${cases.length} understood correctly (${inTok} input, ${outTok} output tokens)`);
+  let dok = 0;
+  for (const [text, check] of draftCases) {
+    const user = `SHOWN (the emails Nikki showed last, in order):\n(none)\n\nSHOWN FILES (the files Nikki listed last):\n${FILES}\n\nCURRENT DRAFT (the email being worked on):\n${DRAFT}\n\nRecent chat:\nNikki: Here's a draft to ravi@client.example. It includes the link to “Operation Meghalaya 2027 – Daily Dashboard”.\n\nMessage: ${text}`;
+    let r: any = null;
+    try {
+      const res = await p.generate({ system: systemPrompt(today, ["Personal (me@example.com)", "34 (me34@example.com)"], true, true, true), messages: [{ role: "user", content: user }], schema: SCHEMA as unknown as Record<string, unknown>, workflow: "eval", model });
+      inTok += res.usage?.inputTokens ?? 0;
+      outTok += res.usage?.outputTokens ?? 0;
+      r = toRoute(JSON.parse(res.text), { today, text, shownCount: 0, multiAccount: true, gmail: true, drive: true, shownDocs: 1, draft: true });
+    } catch (e) {
+      r = { error: (e as Error).message };
+    }
+    if (check(r)) dok++;
+    else console.log(`  MISS [${model}] draft journey "${text}": got ${JSON.stringify(r).slice(0, 200)}`);
+  }
+  console.log(`${model}: ${ok}/${cases.length} understood correctly, drafting journey ${dok}/${draftCases.length} (${inTok} input, ${outTok} output tokens)`);
 }

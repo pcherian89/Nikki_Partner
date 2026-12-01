@@ -125,9 +125,24 @@ function fakeAi() {
         prompts.push(`${req.system}\n${req.messages[0].content}`);
         return { text: JSON.stringify({ briefing: "Revivo pilot: on track, one milestone overdue." }), model: "claude-opus-5-5", usage };
       }
+      if (req.workflow === "email_rewrite") {
+        const u = String(req.messages[0].content);
+        prompts.push(u);
+        const link = u.match(/write this link out in full[^:]*: (\S+?)\.?(?:\s|$)/i)?.[1];
+        const both = /a copy is ATTACHED and the link/.test(u);
+        const short = /shorter/i.test(u);
+        const body = both
+          ? `Hi,\n\nThe proposal is attached, and here is the live version:\n${link}\n\nPothen`
+          : link
+            ? `Hi,\n\n${short ? "The proposal:" : "Here is the link to the proposal for your review:"}\n${link}\n\nPothen`
+            : /a copy is ATTACHED/.test(u)
+              ? "Hi,\n\nI've attached the proposal for your review.\n\nPothen"
+              : "Hi,\n\nPlease review the proposal.\n\nPothen";
+        return { text: JSON.stringify({ subject: "Revivo proposal for review", body }), model: "claude-opus-5-5", usage };
+      }
       if (req.workflow === "email_compose") {
         const u = String(req.messages[0].content);
-        const link = u.match(/\nLink: (\S+)/)?.[1];
+        const link = u.match(/Write this link out in full[^:]*: (\S+?)\.?(?:\s|$)/)?.[1];
         if (link) prompts.push(u);
         return { text: JSON.stringify({ subject: "Revivo proposal for review", body: link ? `Hi,\n\nHere is the link to the proposal for your review:\n${link}\n\nPothen` : "Hi,\n\nThe proposal is attached.\n\nPothen" }), model: "claude-opus-5-5", usage };
       }
@@ -268,7 +283,7 @@ test("'draft an email and attach the proposal': the newest match is attached (na
   assert.equal(r.status, 200, JSON.stringify(r.json));
   const m = last();
   assert.match(m.text, /I attached “Revivo proposal v2” \(Google Doc in pothen\.test@gmail\.com, last changed 30 Nov/);
-  assert.match(m.text, /Other matches: “Revivo proposal v1”; you can swap it/);
+  assert.match(m.text, /Other matches: “Revivo proposal v1”; tell me if you meant one of those\./);
   const draftId = (m.meta as any).google.draft.draftId;
   const d = getDraft(db(), draftId)!;
   assert.equal(d.attachments.length, 1);
@@ -374,38 +389,84 @@ test("'give me an update on the Revivo pilot' gathers Nikki's project, tasks and
   assert.match(last().text, /couldn't find anything about “Zanzibar”/);
 });
 
-test("'…and add the link to the proposal': the Drive link goes into the email text, not a copy; 'copy the link into the email' swaps an attached copy for its link", async () => {
+test("one drafting workflow: link, then file, both, link again + shorter, another account, save; each change keeps the same draft and the text matches the files", async () => {
   const { getDraft } = await import("../google/drafts.js");
-  const { withLink } = await import("../google/chat.js");
-  reading = { category: "draft_creation", action: "email_compose", recipient: "pothen@revivo.example", instruction: "send the proposal for review", attach: "Revivo proposal" };
-  await api("POST", "/api/messages", { text: "draft an email to pothen@revivo.example with the link to the latest Revivo proposal" });
+  const draftOf = () => getDraft(db(), (last().meta as any).google.draft.draftId)!;
+  const LINK = "https://docs.google.com/document/d/doc-proposal-v2-0001/edit";
+  reading = { category: "draft_creation", action: "email_compose", recipient: "pothen@revivo.example", instruction: "send the proposal for review", attach: "Revivo proposal", fileMode: "link" };
+  await api("POST", "/api/messages", { text: "draft an email to pothen@revivo.example and include the link to the latest Revivo proposal" });
   let m = last();
   assert.match(m.text, /It includes the link to “Revivo proposal v2” \(Google Doc in pothen\.test@gmail\.com, last changed 30 Nov[^)]*\)\. The link opens only for people who already have access/);
-  assert.match(prompts.at(-1)!, /Include the link to this Google Drive file[\s\S]*Do not say the file is attached\.\nFile name: Revivo proposal v2\nLink: https:\/\/docs\.google\.com\/document\/d\/doc-proposal-v2-0001\/edit/, "the file is found first, so the email is written around the link");
-  let d = getDraft(db(), (m.meta as any).google.draft.draftId)!;
+  assert.match(prompts.at(-1)!, /Files that go with this email[\s\S]*“Revivo proposal v2” \(Google Doc\): include the LINK \(not an attachment\)\. Write this link out in full where it fits naturally[^:]*: https:\/\/docs\.google\.com\/document\/d\/doc-proposal-v2-0001\/edit\. Do not say anything is attached\./, "found first: one drafting step writes around the link");
+  let d = draftOf();
+  const id = d.id;
   assert.equal(d.attachments.length, 0, "no copy attached");
-  assert.equal(d.body, "Hi,\n\nHere is the link to the proposal for your review:\nhttps://docs.google.com/document/d/doc-proposal-v2-0001/edit\n\nPothen", "the link sits where the drafter put it, not added twice");
-  assert.equal((m.meta as any).google.draft.body, d.body, "the card shows the text with the link");
-  assert.doesNotMatch(m.text, /nothing is attached yet/, "a link counts: no missing-attachment warning");
-  // Attached a copy first, then asked for the link instead.
-  reading = { category: "draft_creation", action: "email_compose", recipient: "pothen@revivo.example", instruction: "send the proposal for review", attach: "Revivo proposal" };
-  await api("POST", "/api/messages", { text: "draft an email to pothen@revivo.example and attach the latest Revivo proposal" });
-  const id = (last().meta as any).google.draft.draftId;
-  assert.equal(getDraft(db(), id)!.attachments.length, 1);
-  const calls = google.calls.length;
-  await api("POST", "/api/messages", { text: "CAn you copy the link and attach it to the email?" });
+  assert.equal(d.body, `Hi,\n\nHere is the link to the proposal for your review:\n${LINK}\n\nPothen`, "the link sits where the drafter put it");
+  assert.equal((m.meta as any).google.linkedFiles[0].id, "doc-proposal-v2-0001", "remembered, so 'it' works later");
+
+  // "Actually, attach the file instead": the same draft; the copy is attached, the link goes, the wording follows.
+  const calls = google.gmail.length;
+  reading = { category: "draft_change", action: "draft_edit", fileMode: "file" };
+  await api("POST", "/api/messages", { text: "actually attach the file instead" });
   m = last();
-  assert.match(m.text, /^Done: the email now has the link to “Revivo proposal v2” instead of an attached copy\./);
   d = getDraft(db(), id)!;
-  assert.equal(d.attachments.length, 0);
-  assert.match(d.body, /Revivo proposal v2: https:\/\/docs\.google\.com\/document\/d\/doc-proposal-v2-0001\/edit/);
-  assert.equal((m.meta as any).google.kind, "email_draft");
-  assert.equal((m.meta as any).google.draft.draftId, id, "the same draft card, updated");
-  assert.equal(google.calls.length, calls, "no Google call, nothing sent, sharing untouched");
-  // Placement: before "Best regards", "please find attached" reworded, never twice.
-  const b = withLink("Hi Asha,\n\nPlease find attached the dashboard.\n\nBest regards,\nPothen", "Dashboard", "https://docs.google.com/spreadsheets/d/x/edit");
-  assert.equal(b, "Hi Asha,\n\nPlease find below the link to the dashboard.\n\nDashboard: https://docs.google.com/spreadsheets/d/x/edit\n\nBest regards,\nPothen");
-  assert.equal(withLink(b, "Dashboard", "https://docs.google.com/spreadsheets/d/x/edit"), b);
+  assert.equal((m.meta as any).google.draft.draftId, id, "the same draft, updated");
+  assert.deepEqual(d.attachments.map((a) => a.filename), ["Revivo proposal v2.pdf"]);
+  assert.ok(!d.body.includes(LINK), "no link any more");
+  assert.match(d.body, /attached/);
+  assert.match(m.text, /I attached “Revivo proposal v2”/);
+  assert.match(m.text, /Nothing was sent\.$/);
+
+  // "Include both".
+  reading = { category: "draft_change", action: "draft_edit", fileMode: "both" };
+  await api("POST", "/api/messages", { text: "include both the link and the file" });
+  d = getDraft(db(), id)!;
+  assert.equal(d.attachments.length, 1);
+  assert.ok(d.body.includes(LINK));
+  assert.match(last().text, /I attached “Revivo proposal v2” \([^)]*\) and included its link\./);
+
+  // "Use the link instead, and make it shorter": two changes in one message.
+  reading = { category: "draft_change", action: "draft_edit", fileMode: "link", instruction: "make it shorter" };
+  await api("POST", "/api/messages", { text: "use the link instead and make it shorter" });
+  d = getDraft(db(), id)!;
+  assert.equal(d.attachments.length, 0, "the copy is removed");
+  assert.equal(d.body, `Hi,\n\nThe proposal:\n${LINK}\n\nPothen`);
+  assert.ok(d.versions.length >= 3, "earlier versions are kept");
+
+  // "Use my other account": a new email moves to the other account; a recipient by name uses the address from your email.
+  const row = db().prepare("SELECT * FROM connected_accounts WHERE id = ?").get(accountId) as Record<string, unknown>;
+  const other = { ...row, id: "acc-other-0001", email: "pothen.other@gmail.com", label: "Other" };
+  db().prepare(`INSERT INTO connected_accounts (${Object.keys(other).join(", ")}) VALUES (${Object.keys(other).map(() => "?").join(", ")})`).run(...Object.values(other));
+  db().prepare("INSERT INTO inbox_seen (key, account_id, thread_id, result, sender, sender_email, subject, at) VALUES ('k-ravi', ?, 't-ravi', 'reviewed', 'Ravi Menon', 'ravi@client.example', 'Hello', '2026-11-30T05:00:00Z')").run(accountId);
+  reading = { category: "draft_change", action: "draft_edit", account: "pothen.other@gmail.com", recipient: "Ravi" };
+  await api("POST", "/api/messages", { text: "send it to Ravi from my other account" });
+  d = getDraft(db(), id)!;
+  assert.equal(d.accountId, "acc-other-0001");
+  assert.equal(d.to, "ravi@client.example");
+  assert.match(last().text, /^Done: it now comes from .*pothen\.other@gmail\.com.*; it's to ravi@client\.example\./);
+  assert.ok(!(prompts.at(-1) ?? "").includes("acc-other"), "no wording step for recipient/account changes");
+  assert.equal(google.gmail.length, calls, "nothing saved or sent to Gmail by any of this");
+  db().prepare("DELETE FROM connected_accounts WHERE id = 'acc-other-0001'").run();
+  db().prepare("UPDATE email_drafts SET account_id = ?, to_addr = 'pothen@revivo.example' WHERE id = ?").run(accountId, id);
+
+  // "Save it as a draft": saved in Gmail only because drafts are allowed for this account; said only once Gmail confirmed.
+  reading = { category: "draft_change", action: "draft_edit", saveGmail: true };
+  await api("POST", "/api/messages", { text: "save it as a draft" });
+  assert.equal(google.gmail.at(-1)!.tool, "create_draft");
+  assert.match(last().text, /Saved in .*Gmail Drafts\. Not sent\./);
+});
+
+test("'send me the link to that': the file's link, without reading the file (no AI step)", async () => {
+  reading = { docWords: "Revivo proposal", docType: "doc", question: "" };
+  await api("POST", "/api/messages", { text: "find the latest Revivo proposal" });
+  const before = prompts.length;
+  reading = { docPick: 1, question: "", fileMode: "link" };
+  await api("POST", "/api/messages", { text: "send me the link to that" });
+  const m = last();
+  assert.match(m.text, /^Here's the link to “Revivo proposal v2” \(Google Doc in pothen\.test@gmail\.com/);
+  assert.match(m.text, /https:\/\/docs\.google\.com\/document\/d\/doc-proposal-v2-0001\/edit/);
+  assert.match(m.text, /Nikki doesn't change sharing/);
+  assert.equal(prompts.length, before, "no AI read of the file");
 });
 
 test("turning Drive off stops it at once", async () => {

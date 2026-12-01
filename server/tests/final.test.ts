@@ -695,6 +695,10 @@ test("'please find attached' with nothing attached is caught", async () => {
   assert.equal(mentionsAttachment("Hi,\n\nPlease find attached the Operation Meghalaya 2027 – Daily Dashboard."), true);
   assert.equal(mentionsAttachment("I've enclosed the budget."), true);
   assert.equal(mentionsAttachment("Thanks for the update, see you Friday."), false);
+  const { mentionsMissingLink } = await import("../../shared/types.js");
+  assert.equal(mentionsMissingLink("Here is the link to the dashboard.\n\nPothen"), true, "a promised link that is missing");
+  assert.equal(mentionsMissingLink("Here is the link:\nhttps://docs.google.com/spreadsheets/d/x/edit"), false);
+  assert.equal(mentionsMissingLink("Thanks, see you Friday."), false);
   assert.equal(mentionsAttachment("Please find attached the dashboard.\n\nDashboard: https://docs.google.com/spreadsheets/d/x/edit"), false, "a Drive link counts");
 });
 

@@ -341,7 +341,38 @@ export async function callReadTool(o: CallOpts, answer?: { requestState: string;
   if (!isAllowedTool(o.product, o.tool)) {
     throw new GoogleError(`Nikki can only read ${productName(o.product)}; "${o.tool}" isn't allowed.`, "not_allowed", 403);
   }
-  return callTool(o, answer);
+  if (o.product !== "gmail") return callTool(o, answer);
+  // Gmail's real status for Accounts: when Nikki last read it, or Google's reason when it couldn't.
+  try {
+    const r = await callTool(o, answer);
+    noteGmail(o.db, o.accountId, null);
+    return r;
+  } catch (e) {
+    if (e instanceof GoogleError && e.code !== "approval_needed" && e.code !== "not_allowed") noteGmail(o.db, o.accountId, e.message);
+    throw e;
+  }
+}
+
+/** Gmail's last real read for an account: {ok, at, message}. Written at most once a minute when nothing changed. */
+export function gmailCheck(db: DB, accountId: string): { ok: boolean; at: string; message: string | null } | null {
+  try {
+    const r = db.prepare("SELECT value FROM settings WHERE key = ?").get(`gmail_check:${accountId}`) as { value: string } | undefined;
+    const v = r ? JSON.parse(r.value) : null;
+    return v && typeof v.ok === "boolean" ? v : null;
+  } catch {
+    return null;
+  }
+}
+function noteGmail(db: DB, accountId: string, error: string | null) {
+  try {
+    const before = gmailCheck(db, accountId);
+    const now = new Date();
+    if (before && before.ok === !error && before.message === error && now.getTime() - Date.parse(before.at) < 60_000) return;
+    db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(`gmail_check:${accountId}`, JSON.stringify({ ok: !error, at: now.toISOString(), message: error ? error.slice(0, 300) : null }));
+    if (error && (!before || before.ok)) console.error(`[gmail] ${accountId}: ${error}`);
+  } catch {
+    /* the status note must never break a read */
+  }
 }
 
 export const isDraftTool = (product: Product, tool: string) => product === "gmail" && (DRAFT_TOOLS as readonly string[]).includes(tool) && !NEVER_TOOLS.includes(tool);

@@ -164,7 +164,7 @@ async function execute(db: DB, p: EmailSend, ctx: { actionId: string }) {
   const d: DraftRow | undefined = draftRow(db, p.draftId);
   if (!d) throw new DefiniteFailure("The draft was deleted, so nothing was sent.");
   if (d.status === "done") throw new DefiniteFailure("This draft is already marked as sent, so it wasn't sent again.");
-  if (draftHash(d) !== p.draftHash) throw new DefiniteFailure("The draft changed after you approved it, so nothing was sent. Check it and tap Send again.");
+  if (draftHash(d) !== p.draftHash || d.account_id !== p.accountId) throw new DefiniteFailure("The draft changed after you approved it, so nothing was sent. Check it and tap Send again.");
   const since = (db.prepare("SELECT created_at FROM actions WHERE id = ?").get(ctx.actionId) as { created_at: string } | undefined)?.created_at ?? clockIso();
   // Never twice: if this email is already in Sent (an earlier try that did go through), it isn't sent again.
   const already = await findSent(db, acc, p, since).catch(() => null);

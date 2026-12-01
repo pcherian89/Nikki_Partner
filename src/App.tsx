@@ -15,15 +15,36 @@ import { Bell, BudgetNotice, Inbox } from "./components/Safety";
 
 export type View = "home" | "today" | "everything" | "context" | "inbox" | "email";
 
-/** Notification deep links open a view: /?view=inbox, /?view=context#ai-usage. */
+/**
+ * Nikki opens on Home. A deep link (/?view=inbox from a notification, /?view=context#accounts after Google sign-in)
+ * opens its page once; the address bar is then tidied, so a refresh, an update reload or the next launch of the
+ * Home Screen app opens Home again instead of the last deep-linked page.
+ */
 function initialView(): View {
   try {
     const v = new URLSearchParams(location.search).get("view");
-    return v === "home" || v === "today" || v === "everything" || v === "context" || v === "inbox" || v === "email" ? v : "today";
+    return v === "home" || v === "today" || v === "everything" || v === "context" || v === "inbox" || v === "email" ? v : "home";
   } catch {
-    return "today";
+    return "home";
   }
 }
+
+/** Removes the one-time "open this page" parts of the address (other parts are tidied by the page that reads them). */
+function forgetDeepLink() {
+  try {
+    const q = new URLSearchParams(location.search);
+    if (!q.has("view") && !q.has("pane")) return;
+    q.delete("view");
+    q.delete("pane");
+    const rest = q.toString();
+    history.replaceState(history.state, "", `${location.pathname}${rest ? `?${rest}` : ""}${location.hash}`);
+  } catch {
+    /* address bar can't be changed: harmless */
+  }
+}
+
+/** Away this long (phone locked, app in the background), Nikki comes back on Home, like a fresh launch. */
+const BACK_HOME_AFTER_MS = 30 * 60_000;
 
 export interface Toast {
   text: string;
@@ -147,10 +168,24 @@ export default function App() {
     if (ws) load();
   }, [ws, load]);
 
+  // The deep link has done its job once the page is open.
+  useEffect(() => {
+    forgetDeepLink();
+  }, []);
+
   // Refresh saved state when returning to the tab (handles day changes). Never calls the model.
+  // After a long time away, come back on Home (except Email, where you may be editing a draft).
+  const hiddenAt = useRef<number | null>(null);
   useEffect(() => {
     const onVis = () => {
-      if (document.visibilityState === "visible" && ws && !pending) load();
+      if (document.visibilityState === "hidden") {
+        hiddenAt.current = Date.now();
+        return;
+      }
+      const away = hiddenAt.current ? Date.now() - hiddenAt.current : 0;
+      hiddenAt.current = null;
+      if (away >= BACK_HOME_AFTER_MS && !pending) setView((v) => (v === "email" ? v : "home"));
+      if (ws && !pending) load();
     };
     document.addEventListener("visibilitychange", onVis);
     return () => document.removeEventListener("visibilitychange", onVis);
@@ -175,7 +210,7 @@ export default function App() {
     setState(null);
     setSendError(null);
     setWs(next);
-    setView("today");
+    setView("home");
   }, []);
 
   const mutate = useCallback<AppActions["mutate"]>(
