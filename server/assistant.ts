@@ -57,7 +57,7 @@ export { UserFacingError } from "./errors.js";
 import { answerIntent, briefingIntent, composeAnswer, detectIntent, pickAccounts, plainAsk } from "./google/chat.js";
 import { applyProposal, HANDLING, understandHandling, type Proposal as HandlingProposal } from "./handling.js";
 import { calendarChangeAnswer } from "./google/calendarChat.js";
-import { editableAccounts, rememberAccount } from "./google/calendarWrite.js";
+import { editableAccounts, pastTense, rememberAccount } from "./google/calendarWrite.js";
 import { approveAction, executeAction, getAction, rejectAction } from "./system/actions.js";
 import { usableAccounts } from "./google/accounts.js";
 import { needsUnderstanding, understandMessage } from "./understand.js";
@@ -458,7 +458,7 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
           let done = a.status === "pending" ? approveAction(db, a.id, calOffer.paramsHash, null) : a;
           if (done.status === "approved") done = await executeAction(db, done.id);
           const r = (done.result ?? {}) as { verified?: boolean; note?: string; already?: boolean; link?: string | null; approval?: unknown };
-          if (done.status === "succeeded") text = r.already ? "It was already in your Google Calendar, so I didn't add it again." : r.verified ? `Done, and checked in Google Calendar: ${done.title.replace(/^(\w)/, (m) => m.toLowerCase())}.` : `Sent to Google, but I couldn't confirm it afterwards. ${r.note ?? "Please check Google Calendar."}`;
+          if (done.status === "succeeded") text = r.already ? "It was already in your Google Calendar, so I didn't add it again." : r.verified ? `Done. ${pastTense(done.title)}. I checked in Google Calendar: ${/^Cancel /.test(done.title) ? "it's gone" : "it's there"}.` : `Sent to Google, but I couldn't confirm it afterwards. ${r.note ?? "Please check Google Calendar."}`;
           else if (done.status === "waiting") {
             text = "Google wants your OK first. Answer Google's question below and it's done.";
             meta = { ...meta, google: { kind: "approval", approval: r.approval, actionId: done.id } };
@@ -853,3 +853,4 @@ function persistTurn(
     return { message, proposal };
   })();
 }
+

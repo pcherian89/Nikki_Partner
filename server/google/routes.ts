@@ -17,6 +17,7 @@ import { answerApproval, callsToday, GoogleError, pendingApproval, pendingApprov
 import { accessToken } from "./accounts.js";
 import { deleteDraft, listDrafts, restoreVersion, updateDraft } from "./drafts.js";
 import { saveToGmail, stopGmailDrafts } from "./gmailDrafts.js";
+import { stopCalendarEdit } from "./calendarWrite.js";
 import { draftReply, EMAIL_AI_DAILY_LIMIT, emailAiCallsToday, explainEmail, forgetUnderstandCache, REWRITE_STYLES, rewriteDraft } from "./understand.js";
 import { confirmKeySaved, recoveryStatus, runRestoreCheck } from "./recovery.js";
 import { actionForApproval, failWaiting, finishWaiting } from "../system/actions.js";
@@ -263,6 +264,12 @@ googleRouter.post("/api/email-drafts/:id/gmail", h(async (req, res) => {
 googleRouter.post("/api/google/accounts/:id/stop-drafts", h((req, res) => {
   personalOnly(req);
   stopGmailDrafts(db(), String(req.params.id));
+  res.json({ ok: true });
+}));
+
+googleRouter.post("/api/google/accounts/:id/stop-calendar-edit", h((req, res) => {
+  personalOnly(req);
+  stopCalendarEdit(db(), String(req.params.id));
   res.json({ ok: true });
 }));
 

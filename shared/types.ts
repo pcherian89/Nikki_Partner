@@ -335,6 +335,8 @@ export interface ChatMessage {
     weekly?: WeeklyFacts;
     /** Phase 1A: an email or calendar answer from connected Google accounts (headers only; see server/google/chat.ts). */
     google?: Record<string, any>;
+    /** Release 3: a Google change (calendar event, email to send) shown with its live status and, if needed, buttons. */
+    calendarAction?: { id: string; paramsHash: string; status: string; approveLabel?: string; consequential?: boolean };
   };
 }
 

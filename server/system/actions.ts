@@ -272,11 +272,11 @@ export function snoozeAction(db: DB, id: string, until: string) {
   return getAction(db, id)!;
 }
 
-/** Waiting for the user right now: pending (not put off) or uncertain. Used for the badge and the "To review" count. */
+/** Waiting for the user right now: pending (not put off), uncertain, or waiting on Google's question. Used for the badge and the "To review" count. */
 export function waitingCount(db: DB) {
   expireStale(db);
   const now = clockIso();
-  return (db.prepare("SELECT COUNT(*) AS n FROM actions WHERE (status = 'pending' AND (snoozed_until IS NULL OR snoozed_until <= ?)) OR status = 'uncertain'").get(now) as { n: number }).n;
+  return (db.prepare("SELECT COUNT(*) AS n FROM actions WHERE (status = 'pending' AND (snoozed_until IS NULL OR snoozed_until <= ?)) OR status IN ('uncertain', 'waiting')").get(now) as { n: number }).n;
 }
 
 /**

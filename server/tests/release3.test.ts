@@ -232,7 +232,7 @@ test("'add dinner tomorrow at 7 pm': one card, nothing changes until yes; then a
   assert.equal(google.writes.length, 0, "nothing before your yes");
   r = await api("POST", "/api/messages", { text: "Yes, add it" });
   m = last();
-  assert.match(m.text, /^Done, and checked in Google Calendar: add “Dinner”/);
+  assert.match(m.text, /^Done\. Added “Dinner” to Google Calendar .*I checked in Google Calendar: it.s there\./);
   assert.equal(google.writes.filter((w) => w.tool === "create_event").length, 1);
   const w = google.writes.at(-1)!;
   assert.equal(w.path, "/calendar/mcp/v1");
@@ -242,7 +242,7 @@ test("'add dinner tomorrow at 7 pm': one card, nothing changes until yes; then a
   assert.match(last().text, /already in your calendar at that time/);
   assert.equal(google.events.filter((e) => e.summary === "Dinner").length, 1);
   // "Did you add it?" comes from the record.
-  assert.match(calendarChangeStatus(db(), "dinner")!, /^Yes\. Done and checked in Google Calendar/);
+  assert.match(calendarChangeStatus(db(), "dinner")!, /^Yes\. Added “Dinner” to Google Calendar .*, and I checked it in Google Calendar\./);
 });
 
 test("'move that meeting to Friday' keeps its time and length; 'No' leaves the calendar alone", async () => {
@@ -261,7 +261,7 @@ test("'move that meeting to Friday' keeps its time and length; 'No' leaves the c
   await api("POST", "/api/messages", { text: "move the board call to friday" });
   await api("POST", "/api/messages", { text: "yes" });
   m = last();
-  assert.match(m.text, /^Done, and checked in Google Calendar/);
+  assert.match(m.text, /^Done\. .*I checked in Google Calendar/);
   assert.equal(google.events.find((e) => e.id === "evBoard")!.start.dateTime, "2026-12-04T15:00:00+05:30");
 });
 

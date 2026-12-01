@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { getSetting, setSetting, type DB } from "../db.js";
+import { clockIso, getSetting, setSetting, type DB } from "../db.js";
 import { UserFacingError } from "../errors.js";
 import { addDays, fromMinutes, localNow, localToUtc, toMinutes, weekdayOf } from "../time.js";
 import { AwaitingProvider, DefiniteFailure, proposeAction, registerActionHandler, type Action } from "../system/actions.js";
@@ -320,25 +320,41 @@ export function calendarChangeStatus(db: DB, subject: string): string | null {
   const pick = rows.find((r) => !words.length || words.some((w) => r.title.toLowerCase().includes(w))) ?? (words.length ? null : rows[0]);
   if (!pick) return null;
   const res = pick.result ? (JSON.parse(pick.result) as Record<string, unknown>) : {};
-  const what = pick.title.replace(/^(Add|Change|Cancel) /, (m) => m.toLowerCase());
+  const what = pick.title.replace(/\.$/, "");
+  const done = pastTense(what);
   switch (pick.status) {
     case "succeeded":
-      return res.verified ? `Yes. Done and checked in Google Calendar: ${what}.` : `It was sent to Google, but Nikki couldn't confirm it afterwards: ${what}. ${res.note ?? "Please check Google Calendar."}`;
+      return res.verified ? `Yes. ${done}, and I checked it in Google Calendar.` : `It went to Google, but I couldn't confirm it afterwards. ${done}? ${res.note ?? "Please check Google Calendar."}`;
     case "pending":
-      return `Not yet. It's waiting for your yes: ${what}.`;
+      return `Not yet. It's waiting for your yes. ${what}.`;
     case "waiting":
-      return `Not yet. Google asked you a question first; answer it on the card and it's done: ${what}.`;
+      return `Not yet. Google asked you a question first; answer it on the card and it's done. ${what}.`;
     case "rejected":
     case "cancelled":
+      return `No. You said no, so nothing changed. ${what}.`;
     case "expired":
-      return `No. You didn't go ahead, so nothing changed: ${what}.`;
+      return `No. It wasn't confirmed in time, so nothing changed. ${what}.`;
     case "failed":
       return `No, it didn't happen: ${pick.error ?? "Google refused"}. Nothing changed.`;
     case "uncertain":
-      return `I'm not sure. It was interrupted and Nikki couldn't confirm it: ${what}. Please check Google Calendar and tell me.`;
+      return `I'm not sure. It was interrupted and I couldn't confirm it. ${what}. Please check Google Calendar and tell me.`;
     default:
-      return `It's in progress: ${what}.`;
+      return `It's in progress. ${what}.`;
   }
 }
 
+/** "Add “Dinner” to …" → "Added “Dinner” to …": the card's wording, told as done. */
+export function pastTense(title: string): string {
+  return title.replace(/^Add /, "Added ").replace(/^Change /, "Changed ").replace(/^Cancel /, "Cancelled ").replace(/\.$/, "");
+}
 
+
+
+/** Stops calendar changes for one account straight away (Google access stays until you remove it in Google). */
+export function stopCalendarEdit(db: DB, accountId: string) {
+  const acc = googleAccount(db, accountId);
+  if (!acc) throw new UserFacingError("That account doesn't exist.", 404, "not_found");
+  db.prepare("UPDATE connected_accounts SET services = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(acc.services.filter((x) => x !== "calendar_edit")), clockIso(), accountId);
+  db.prepare("DELETE FROM settings WHERE key = 'calendar_default_account' AND value = ?").run(accountId);
+  logActivity(db, "user", "account.calendar_edit_stopped", accountId, {}, acc.spaceId);
+}

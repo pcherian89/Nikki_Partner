@@ -177,6 +177,11 @@ systemRouter.get("/api/system/notifications/prefs", h((_req, res) => {
 // ---------- approvals and actions ----------
 
 systemRouter.get("/api/system/actions", h((_req, res) => res.json({ actions: present(db(), listActions(db(), { limit: 100 })) })));
+systemRouter.get("/api/system/actions/:id", h((req, res) => {
+  const a = getAction(db(), id(req));
+  if (!a) throw new UserFacingError("That action no longer exists.", 404, "not_found");
+  res.json({ action: present(db(), [a])[0] });
+}));
 systemRouter.patch("/api/system/actions/:id", h((req, res) => {
   const b = parse(z.object({ params: z.record(z.string(), z.unknown()), executeAfter: z.string().nullable().optional() }), req.body);
   // An edit produces a new parameter hash and clears any approval (see editAction).
