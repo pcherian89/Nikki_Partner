@@ -4,6 +4,10 @@ import path from "node:path";
 export const DEFAULT_MODEL = "claude-opus-5-5";
 
 const hosted = process.env.PUBLIC_DEPLOYMENT === "true" || !!process.env.RAILWAY_ENVIRONMENT;
+// On Railway, Nikki is started with plain `node` (not `npm start`) so that Railway's stop signal reaches Nikki itself and
+// a redeploy shuts down cleanly with exit code 0. `npm` used to receive the signal and exit with code 143, which Railway
+// reports as "Deployment crashed". Production mode therefore can't come from the npm script, so it is set here.
+if (hosted && !process.env.NODE_ENV) process.env.NODE_ENV = "production";
 // Railway tells the app where its permanent volume is mounted. Anything outside it is wiped on every deploy,
 // so the database always goes inside the volume when there is one.
 const volume = process.env.RAILWAY_VOLUME_MOUNT_PATH ? path.resolve(process.env.RAILWAY_VOLUME_MOUNT_PATH) : null;
