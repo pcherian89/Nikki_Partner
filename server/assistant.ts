@@ -453,7 +453,7 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
       try {
         const p = proposeSend(db, lastDraft.draft.draftId);
         const s = p.summary;
-        text = `Ready to send “${s.subject || "(no subject)"}” to ${s.to.join(", ")}${s.cc.length ? `, cc ${s.cc.join(", ")}` : ""} from ${s.from}. It goes when you tap “Send now” below${p.action.status === "pending" ? "" : ` (${p.action.status})`}; it can't be unsent.`;
+        text = `Ready to send “${s.subject || "(no subject)"}” to ${s.to.join(", ")}${s.cc.length ? `, cc ${s.cc.join(", ")}` : ""}${s.bcc.length ? `, bcc ${s.bcc.join(", ")}` : ""} from ${s.from}. The whole email is below: read it through, then tap “Send now”${p.action.status === "pending" ? "" : ` (${p.action.status})`}. It can't be unsent.`;
         meta = { ...meta, calendarAction: { id: p.action.id, paramsHash: p.action.paramsHash, status: p.action.status, approveLabel: "Send now", consequential: true } };
       } catch (e) {
         text = e instanceof UserFacingError ? e.message : "I couldn't get that ready to send. Nothing was sent.";

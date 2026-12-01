@@ -1,4 +1,5 @@
 import { GoogleApproval } from "./GoogleCards";
+import { InboxSendPreview } from "./SendPreview";
 import { FormEvent, ReactNode, useCallback, useEffect, useState } from "react";
 import { api, ApiError, apiUpload } from "../api";
 import type { AppActions } from "../App";
@@ -1025,7 +1026,11 @@ function ApprovalCard({ a, focused, act }: { a: Any; focused: boolean; act: Act 
       {!editing ? (
         <>
           <h2 className="approval-title">{p.title ?? a.title}</h2>
-          {(p.date || p.estimateMinutes || p.body) && (
+          {a.kind === "google.email_send" ? (
+            <InboxSendPreview id={a.id} />
+          ) : a.details ? (
+            <p className="small approval-details">{a.details}</p>
+          ) : (p.date || p.estimateMinutes || p.body) && (
             <p className="approval-when">
               {p.date ? fmtLocal(p.date, p.time) : p.estimateMinutes ? `About ${p.estimateMinutes} minutes` : p.body}
             </p>

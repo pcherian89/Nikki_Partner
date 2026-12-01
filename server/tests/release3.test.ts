@@ -250,7 +250,10 @@ test("'add dinner tomorrow at 7 pm': one card, nothing changes until yes; then a
   let r = await api("POST", "/api/messages", { text: "add dinner tomorrow at 7 pm" });
   assert.equal(r.status, 200, JSON.stringify(r.json));
   let m = last();
-  assert.match(m.text, /^Add “Dinner” to Google Calendar \(pothen\.test@gmail\.com\): tomorrow, 7 PM–9 PM\. Shall I go ahead\?/);
+  assert.match(m.text, /^Add “Dinner” to Google Calendar \(pothen\.test@gmail\.com\): tomorrow, 7 PM–9 PM\.\n/);
+  // Every detail is on the message you approve: event, calendar, date, time zone, length, guests, emails.
+  for (const line of ["Event: Dinner", "Calendar: pothen.test@gmail.com, main calendar", "When: Wednesday, 2 December 2026 (tomorrow), 7 PM–9 PM", "Time zone: India Standard Time (Asia/Kolkata)", "Length: 2 hours", "Guests: none", "Emails: none. Google won't email anyone about this."]) assert.ok(m.text.includes(line), `missing “${line}” in:\n${m.text}`);
+  assert.match(m.text, /Shall I go ahead\?$/);
   assert.deepEqual(m.meta.quickReplies, ["Yes, add it", "No"]);
   assert.equal(google.writes.length, 0, "nothing before your yes");
   r = await api("POST", "/api/messages", { text: "Yes, add it" });
@@ -460,7 +463,7 @@ test("'send it' in chat shows what would go and waits for the tap; typing yes ne
   const before = sends().length;
   await api("POST", "/api/messages", { text: "ok send it" });
   let m = last();
-  assert.match(m.text, /^Ready to send “Thanks” to asha@venue\.example from pothen\.test@gmail\.com\. It goes when you tap “Send now”/);
+  assert.match(m.text, /^Ready to send “Thanks” to asha@venue\.example from pothen\.test@gmail\.com\. The whole email is below: read it through, then tap “Send now”/);
   assert.equal((m.meta as any).calendarAction.consequential, true);
   await api("POST", "/api/messages", { text: "yes" });
   m = last();
@@ -518,4 +521,43 @@ test("calendar wording: informal phrasing and small slips reach the calendar ste
   assert.match(mixedCalendarNote(db(), "remind me to call Ravi and add dinner tomorrow at 7")!, /never say it is in Google Calendar/);
   assert.equal(mixedCalendarNote(db(), "remind me to call Ravi tomorrow"), undefined);
   assert.equal(mixedCalendarNote(db(), "add dinner tomorrow at 7"), undefined);
+});
+
+test("before sending, the card shows the whole email (all recipients, subject, every word) and the message it replies to", async () => {
+  const { sendPreview, proposeSend, setSending } = await import("../google/emailSend.js");
+  setSending(db(), accountId, true);
+  const long = Array.from({ length: 400 }, (_, i) => `word${i}`).join(" ");
+  const d = keepNewDraft(db(), { accountId, to: "asha@venue.example", cc: "ravi@venue.example", subject: "Long one", body: long });
+  updateDraft(db(), d.id, { bcc: "pothen.other@gmail.com" });
+  const p = proposeSend(db(), d.id);
+  const pv = await sendPreview(db(), p.summary);
+  assert.equal(pv.body, long, "the entire body, never cut or summarised");
+  assert.deepEqual([pv.to, pv.cc, pv.bcc], [["asha@venue.example"], ["ravi@venue.example"], ["pothen.other@gmail.com"]]);
+  assert.equal(pv.subject, "Long one");
+  assert.deepEqual(pv.attachments, []);
+  assert.equal(pv.replyingTo, null);
+  // The same through the chat card's endpoint, by the action that will run.
+  const r = await api("GET", `/api/google/send-preview/${p.action.id}`);
+  assert.equal(r.status, 200);
+  assert.equal(r.json.preview.body, long);
+  // A reply shows the message it answers, read from Gmail.
+  const rep = keepDraft(db(), { accountId, threadId: "t-asha02", to: "asha@venue.example", subject: "Re: Venue contract", body: "Yes, confirmed.", replyToSender: "Asha Rao", replyToSubject: "Venue contract", link: null } as any);
+  const rp = await sendPreview(db(), proposeSend(db(), rep.id).summary);
+  assert.equal(rp.reply, true);
+  assert.equal(rp.replyingTo?.body, "Can you confirm?");
+  assert.equal(rp.replyingTo?.senderEmail, "asha@venue.example");
+});
+
+test("a calendar move shows was/now, time zone, length, and that Google emails nobody", async () => {
+  const { changeDetails } = await import("../google/calendarWrite.js");
+  const text = changeDetails(db(), { op: "update", accountId, calendarId: "pothen.test@gmail.com", eventId: "e1", summary: "Review", date: "2026-12-04", start: "08:00", end: "09:30", allDay: false, recurrence: null, location: null, attendees: [], tz: TZ, before: { summary: "Review", date: "2026-12-02", start: "07:00", end: "08:30" } });
+  assert.match(text, /Was: Wednesday, 2 December 2026 \(tomorrow\), 7 AM–8:30 AM/);
+  assert.match(text, /Now: Friday, 4 December 2026, 8 AM–9:30 AM/);
+  assert.match(text, /Length: 1 hour 30 minutes/);
+  assert.match(text, /Guests: unchanged/);
+  assert.match(text, /Google won't email anyone about this, including any guests already on the event/);
+  const inv = changeDetails(db(), { op: "create", accountId, calendarId: "pothen.test@gmail.com", eventId: null, summary: "Lunch", date: "2026-12-02", start: "13:00", end: "14:00", allDay: false, recurrence: null, location: "Cafe", attendees: ["asha@venue.example"], tz: TZ, before: null });
+  assert.match(inv, /Guests: asha@venue\.example\n/);
+  assert.match(inv, /Emails: Google emails an invitation to asha@venue\.example\./);
+  assert.match(inv, /Place: Cafe/);
 });

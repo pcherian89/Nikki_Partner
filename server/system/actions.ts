@@ -39,6 +39,8 @@ export interface ActionHandler<P = Record<string, unknown>> {
   approveLabel?: string;
   /** One plain sentence on what approving really does (and what it does NOT do), shown on the card. */
   consequence?: string;
+  /** Optional: every detail of this exact action, one per line, for the approval card (never a summary). */
+  details?: (db: DB, params: P) => string;
   schema: z.ZodType<P>;
   execute: (db: DB, params: P, ctx: { actionId: string; idempotencyKey: string; spaceId: string }) => Promise<Record<string, unknown>> | Record<string, unknown>;
   /** Optional: checks and completes an action after you allowed it on Google's own question. */
@@ -487,3 +489,14 @@ registerActionHandler({
     return { notificationId: item.id };
   },
 });
+
+/** The full detail lines for an action's approval card, when its kind provides them. */
+export function actionDetails(db: DB, a: Action): string {
+  const h = handlers.get(a.kind);
+  if (!h?.details) return "";
+  try {
+    return h.details(db, a.params as never);
+  } catch {
+    return "";
+  }
+}

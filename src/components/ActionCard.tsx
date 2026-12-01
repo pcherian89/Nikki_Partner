@@ -3,6 +3,7 @@ import type { AppActions } from "../App";
 import { api, ApiError } from "../api";
 import { GoogleApproval } from "./GoogleCards";
 import { useStepUp } from "./Safety";
+import { SendPreview } from "./SendPreview";
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -52,6 +53,14 @@ export function ActionCard({ info, tick, actions }: { info: Any; tick: number; a
   useEffect(() => {
     load();
   }, [load, tick]);
+  // An email waiting to be sent shows the whole email here, never only a summary.
+  const [preview, setPreview] = useState<Any | null>(null);
+  const isSend = (a?.kind ?? info.kind) === "google.email_send" || info.approveLabel === "Send now";
+  const isPending = a?.status === "pending";
+  useEffect(() => {
+    if (!isSend || !isPending || preview) return;
+    api<{ preview: Any }>("GET", `/api/google/send-preview/${encodeURIComponent(info.id)}`).then((r) => setPreview(r.preview), () => undefined);
+  }, [isSend, isPending, preview, info.id]);
 
   const decide = async (yes: boolean) => {
     setBusy(true);
@@ -78,6 +87,7 @@ export function ActionCard({ info, tick, actions }: { info: Any; tick: number; a
       {modal}
       {pending ? (
         <>
+          {isSend && (preview ? <SendPreview p={preview} /> : <p className="small muted">Loading the whole email…</p>)}
           {info.consequential && <p className="small muted">This one emails other people, so Nikki asks for your password first (once every 15 minutes).</p>}
           <div className="row gap wrap">
             <button className="btn small primary" disabled={busy} onClick={() => decide(true)}>

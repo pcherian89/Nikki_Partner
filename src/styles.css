@@ -4615,3 +4615,9 @@ button.g-row { background: none; border: 0; color: inherit; font: inherit; text-
 .send-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0 0 8px; }
 .send-facts dt { color: var(--text-2); }
 .send-facts dd { margin: 0; overflow-wrap: anywhere; }
+.send-body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14.5px; line-height: 1.5; max-height: 45vh; overflow-y: auto; padding: 10px 12px; margin: 0 0 8px; border-radius: 10px; background: var(--surface-2, rgba(127,127,127,.08)); }
+.send-body.quoted { border-left: 3px solid var(--line, rgba(127,127,127,.35)); max-height: 30vh; color: var(--text-2); }
+.send-thread { margin: 0 0 8px; }
+.send-thread summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; }
+.send-preview .label { margin: 0 0 6px; }
+.approval-details { white-space: pre-wrap; margin: 4px 0 8px; line-height: 1.5; }
