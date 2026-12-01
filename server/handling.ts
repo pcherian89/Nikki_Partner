@@ -406,6 +406,16 @@ async function runBriefing(db: DB, r: Responsibility, tz: string) {
 }
 
 /** Every 30 minutes at most: a plain Gmail search, no AI. */
+/** True when the last run didn't do its job, so the person should look. */
+export const needsAttention = (r: Pick<Responsibility, "lastResult" | "status">) => r.status === "active" && /^(Didn't work|Couldn't|Waiting)|^Skipped[^(]*:/.test(r.lastResult ?? "");
+
+/** What a responsibility uses, in plain words. */
+export function usesLine(kind: Kind): string {
+  if (kind === "follow_up") return "Uses: Gmail search, read-only. No AI cost. Never sends anything.";
+  if (kind === "briefing") return "Uses: your tasks, calendar and email (read-only), plus one AI summary within your daily limit.";
+  return "Uses: your calendar and related emails (read-only), plus one AI summary per meeting within your daily limit.";
+}
+
 const due30 = (r: Responsibility) => !r.lastRunAt || currentInstant().getTime() - Date.parse(r.lastRunAt) >= 29 * 60_000;
 const epoch = (iso: string) => Math.floor(Date.parse(iso) / 1000);
 
@@ -421,6 +431,7 @@ async function runFollowUp(db: DB, r: Responsibility, tz: string) {
     if (!due30(r)) return;
     const who = f.email || (/[\s"]/.test(f.person) ? `"${f.person}"` : f.person);
     let hit: { subject: string; account: string; link?: string | null } | null = null;
+    let failed = 0;
     for (const a of accounts) {
       try {
         const t = (await searchEmail(db, { accountId: a.id, query: `from:(${who}) after:${epoch(f.since)}`, limit: 3, fresh: true })).threads[0];
@@ -429,8 +440,12 @@ async function runFollowUp(db: DB, r: Responsibility, tz: string) {
           break;
         }
       } catch {
-        /* checked again next time */
+        failed++; // checked again next time; reported below if no account could be checked
       }
+    }
+    if (!hit && failed === accounts.length) {
+      ran(db, r.id, "Couldn't check Gmail this time (Google didn't answer or needs you to reconnect). Trying again in 30 minutes");
+      return;
     }
     if (hit) {
       await notify(db, { category: "follow_up", priority: "high", title: `${f.person} replied`, body: `“${hit.subject}” · ${hit.account}`, sensitive: true, link: "/?view=email", dedupeKey: `followup-${r.id}` });
@@ -449,17 +464,18 @@ async function runFollowUp(db: DB, r: Responsibility, tz: string) {
   // my_reply: on the date, from 9 AM, check your sent mail once.
   if (!f.by || now.date < f.by || (now.date === f.by && now.time < "09:00")) return;
   let replied = false;
+  let failed = 0;
   for (const a of accounts) {
     try {
       const to = f.email ? ` to:${f.email}` : ` "${f.person}"`;
       const t = (await searchEmail(db, { accountId: a.id, query: `in:sent after:${epoch(f.since)}${to}`, limit: 2, fresh: true })).threads;
       if (t.length) replied = true;
     } catch {
-      /* treated as not known: reminded, which is the safe side */
+      failed++; // treated as not known: reminded, which is the safe side
     }
   }
   if (!replied) await notify(db, { category: "follow_up", priority: "high", title: `You haven't replied to ${f.person} yet`, body: f.subject ? `“${f.subject}”. You wanted to reply by ${dayLabel(f.by, now.date)}.` : `You wanted to reply by ${dayLabel(f.by, now.date)}.`, sensitive: true, link: CHAT_LINK, dedupeKey: `myreply-${r.id}` });
-  finish(db, r.id, replied ? "You replied in time" : "Reminded you");
+  finish(db, r.id, replied ? "You replied in time" : failed === accounts.length ? "Reminded you (couldn't check your sent mail, so I reminded you to be safe)" : "Reminded you");
 }
 
 async function runMeetingPrep(db: DB, r: Responsibility, tz: string) {

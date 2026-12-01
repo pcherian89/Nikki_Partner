@@ -4,7 +4,7 @@ import { getDb, getProfile, getSetting } from "./db.js";
 import { UserFacingError } from "./errors.js";
 import { localNow } from "./time.js";
 import { resolveTimezone } from "./planOps.js";
-import { changeResponsibility, describe, listResponsibilities, removeRule } from "./handling.js";
+import { changeResponsibility, describe, listResponsibilities, needsAttention, removeRule, usesLine } from "./handling.js";
 import { addCommitment, deleteCommitment, editCommitment, listCommitments, setCommitmentStatus } from "./commitments.js";
 import { whereThingsStand } from "./briefing.js";
 import { getPrefs } from "./system/notifications.js";
@@ -29,7 +29,7 @@ function handlingState() {
     stopped: controls(d).agentsPaused,
     responsibilities: listResponsibilities(d, { includeDone: true })
       .filter((r) => r.status !== "done" || (r.doneAt && Date.now() - Date.parse(r.doneAt) < 7 * 864e5))
-      .map((r) => ({ ...r, plain: describe(r.kind, r.config, r.until, today) })),
+      .map((r) => ({ ...r, plain: describe(r.kind, r.config, r.until, today), uses: usesLine(r.kind), attention: needsAttention(r) })),
     commitments: listCommitments(d, { includeClosed: true }),
     rules: getPrefs(d).rules,
     today,

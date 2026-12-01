@@ -189,6 +189,14 @@ export function CommitmentsCard({ actions }: { actions: AppActions }) {
 
 // ---------- Context: what Nikki is handling ----------
 
+function ago(iso: string): string {
+  const min = Math.round((Date.now() - Date.parse(iso)) / 60_000);
+  if (min < 1) return "just now";
+  if (min < 60) return `${min} min ago`;
+  if (min < 24 * 60) return `${Math.round(min / 60)} h ago`;
+  return new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
+
 const KIND_LABEL: Record<string, string> = { briefing: "Scheduled briefing", follow_up: "Follow-up", meeting_prep: "Meeting prep" };
 
 export function HandlingList({ actions, stopped }: { actions: AppActions; stopped: boolean }) {
@@ -208,6 +216,11 @@ export function HandlingList({ actions, stopped }: { actions: AppActions; stoppe
   return (
     <>
       {stopped && <p className="small warn-text">Everything below is stopped until you press Resume.</p>}
+      {!stopped && live.some((r: Any) => r.attention) && (
+        <p className="small warn-text">
+          {live.filter((r: Any) => r.attention).length === 1 ? "One thing needs a look" : `${live.filter((r: Any) => r.attention).length} things need a look`}: see the note under it below.
+        </p>
+      )}
       {!live.length && !commits.length && !data.rules.length ? (
         <p className="small">
           Nothing yet. Ask Nikki in chat, for example: “brief me every weekday at 8”, “tell me when Asha replies”, “remind me if I haven't replied to this by Friday”,
@@ -232,7 +245,10 @@ export function HandlingList({ actions, stopped }: { actions: AppActions; stoppe
                 </span>
               </div>
               <p className="small">{r.plain}</p>
-              <p className="tiny muted">{r.lastRunAt ? `Last: ${r.lastResult ?? "ran"}` : "Hasn't run yet"}</p>
+              <p className={`tiny ${r.attention ? "warn-text" : "muted"}`}>
+                {r.lastRunAt ? `${r.attention ? "Needs a look" : "Last run"} ${ago(r.lastRunAt)}: ${r.lastResult ?? "ran"}` : "Hasn't run yet"}
+              </p>
+              <p className="tiny muted">{r.uses}</p>
             </li>
           ))}
           {commits.length > 0 && (

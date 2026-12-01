@@ -138,6 +138,8 @@ keepDraft(db, { accountId: start.accountId, threadId: "t-asha01", to: "asha@venu
 // Release 2 examples: a weekday briefing, a follow-up, commitments both ways and a quiet-Sunday rule.
 addResponsibility(db, { kind: "briefing", title: "A briefing every weekday at 8 AM, sent to your phone", config: { time: "08:00", days: [1, 2, 3, 4, 5] } });
 addResponsibility(db, { kind: "follow_up", title: "Tell you when Ravi Menon replies about “Sponsorship deck”", config: { mode: "their_reply", person: "Ravi Menon", since: "2026-11-29T12:00:00Z" } });
+// Shows what a run that didn't do its job looks like ("needs a look").
+db.prepare("UPDATE responsibilities SET last_run_at = ?, last_result = ?, runs = 1 WHERE kind = 'follow_up'").run(new Date(Date.now() - 12 * 60_000).toISOString(), "Couldn't check Gmail this time (Google didn't answer or needs you to reconnect). Trying again in 30 minutes");
 addCommitment(db, { direction: "mine", what: "confirm headcount and sign the venue contract", who: "Asha", due: "2026-12-03" });
 addCommitment(db, { direction: "theirs", what: "feedback on the sponsorship deck", who: "Ravi", due: "2026-11-30" });
 const pr = getPrefs(db);

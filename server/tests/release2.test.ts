@@ -282,3 +282,18 @@ test("routing holds across informal wording, punctuation and small typing slips 
   // Status questions are checked against records, however they're phrased.
   for (const t of ["did u save it to gmail?", "is the reminder set?", "have you added the dinner to my calendar", "was the draft saved"]) assert.ok(needsUnderstanding(db(), t), t);
 });
+
+test("'What Nikki is handling' flags runs that didn't do their job, and says what each one uses", async () => {
+  const { needsAttention, usesLine } = await import("../handling.js");
+  const flag = (lastResult: string | null, status: "active" | "paused" = "active") => needsAttention({ lastResult, status });
+  assert.equal(flag("Sent"), false);
+  assert.equal(flag("No reply yet"), false);
+  assert.equal(flag("Skipped Team sync (no other guests)"), false, "a deliberate skip is not a problem");
+  assert.equal(flag("Skipped: You've reached today's $0.25 background limit."), true);
+  assert.equal(flag("Couldn't check Gmail this time (Google didn't answer or needs you to reconnect). Trying again in 30 minutes"), true);
+  assert.equal(flag("Didn't work this time: timeout"), true);
+  assert.equal(flag("Waiting: Gmail isn't connected"), true);
+  assert.equal(flag("Didn't work this time: timeout", "paused"), false, "paused items aren't flagged");
+  assert.match(usesLine("follow_up"), /read-only.*No AI cost.*Never sends/);
+  assert.match(usesLine("briefing"), /daily limit/);
+});
