@@ -142,6 +142,12 @@ function DraftFiles({ id, initial, disabled, onChange, changed, body = "" }: { i
       setHits(r.hits);
       if (!r.searched.length) setNote("Nikki can't read Google Drive yet. Allow it under Context → Accounts (“Allow Drive”).");
       else if (r.failures?.some((f: Any) => f.approval) && !r.hits.length) setAsk(r.failures.find((f: Any) => f.approval).approval);
+      else if (r.sharedAsk) {
+        // Your own files are listed; files other people shared with you need Google's yes first.
+        setAsk(r.sharedAsk);
+        if (!r.hits.length) setNote("None of your own files match. Files other people shared with you might: answer Google's question below to search them.");
+        else setNote("Your own files are listed. Files other people shared with you need Google's yes first (below).");
+      }
       else if (r.failures?.length && r.failures.length >= r.searched.length) setNote(`Nikki couldn't search Google Drive, so this isn't a “no match”. ${r.failures.map((f: Any) => `${f.account}: ${f.message}`).join(" ")}`);
       else if (!r.hits.length) setNote(`Nothing in Drive matches “${q.trim()}”.${r.failures?.length ? ` Couldn't search ${r.failures.map((f: Any) => f.account).join(" and ")}.` : ""}`);
     } catch (err) {

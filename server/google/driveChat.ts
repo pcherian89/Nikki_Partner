@@ -1,7 +1,7 @@
 import { recentMessages, type DB } from "../db.js";
 import { UserFacingError } from "../errors.js";
 import { localNow } from "../time.js";
-import { askDocument, chooseVersion, failureText, readDocument, searchDocuments, sourceLine, type DocHit } from "./drive.js";
+import { askDocument, chooseVersion, failureText, readDocument, searchDocuments, SHARED_NOTE, sourceLine, type DocHit } from "./drive.js";
 import { GoogleError } from "./mcp.js";
 import { approvalAnswer } from "./chat.js";
 
@@ -52,6 +52,10 @@ export async function documentsAnswer(db: DB, r: DocRoute, timezone: string): Pr
       // Google's one-time question before Drive is read: show it as a card (only your tap answers; the search then runs).
       const ask = found.failures.find((f) => f.approval)?.approval;
       if (ask && !found.hits.length) return approvalAnswer(db, ask, "drive", "Once you allow it, I'll search again.") as Reply;
+      // Your own files are searched even when Google asks about other people's shared files.
+      const shared = found.sharedAsks[0];
+      if (shared && !found.hits.length) return approvalAnswer(db, shared, "drive", "None of your own files match. Files other people shared with you might: allow Google's question and I'll search them too.") as Reply;
+      const sharedText = shared ? `\n\n${SHARED_NOTE}` : "";
       const failed = failureText(found.failures, found.searched);
       // When Drive itself failed, say that, not "no match".
       if (found.failures.length && found.failures.length >= found.searched.length) return notice(`${failed} Nothing was changed. Context → Accounts shows Drive's status; tap “Check Drive” there after fixing it.`);
@@ -61,8 +65,8 @@ export async function documentsAnswer(db: DB, r: DocRoute, timezone: string): Pr
       }
       if (!r.question) {
         return {
-          text: `Here's what I found in Google Drive, newest first:\n${list(found.hits, today)}${missedText}\n\nAsk me about any of them, for example “summarise the first one”.`,
-          meta: { google: { kind: "documents", items: found.hits } },
+          text: `Here's what I found in Google Drive${shared ? " (your own files)" : ""}, best matches first:\n${list(found.hits, today)}${missedText}\n\nAsk me about any of them, for example “summarise the first one”.${sharedText}`,
+          meta: { google: { kind: "documents", items: found.hits, ...(shared ? { approval: shared } : {}) } },
         };
       }
       // The version you most likely mean (final over draft, higher version over lower), and say so when unsure.

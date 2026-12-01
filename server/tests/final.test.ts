@@ -78,6 +78,7 @@ function driveSearch(q: string) {
     .filter((f) => (parentOf ? f.parent === parentOf[1] && f.folder : folderOnly ? f.folder : !f.folder))
     .filter((f) => parentOf || words.every((w) => f.title.toLowerCase().includes(w)))
     .filter((f) => !notIn.includes(f.parent) && (!only || only.includes(f.parent)))
+    .filter((f: any) => !/owner = 'me'/.test(q) || f.mine !== false)
     .map((f) => ({ id: f.id, title: f.title, mimeType: f.folder ? "application/vnd.google-apps.folder" : "application/vnd.google-apps.document", modifiedTime: "2026-11-30T10:00:00Z", viewUrl: `https://docs.google.com/document/d/${f.id}/edit` }));
 }
 function resetMail() {
@@ -112,7 +113,8 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
   const reply = (result: unknown) => json({ jsonrpc: "2.0", id: rpc.id, result: { structuredContent: result, content: [] } });
   if (url.pathname.startsWith("/drive/") && name === "search_files") {
     // As Google does: a sort order on a fullText search is refused; and a whole-Drive failure when set.
-    if (google.driveAsks && !rpc.params.inputResponses) return json({ jsonrpc: "2.0", id: rpc.id, result: { resultType: "input_required", requestState: "d1", inputRequests: { approval_choice: { method: "elicitation/create", params: { mode: "form", message: "Allow Nikki to search your Drive?", requestedSchema: { type: "object", properties: { approval_choice: { type: "string", enum: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"], enumNames: ["Allow once", "Always allow", "Don't allow"] } } } } } } } });
+    // As Google does: it asks only when the search would include files other people own; your own files (owner = 'me') don't need it.
+    if (google.driveAsks && !rpc.params.inputResponses && !/owner = 'me'/.test(String(a.query))) return json({ jsonrpc: "2.0", id: rpc.id, result: { resultType: "input_required", requestState: "d1", inputRequests: { approval_choice: { method: "elicitation/create", params: { mode: "form", message: "Allow Nikki to search your Drive?", requestedSchema: { type: "object", properties: { approval_choice: { type: "string", enum: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"], enumNames: ["Allow once", "Always allow", "Don't allow"] } } } } } } } });
     if (rpc.params.inputResponses?.approval_choice?.content?.approval_choice === "ALLOW_TOOL_ALWAYS") google.driveAsks = false;
     if (google.driveFail) return json({ jsonrpc: "2.0", id: rpc.id, result: { isError: true, content: [{ type: "text", text: google.driveFail }] } });
     if (a.orderBy && /fullText/.test(String(a.query))) return json({ jsonrpc: "2.0", id: rpc.id, result: { isError: true, content: [{ type: "text", text: "Sorting is not supported for queries with fullText terms." }] } });
@@ -699,15 +701,26 @@ test("Drive: Google's one-time question is shown as a card (not an error); after
   const { driveCheck } = await import("../google/drive.js");
   ai.understand = { category: "search", action: "documents", pick: 0, gmailQuery: "", limit: 0, label: "", question: "", instruction: "", account: "", from: "", to: "", start: "", end: "", subject: "", reply: "", prefKind: "", prefValue: "", recipient: "", docWords: "Meghalaya", docType: "", docPick: 0, attach: "" };
   google.driveAsks = true;
-  const msg = await send("find files containing Meghalaya");
-  assert.match(msg.text, /Google wants your permission before Nikki can read the Google Drive of pothen\.test@gmail\.com/);
+  google.drive.push({ id: "doc-meghalaya-mine", title: "Operation Meghalaya plan (mine)", parent: "root", mine: true } as any);
+  google.drive.push({ id: "doc-meghalaya-theirs", title: "Operation_Meghalaya - first draft", parent: "root", mine: false } as any);
+  let msg = await send("find files containing Meghalaya");
+  assert.match(msg.text, /Here's what I found in Google Drive \(your own files\)/, "your own files come straight away");
+  assert.match(msg.text, /Operation Meghalaya plan \(mine\)/);
+  assert.doesNotMatch(msg.text, /first draft/, "other people's files wait for Google's yes");
+  assert.match(msg.text, /Files other people own and shared with you aren't included yet/);
+  assert.ok((msg.meta as any).google.approval, "Google's question is offered on the same card");
+  ai.understand = { ...ai.understand!, docWords: "Zanzibar" };
+  msg = await send("find files containing Zanzibar");
+  assert.match(msg.text, /Google wants your permission before Nikki can read the Google Drive of pothen\.test@gmail\.com\. .*None of your own files match/);
+  ai.understand = { ...ai.understand!, docWords: "Meghalaya" };
+  msg = await send("find files containing Meghalaya");
   const g = (msg.meta as any).google;
-  assert.equal(g.kind, "approval");
+  assert.ok(g.approval);
   assert.equal(g.retryText, "find files containing Meghalaya", "searched again after the tap");
   const r = await api("POST", `/api/google/approvals/${g.approval.id}`, { choice: "ALLOW_TOOL_ALWAYS" });
   assert.equal(r.json.allowed, true);
   assert.equal(driveCheck(db(), accountId)!.ok, true);
   const again = await send("find files containing Meghalaya");
-  assert.match(again.text, /Operation Meghalaya 2027/);
+  assert.match(again.text, /first draft/, "after 'Always allow', shared files are included");
   ai.understand = null;
 });

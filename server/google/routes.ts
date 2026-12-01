@@ -323,7 +323,7 @@ googleRouter.get("/api/drive/search", h(async (req, res) => {
   personalOnly(req);
   const q = String(req.query.q ?? "").slice(0, 160);
   const r = await searchDocuments(db(), { words: q.split(/\s+/).filter(Boolean) });
-  res.json({ hits: r.hits, missed: r.missed, failures: r.failures.map((f) => ({ account: f.account, message: f.message, approval: f.approval ?? null })), searched: r.searched });
+  res.json({ hits: r.hits, missed: r.missed, failures: r.failures.map((f) => ({ account: f.account, message: f.message, approval: f.approval ?? null })), sharedAsk: r.sharedAsks[0] ?? null, searched: r.searched });
 }));
 
 googleRouter.post("/api/email-drafts/:id/attachments", h(async (req, res) => {

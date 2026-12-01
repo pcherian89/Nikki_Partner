@@ -153,6 +153,7 @@ export interface DriveCheck {
   message: string | null;
 }
 /** Google's own one-time question before an AI assistant reads Drive. Not an error: it waits for your tap. */
+export const SHARED_NOTE = "Files other people own and shared with you aren't included yet: Google asks you first. Answer Google's question to include them.";
 export const APPROVAL_NOTE = "Google is asking for your permission before Nikki can read this Drive. Answer Google's question on the card (Allow once, or always for this kind of request); only your tap answers it.";
 const CHECK_KEY = (accountId: string) => `drive_check:${accountId}`;
 export function driveCheck(db: DB, accountId: string): DriveCheck | null {
@@ -217,7 +218,7 @@ export interface DriveFailure {
 }
 
 /** Searches every account you allowed (or the one you named), newest first. Accounts that fail are named, with why. */
-export async function searchDocuments(db: DB, s: DocSearch): Promise<{ hits: DocHit[]; missed: string[]; failures: DriveFailure[]; searched: string[]; query: string }> {
+export async function searchDocuments(db: DB, s: DocSearch): Promise<{ hits: DocHit[]; missed: string[]; failures: DriveFailure[]; searched: string[]; query: string; sharedAsks: ApprovalRequest[] }> {
   let accounts = driveAccounts(db);
   if (s.account) {
     const want = s.account.toLowerCase();
@@ -230,8 +231,23 @@ export async function searchDocuments(db: DB, s: DocSearch): Promise<{ hits: Doc
   const live = listRules(db);
   const w0 = searchWords(s);
   accounts = accounts.filter((a) => !topicHeldElsewhere(live, a.id, w0));
+  // Google asks before an assistant reads files OTHER people own and shared with you, and then holds back the whole
+  // answer. So when it asks, your own files are searched on their own (no question needed) and shown straight away;
+  // Google's question about the shared files is offered alongside.
+  const sharedAsks: ApprovalRequest[] = [];
+  const one = async (acc: GoogleAccount, q: string): Promise<DocHit[]> => {
+    try {
+      return await searchOnce(db, acc, q, PAGE);
+    } catch (e) {
+      if (!(e instanceof GoogleError && e.code === "approval_needed" && e.approval)) throw e;
+      const own = await searchOnce(db, acc, `${q} and owner = 'me'`, PAGE);
+      sharedAsks.push(e.approval);
+      return own;
+    }
+  };
   const run = async (query: string) => {
-    const results = await Promise.allSettled(accounts.map((acc) => onAccount(db, acc, () => searchOnce(db, acc, [query, ...ruleClauses(live, acc.id, w0, !!s.routine)].join(" and "), PAGE))));
+    sharedAsks.length = 0;
+    const results = await Promise.allSettled(accounts.map((acc) => onAccount(db, acc, () => one(acc, [query, ...ruleClauses(live, acc.id, w0, !!s.routine)].join(" and ")))));
     const hits: DocHit[] = [];
     const failures: DriveFailure[] = [];
     results.forEach((r, i) => {
@@ -250,7 +266,7 @@ export async function searchDocuments(db: DB, s: DocSearch): Promise<{ hits: Doc
     const seen = new Set<string>();
     return { hits: hits.filter((h) => !seen.has(`${h.accountId}:${h.id}`) && seen.add(`${h.accountId}:${h.id}`)), failures };
   };
-  const done = (found: { hits: DocHit[]; failures: DriveFailure[] }, query: string) => ({ hits: found.hits.slice(0, MAX_RESULTS), missed: found.failures.map((f) => f.account), failures: found.failures, searched: accounts.map(accountName), query });
+  const done = (found: { hits: DocHit[]; failures: DriveFailure[] }, query: string) => ({ hits: found.hits.slice(0, MAX_RESULTS), missed: found.failures.map((f) => f.account), failures: found.failures, searched: accounts.map(accountName), query, sharedAsks: [...sharedAsks] });
   let query = driveQuery(s);
   let found = await run(query);
   const words = searchWords(s);
