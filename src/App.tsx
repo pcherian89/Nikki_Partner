@@ -50,6 +50,8 @@ export interface AppActions {
   switchWorkspace: (ws: Workspace) => void;
   setView: (v: View) => void;
   focusComposer: (prefill?: string) => void;
+  /** Opens the chat with Nikki (on phones, the Nikki side of Today) without opening the keyboard. */
+  openChat: () => void;
 }
 
 const WS_KEY = "nikki.workspace";
@@ -225,6 +227,10 @@ export default function App() {
     toast: showToast,
     switchWorkspace,
     setView,
+    openChat: () => {
+      setView("today");
+      setPane("nikki");
+    },
     focusComposer: (prefill) => {
       setView("today");
       setPane("nikki");

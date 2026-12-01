@@ -29,8 +29,8 @@ export function Welcome({ state, actions, sendError }: { state: AppState; action
 
   const submit = async (t = text) => {
     if (!t.trim()) return;
-    // Show the conversation while Nikki replies.
-    actions.setView("today");
+    // Show the conversation while Nikki replies (on phones, the Nikki side of Today).
+    actions.openChat();
     const ok = await actions.send(t.trim());
     if (ok) setText("");
   };
