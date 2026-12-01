@@ -1,0 +1,79 @@
+import { recentMessages, type DB } from "../db.js";
+import { UserFacingError } from "../errors.js";
+import { localNow } from "../time.js";
+import { askDocument, readDocument, searchDocuments, sourceLine, type DocHit } from "./drive.js";
+import { GoogleError } from "./mcp.js";
+
+/**
+ * Release 4 in chat: "find the latest proposal", "summarise the Revivo budget sheet", "what commitments are in the
+ * board report?". Nikki searches Drive (only accounts you allowed), and either lists what it found or reads ONE file
+ * and answers from it, always naming the file, the account and when it last changed. Nothing in Drive is changed.
+ */
+
+export interface DocRoute {
+  words: string[];
+  type: "" | "doc" | "sheet" | "slides" | "pdf";
+  question: string;
+  since: string | null;
+  account?: string;
+  pick: number;
+}
+
+type Reply = { text: string; meta: Record<string, unknown> };
+
+/** The files Nikki listed in its last message, in order ("the second one"). */
+export function shownDocs(db: DB): DocHit[] {
+  const last = recentMessages(db, 6)
+    .filter((m) => m.role === "assistant")
+    .reverse()
+    .find((m) => (m.meta as { google?: { kind?: string } } | undefined)?.google?.kind === "documents");
+  const items = (last?.meta as { google?: { items?: DocHit[] } } | undefined)?.google?.items;
+  return Array.isArray(items) ? items.slice(0, 10) : [];
+}
+
+const list = (hits: DocHit[], today: string) => hits.map((h, i) => `${i + 1}. ${h.title} (${sourceLine(h, today)})`).join("\n");
+const notice = (text: string): Reply => ({ text, meta: { google: { kind: "notice" } } });
+
+export async function documentsAnswer(db: DB, r: DocRoute, timezone: string): Promise<Reply> {
+  const today = localNow(timezone).date;
+  try {
+    let target: DocHit | null = null;
+    let others: DocHit[] = [];
+    let missed: string[] = [];
+    if (r.pick) {
+      target = shownDocs(db)[r.pick - 1] ?? null;
+      if (!target) return notice("I've lost track of that list. Ask me to find the file again.");
+    } else {
+      const found = await searchDocuments(db, { words: r.words, type: r.type, since: r.since, account: r.account });
+      missed = found.missed;
+      const what = r.words.join(" ") || "that";
+      const missedText = missed.length ? ` I couldn't search ${missed.join(" and ")} this time, so it may be there.` : "";
+      if (!found.hits.length) {
+        return notice(`I couldn't find a file matching “${what}” in Google Drive (${found.searched.join(" and ") || "no account"}).${missedText} Try other words, or tell me part of its title.`);
+      }
+      if (!r.question) {
+        return {
+          text: `Here's what I found in Google Drive, newest first:\n${list(found.hits, today)}${missedText}\n\nAsk me about any of them, for example “summarise the first one”.`,
+          meta: { google: { kind: "documents", items: found.hits } },
+        };
+      }
+      [target, ...others] = found.hits;
+    }
+    const doc = await readDocument(db, target.accountId, target.id);
+    if (!doc.text.trim()) return { text: `“${doc.hit.title}” has no text Nikki can read (${sourceLine(doc.hit, today)}). Open it in Google Drive instead.`, meta: { google: { kind: "documents", items: [doc.hit] } } };
+    const a = await askDocument(db, { hit: doc.hit, text: doc.text, cut: doc.cut, question: r.question || "Summarise this file: what it is, the key points, and anything that needs action.", today });
+    const points = a.points.length ? `\n\n${a.points.map((p) => `• ${p.what}${p.who ? ` (${p.who})` : ""}${p.due ? `, due ${p.due}` : ""}`).join("\n")}` : "";
+    const caution = a.caution ? `\n\nCareful: ${a.caution}` : "";
+    const cut = doc.cut ? " It's a long file, so I read only the first part." : "";
+    const alt = others.length ? `\nI used the newest match. Also found: ${others.slice(0, 3).map((h, i) => `${i + 2}. ${h.title}`).join("; ")}. Say “use the second one” to switch.` : "";
+    const miss = missed.length ? `\nI couldn't search ${missed.join(" and ")} this time.` : "";
+    return {
+      text: `${a.answer}${points}${caution}\n\nSource: “${doc.hit.title}”, ${sourceLine(doc.hit, today)}.${cut}${alt}${miss}`,
+      meta: { google: { kind: "documents", items: [doc.hit, ...others.slice(0, 3)], source: doc.hit.id } },
+    };
+  } catch (e) {
+    if (e instanceof UserFacingError) return notice(e.message);
+    if (e instanceof GoogleError) return notice(`Google Drive didn't answer: ${e.message} Nothing was changed.`);
+    throw e;
+  }
+}

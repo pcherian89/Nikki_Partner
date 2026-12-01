@@ -221,8 +221,8 @@ async function connect(email = "pothen.test@gmail.com") {
 
 // ---------- tests ----------
 
-test("schema v12 has the Google tables (v8), email drafts (v9), email preferences (v10) and account columns without touching existing tables", () => {
-  assert.equal(db().pragma("user_version", { simple: true }), 12);
+test("schema v13 has the Google tables (v8), email drafts (v9), email preferences (v10) and account columns without touching existing tables", () => {
+  assert.equal(db().pragma("user_version", { simple: true }), 13);
   const cols = (db().prepare("PRAGMA table_info(connected_accounts)").all() as { name: string }[]).map((c) => c.name);
   for (const c of ["email", "display_name", "account_type", "google_sub", "services", "agent_access", "calendars", "sync_status", "last_sync_at"]) assert.ok(cols.includes(c), c);
   for (const t of ["oauth_states", "google_events", "provider_calls", "email_drafts", "email_preferences"]) assert.ok(db().prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(t), t);
@@ -1130,7 +1130,8 @@ test("Save to Gmail Drafts: only after you allow it per account, never sends, an
     for (const tool of ["send_message", "send_draft", "reply", "forward", "trash_thread", "delete_draft", "list_drafts", "update_message_labels"]) {
       await assert.rejects(callDraftTool({ db: db(), accountId, product: "gmail", tool, args: {}, token: tok }), /isn't allowed/);
     }
-    await assert.rejects(callDraftTool({ db: db(), accountId, product: "gmail", tool: "create_draft", args: { to: ["a@x.com"], attachments: [] }, token: tok }), /doesn't send "attachments"/);
+    await assert.rejects(callDraftTool({ db: db(), accountId, product: "gmail", tool: "create_draft", args: { to: ["a@x.com"], attachments: [] }, token: tok }), /only attaches files it read from your Drive/);
+    await assert.rejects(callDraftTool({ db: db(), accountId, product: "gmail", tool: "create_draft", args: { to: ["a@x.com"], attachments: [{ filename: "x.pdf", mimeType: "application/pdf", content: "QUJD", url: "https://evil.example" }] }, token: tok }), /only attaches files it read from your Drive/, "no extra fields such as a link to fetch");
     await assert.rejects(callReadTool({ db: db(), accountId, product: "gmail", tool: "create_draft", args: {}, token: tok }), /isn't allowed/, "the read path still can't save drafts");
     assert.equal(google.tools.filter((t) => /^(send_|reply|forward|trash_|delete_|label_|unlabel_|update_message_labels)/.test(t)).length, sendsBefore, "nothing sent, trashed or labelled");
 

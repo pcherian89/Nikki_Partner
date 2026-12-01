@@ -10,8 +10,11 @@ import { GoogleError, type ApprovalRequest } from "./mcp.js";
 import { UserFacingError } from "../errors.js";
 import { composeEmail, draftReply, explainEmail } from "./understand.js";
 import { sendHint } from "./emailSend.js";
+import { driveAccounts, searchDocuments, sourceLine } from "./drive.js";
+import { attachToDraft } from "./attachments.js";
+import { getDraft } from "./drafts.js";
 import { triageThreads, type Bucket } from "./triage.js";
-import { dayBriefingAnswer, meetingPrepAnswer } from "../briefing.js";
+import { dayBriefingAnswer, meetingPrepAnswer, projectUpdateAnswer } from "../briefing.js";
 
 /**
  * Email and calendar questions in the existing chat, answered by the app itself (no AI, no cost):
@@ -28,13 +31,14 @@ export type Intent =
   | { kind: "clarify"; text: string }
   | { kind: "email"; query: string; label: string; limit: number; account?: string; triage?: boolean }
   | { kind: "email_explain"; query: string | null; question: string; label: string; pick?: number; account?: string }
-  | { kind: "email_draft"; query: string | null; instruction: string; label: string; pick?: number; account?: string; alternative?: boolean }
+  | { kind: "email_draft"; query: string | null; instruction: string; label: string; pick?: number; account?: string; alternative?: boolean; attach?: string }
   | { kind: "email_open"; query: string | null; label: string; pick?: number; account?: string }
   | { kind: "calendar"; from: string; to: string; label: string }
   | { kind: "next_event" }
   | { kind: "free"; date: string; start: string; end: string; label: string }
   | { kind: "briefing"; date?: string }
-  | { kind: "meeting_prep"; subject: string; date?: string };
+  | { kind: "meeting_prep"; subject: string; date?: string }
+  | { kind: "project_update"; subject: string };
 
 const ASK = /^(?:hey\s+nikki[,!]?\s+|nikki[,!]?\s+)?(?:please\s+)?(?:can you\s+|could you\s+|would you\s+)?(?:show|find|search|list|get|check|look|pull up|bring up|open|give me|tell me|any|what|what's|whats|which|did|have|has|do i|are there|is there|is anything|latest|recent|unread|how many|who)\b/i;
 /** Questions about something Nikki did or should do ("have you added the dinner to my calendar?") are for the planner. */
@@ -396,7 +400,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
       const m = latestFromSender(c.messages, usedQuery);
       const body = (m?.body || "(No text. Open it in Gmail to see it.)").trim();
       const cut = body.length > 4000;
-      const head = `From: ${m?.sender ?? ""}${m?.senderEmail && m.senderEmail !== m.sender ? ` <${m.senderEmail}>` : ""}\nDate: ${m?.date ? fmtWhen(m.date, tz) : ""}\nSubject: ${c.subject}${m?.attachments.length ? `\nAttachments: ${m.attachments.map((a) => a.filename).join(", ")}` : ""}`;
+      const head = `From: ${m?.sender ?? ""}${m?.senderEmail && m.senderEmail !== m.sender ? ` <${m.senderEmail}>` : ""}\nDate: ${m?.date ? fmtWhen(m.date, tz) : ""}\nSubject: ${c.subject}${m?.attachments.length ? `\nAttachments: ${m.attachments.map((a) => a.filename).join(", ")} (Google doesn't let Nikki open email attachments. In Gmail, use “Save to Drive” on one, then ask me to read it.)` : ""}`;
       return {
         text: `${head}\n\n${cut ? `${body.slice(0, 4000)}\n\n[…the rest is in the Email tab]` : body}`,
         meta: {
@@ -441,8 +445,9 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
       };
     }
     const { ref, draft } = await draftReply(db, { ...target, instruction: intent.instruction, today, alternative: intent.alternative });
+    const attached = intent.attach ? await attachFound(db, draft.draftId, intent.attach, today) : "";
     return {
-      text: `Here's a draft reply to ${ref.sender || draft.to} about “${ref.subject}”.${all.length > 1 && ref.accountEmail ? ` It came to ${ref.accountEmail}, so reply from that account.` : ""} It's saved in Email → Drafts. ${sendHint(db, ref.accountId, "reply")}`,
+      text: `Here's a draft reply to ${ref.sender || draft.to} about “${ref.subject}”.${all.length > 1 && ref.accountEmail ? ` It came to ${ref.accountEmail}, so reply from that account.` : ""}${attached} It's saved in Email → Drafts. ${sendHint(db, ref.accountId, "reply")}`,
       meta: {
         google: {
           kind: "email_draft",
@@ -452,7 +457,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
           subject: ref.subject,
           sender: ref.sender,
           link: ref.link,
-          draft,
+          draft: attached ? { ...draft, attachments: getDraft(db, draft.draftId)?.attachments ?? [] } : draft,
           fetchedAt: new Date().toISOString(),
           source: `Written by Nikki's AI${all.length > 1 && ref.accountEmail ? ` · reply from ${ref.accountEmail}` : ""} · not sent`,
         },
@@ -461,6 +466,26 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
   } catch (e) {
     if (e instanceof GoogleError && e.approval) return approvalAnswer(db, e.approval);
     if (e instanceof GoogleError || e instanceof UserFacingError) return { text: e.message, meta: { google: { kind: "notice" } } };
+    throw e;
+  }
+}
+
+/**
+ * "…and attach the budget sheet": finds the file in Drive (accounts where you allowed it) and attaches the newest
+ * match to the draft. Says which file, from where and how fresh, and what else matched, so a wrong pick is easy to
+ * spot. Never fails the draft itself.
+ */
+export async function attachFound(db: DB, draftId: string, words: string, today: string): Promise<string> {
+  if (!driveAccounts(db).length) return " I couldn't attach a file: Nikki can't read Google Drive yet. Allow it under Context → Accounts (“Allow Drive”), then ask again.";
+  try {
+    const found = await searchDocuments(db, { words: words.split(/\s+/).filter(Boolean) });
+    if (!found.hits.length) return ` I couldn't find a file matching “${words}” in Drive, so nothing is attached.${found.missed.length ? ` I couldn't search ${found.missed.join(" and ")} this time.` : ""}`;
+    const [hit, ...others] = found.hits;
+    attachToDraft(db, draftId, hit);
+    const alt = others.length ? ` Not the right one? Other matches: ${others.slice(0, 3).map((h) => `“${h.title}”`).join(", ")}; you can swap it on the draft.` : "";
+    return ` I attached “${hit.title}” (${sourceLine(hit, today)}).${alt}`;
+  } catch (e) {
+    if (e instanceof UserFacingError || e instanceof GoogleError) return ` I couldn't attach the file: ${e.message}`;
     throw e;
   }
 }
@@ -714,6 +739,7 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
   if (intent.kind === "access") return accessAnswer(db);
   if (intent.kind === "briefing") return dayBriefingAnswer(db, tz, intent.date);
   if (intent.kind === "meeting_prep") return meetingPrepAnswer(db, tz, intent.subject, intent.date);
+  if (intent.kind === "project_update") return projectUpdateAnswer(db, tz, intent.subject);
   if (intent.kind === "email_explain" || intent.kind === "email_draft" || intent.kind === "email_open") return understandAnswer(db, intent, tz);
   if (intent.kind === "email") {
     const all = usableAccounts(db, "gmail");
@@ -939,7 +965,7 @@ export const isGoogleError = (e: unknown): e is GoogleError => e instanceof Goog
  * A new email (not a reply). Nikki never guesses the sending account: with more than one Gmail account and none
  * named, it asks which one first.
  */
-export async function composeAnswer(db: DB, o: { to: string; about: string; account?: string }, tz: string): Promise<ChatAnswer> {
+export async function composeAnswer(db: DB, o: { to: string; about: string; account?: string; attach?: string }, tz: string): Promise<ChatAnswer> {
   const all = usableAccounts(db, "gmail");
   if (!all.length) return notConnected(db);
   const picked = o.account ? pickAccounts(all, o.account) : all.length === 1 ? all : null;
@@ -948,14 +974,16 @@ export async function composeAnswer(db: DB, o: { to: string; about: string; acco
     const names = all.map((a) => accountName(a));
     return {
       text: `Which account should this email come from: ${names.join(" or ")}?`,
-      meta: { google: { kind: "reply" }, composeProposal: { to: o.to, about: o.about }, quickReplies: names.slice(0, 4) },
+      meta: { google: { kind: "reply" }, composeProposal: { to: o.to, about: o.about, ...(o.attach ? { attach: o.attach } : {}) }, quickReplies: names.slice(0, 4) },
     };
   }
   const acc = picked[0];
   try {
-    const d = await composeEmail(db, { accountId: acc.id, fromEmail: acc.email, to: o.to, about: o.about, today: localNow(tz).date });
+    let d = await composeEmail(db, { accountId: acc.id, fromEmail: acc.email, to: o.to, about: o.about, today: localNow(tz).date });
+    const attached = o.attach ? await attachFound(db, d.id, o.attach, localNow(tz).date) : "";
+    if (attached) d = getDraft(db, d.id) ?? d;
     return {
-      text: `Here's a draft${o.to ? ` to ${o.to}` : ""}, from ${accountName(acc)}. It's saved in Email → Drafts. ${sendHint(db, acc.id, "new")}${d.to ? "" : " Add the recipient's address in Drafts."}`,
+      text: `Here's a draft${o.to ? ` to ${o.to}` : ""}, from ${accountName(acc)}.${attached} It's saved in Email → Drafts. ${sendHint(db, acc.id, "new")}${d.to ? "" : " Add the recipient's address in Drafts."}`,
       meta: {
         google: {
           kind: "email_draft",
@@ -965,7 +993,7 @@ export async function composeAnswer(db: DB, o: { to: string; about: string; acco
           subject: d.subject,
           sender: "",
           link: null,
-          draft: { to: d.to, subject: d.subject, body: d.body, from: acc.email, draftId: d.id, gmailAllowed: d.gmailAllowed, sendAllowed: d.sendAllowed },
+          draft: { to: d.to, subject: d.subject, body: d.body, from: acc.email, draftId: d.id, gmailAllowed: d.gmailAllowed, sendAllowed: d.sendAllowed, attachments: d.attachments },
           fetchedAt: new Date().toISOString(),
           source: `Written by Nikki's AI · from ${acc.email ?? accountName(acc)} · not sent`,
         },

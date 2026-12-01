@@ -31,7 +31,7 @@ export function SendPreview({ p }: { p: Any }) {
         <dt>Type</dt>
         <dd>{p.reply ? "A reply, in the same Gmail conversation" : "A new email"}</dd>
         <dt>Attachments</dt>
-        <dd>{p.attachments?.length ? p.attachments.join(", ") : "None (Nikki can’t attach files yet)"}</dd>
+        <dd>{p.attachments?.length ? p.attachments.join(", ") : "None"}</dd>
       </dl>
       <p className="label">The whole email</p>
       <div className="send-body" tabIndex={0} aria-label="The whole email that will be sent">

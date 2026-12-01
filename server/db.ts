@@ -228,7 +228,7 @@ CREATE TABLE IF NOT EXISTS requests (
 const dbs = new Map<Workspace, DB>();
 
 /** Bump when the stored layout changes. Existing databases are copied aside before they are migrated. */
-export const SCHEMA_VERSION = 12; // 12: responsibilities and commitments (Release 2, additive). 11: email_triage, Save-to-Gmail and drafts columns (additive; bumped so a copy is saved before upgrading). 10: email_preferences (additive). 9: email_drafts (additive). 8: Phase 1A Google tables and account columns (additive). 7: Phase 0 system tables (server/system/schema.ts). 6: memory_items. 5: projects, milestones, tasks.project_id/milestone_id. 4: reminders, push_subscriptions, secrets. 2: work_sessions, block_outcomes. 3: priority, optional, deadline_time, verified sessions, pinned/provisional blocks
+export const SCHEMA_VERSION = 13; // 13: Drive attachments on drafts (Release 4, additive). 12: responsibilities and commitments (Release 2, additive). 11: email_triage, Save-to-Gmail and drafts columns (additive; bumped so a copy is saved before upgrading). 10: email_preferences (additive). 9: email_drafts (additive). 8: Phase 1A Google tables and account columns (additive). 7: Phase 0 system tables (server/system/schema.ts). 6: memory_items. 5: projects, milestones, tasks.project_id/milestone_id. 4: reminders, push_subscriptions, secrets. 2: work_sessions, block_outcomes. 3: priority, optional, deadline_time, verified sessions, pinned/provisional blocks
 const KEEP_SNAPSHOTS = 5;
 
 /**

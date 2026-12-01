@@ -101,6 +101,91 @@ const REWRITES: [string, string][] = [
  * edits are saved there as you type, so you can come back to it from Email → Drafts. Rewrites keep the earlier text
  * as a version you can bring back.
  */
+/**
+ * Release 4: Drive files attached to a draft. Only a reference is kept; Nikki reads the file from Drive when the email
+ * is saved to Gmail or sent, and stops if it changed after you attached it ("Use the latest version" lets you look again).
+ */
+function DraftFiles({ id, initial, disabled, onChange, changed }: { id: string; initial: Any[]; disabled: boolean; onChange: (d: Any) => void; changed: boolean }) {
+  const [files, setFiles] = useState<Any[]>(Array.isArray(initial) ? initial.filter((f) => f && typeof f === "object") : []);
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const [hits, setHits] = useState<Any[] | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const done = (d: Any) => {
+    setFiles(d.attachments ?? []);
+    onChange(d);
+  };
+  const act = async (fn: () => Promise<Any>) => {
+    setBusy(true);
+    setNote(null);
+    try {
+      done((await fn()).draft);
+      return true;
+    } catch (e) {
+      setNote((e as Error).message);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const search = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!q.trim()) return;
+    setBusy(true);
+    setNote(null);
+    try {
+      const r = await api<Any>("GET", `/api/drive/search?q=${encodeURIComponent(q.trim())}`);
+      setHits(r.hits);
+      if (!r.searched.length) setNote("Nikki can't read Google Drive yet. Allow it under Context → Accounts (“Allow Drive”).");
+      else if (!r.hits.length) setNote(`Nothing in Drive matches “${q.trim()}”.`);
+    } catch (err) {
+      setNote((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const base = `/api/email-drafts/${encodeURIComponent(id)}/attachments`;
+  return (
+    <div className="draft-files">
+      {files.length > 0 && (
+        <ul className="draft-file-list" aria-label="Attachments">
+          {files.map((f) => (
+            <li key={`${f.accountId}:${f.fileId}`}>
+              <span className="small">📎 {f.filename} <span className="muted">· {f.kind} from {f.account}’s Drive</span></span>
+              {!disabled && <button className="btn small ghost" disabled={busy} onClick={() => act(() => api("DELETE", `${base}/${encodeURIComponent(f.fileId)}`))}>Remove</button>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {changed && files.length > 0 && (
+        <button className="btn small" disabled={busy} onClick={() => act(() => api("POST", `${base}/refresh`, {}))}>Use the latest version</button>
+      )}
+      {!disabled && files.length < 3 && !open && (
+        <button className="link small" type="button" onClick={() => setOpen(true)}>Attach a file from Drive</button>
+      )}
+      {open && (
+        <form className="row gap wrap" onSubmit={search}>
+          <input className="draft-file-search" value={q} placeholder="Words from the file’s name" maxLength={160} onChange={(e) => setQ(e.target.value)} aria-label="Find a file in Drive" />
+          <button className="btn small" disabled={busy || !q.trim()}>{busy ? "Looking…" : "Find"}</button>
+          <button className="btn small ghost" type="button" onClick={() => (setOpen(false), setHits(null), setNote(null))}>Close</button>
+        </form>
+      )}
+      {open && hits && hits.length > 0 && (
+        <ul className="draft-file-list">
+          {hits.slice(0, 6).map((h) => (
+            <li key={`${h.accountId}:${h.id}`}>
+              <span className="small">{h.title} <span className="muted">· {h.kind} in {h.account}{h.modifiedTime ? `, changed ${new Date(h.modifiedTime).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}` : ""}</span></span>
+              <button className="btn small" disabled={busy} onClick={async () => (await act(() => api("POST", base, { accountId: h.accountId, fileId: h.id }))) && (setOpen(false), setHits(null), setQ(""))}>Attach</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {note && <p className="small muted" role="status">{note}</p>}
+    </div>
+  );
+}
+
 export function EmailDraftView({ draft, link, onChange }: { draft: Any; link?: string | null; onChange?: (d: Any) => void }) {
   const [body, setBody] = useState<string>(draft.body);
   const [subject, setSubject] = useState<string>(draft.subject ?? "");
@@ -283,6 +368,19 @@ export function EmailDraftView({ draft, link, onChange }: { draft: Any; link?: s
             </button>
           )}
         </div>
+      )}
+      {id && (
+        <DraftFiles
+          id={id}
+          initial={draft.attachments ?? []}
+          disabled={draft.status === "done"}
+          changed={!!err && /changed in Drive/.test(err)}
+          onChange={(d) => {
+            setErr(null);
+            setGmail((g) => ({ ...g, outOfDate: g.saved }));
+            onChange?.(d);
+          }}
+        />
       )}
       {showVersions && (
         <ul className="draft-versions">

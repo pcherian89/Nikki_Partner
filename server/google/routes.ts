@@ -18,6 +18,8 @@ import { accessToken } from "./accounts.js";
 import { deleteDraft, listDrafts, restoreVersion, updateDraft } from "./drafts.js";
 import { saveToGmail, stopGmailDrafts } from "./gmailDrafts.js";
 import { stopCalendarEdit } from "./calendarWrite.js";
+import { fileDetails, searchDocuments, stopDrive } from "./drive.js";
+import { attachToDraft, refreshAttachments, removeAttachment } from "./attachments.js";
 import { proposeSend, sendPreview, setSending, type EmailSend } from "./emailSend.js";
 import { draftReply, EMAIL_AI_DAILY_LIMIT, emailAiCallsToday, explainEmail, forgetUnderstandCache, REWRITE_STYLES, rewriteDraft } from "./understand.js";
 import { confirmKeySaved, recoveryStatus, runRestoreCheck } from "./recovery.js";
@@ -94,7 +96,7 @@ googleRouter.post("/api/google/recovery/check", h((_req, res) => {
 googleRouter.post("/api/google/connect", h((req, res) => {
   personalOnly(req);
   requireRecentAuth(req);
-  const body = parse(z.object({ accountId: z.string().max(60).optional(), spaceId: z.string().max(40).optional(), expectedEmail: z.string().max(120).optional(), label: z.string().max(80).optional(), drafts: z.boolean().optional(), calendarEdit: z.boolean().optional() }), req.body);
+  const body = parse(z.object({ accountId: z.string().max(60).optional(), spaceId: z.string().max(40).optional(), expectedEmail: z.string().max(120).optional(), label: z.string().max(80).optional(), drafts: z.boolean().optional(), calendarEdit: z.boolean().optional(), drive: z.boolean().optional() }), req.body);
   res.json(startConnect(db(), body, sessionOf(req)?.id ?? null));
 }));
 
@@ -113,10 +115,12 @@ googleRouter.get("/oauth/google/callback", h(async (req, res) => {
     // First read in the background: calendar copy and a Gmail check. The account card shows progress.
     syncGoogleCalendar(d, r.accountId, tz()).catch(() => undefined);
     checkGmail(d, r.accountId).catch(() => undefined);
-    const flag = r.calendarEdit === "allowed" ? "calendar_edit" : r.calendarEdit === "declined" ? "calendar_edit_declined" : r.drafts === "allowed" ? "drafts" : r.drafts === "declined" ? "drafts_declined" : "connected";
+    const flag = r.drive === "allowed" ? "drive" : r.drive === "declined" ? "drive_declined" : r.calendarEdit === "allowed" ? "calendar_edit" : r.calendarEdit === "declined" ? "calendar_edit_declined" : r.drafts === "allowed" ? "drafts" : r.drafts === "declined" ? "drafts_declined" : "connected";
     const to = `/?view=context&google=${flag}#accounts`;
     const text =
-      r.calendarEdit === "allowed"
+      r.drive === "allowed"
+        ? "Nikki can now find and read your Google Drive files (Docs, Sheets, PDFs) when you ask. It can't change, share or delete anything. Taking you back to Nikki…"
+        : r.calendarEdit === "allowed"
         ? "Nikki can now add and change events in this Google Calendar. Each change waits for your tap. Taking you back to Nikki…"
         : r.drafts === "allowed"
           ? "Nikki can now save drafts in this Gmail, and send an email only when you tap Send on it. Taking you back to Nikki…"
@@ -268,6 +272,12 @@ googleRouter.post("/api/google/accounts/:id/stop-drafts", h((req, res) => {
   res.json({ ok: true });
 }));
 
+googleRouter.post("/api/google/accounts/:id/stop-drive", h((req, res) => {
+  personalOnly(req);
+  stopDrive(db(), String(req.params.id));
+  res.json({ ok: true });
+}));
+
 googleRouter.post("/api/google/accounts/:id/stop-calendar-edit", h((req, res) => {
   personalOnly(req);
   stopCalendarEdit(db(), String(req.params.id));
@@ -296,6 +306,31 @@ googleRouter.post("/api/google/accounts/:id/sending", h((req, res) => {
   if (b.on) requireRecentAuth(req);
   setSending(db(), String(req.params.id), b.on);
   res.json({ ok: true });
+}));
+
+// ---------- Drive files on a draft (Release 4: read-only Drive; the file is read again when saved or sent) ----------
+
+googleRouter.get("/api/drive/search", h(async (req, res) => {
+  personalOnly(req);
+  const q = String(req.query.q ?? "").slice(0, 160);
+  const r = await searchDocuments(db(), { words: q.split(/\s+/).filter(Boolean) });
+  res.json({ hits: r.hits, missed: r.missed, searched: r.searched });
+}));
+
+googleRouter.post("/api/email-drafts/:id/attachments", h(async (req, res) => {
+  personalOnly(req);
+  const b = parse(z.object({ accountId: z.string().min(1).max(80), fileId: z.string().min(10).max(200) }).strict(), req.body);
+  res.json({ draft: attachToDraft(db(), String(req.params.id), await fileDetails(db(), b.accountId, b.fileId)) });
+}));
+
+googleRouter.post("/api/email-drafts/:id/attachments/refresh", h(async (req, res) => {
+  personalOnly(req);
+  res.json({ draft: await refreshAttachments(db(), String(req.params.id)) });
+}));
+
+googleRouter.delete("/api/email-drafts/:id/attachments/:fileId", h((req, res) => {
+  personalOnly(req);
+  res.json({ draft: removeAttachment(db(), String(req.params.id), String(req.params.fileId)) });
 }));
 
 googleRouter.delete("/api/email-drafts/:id", h((req, res) => {
