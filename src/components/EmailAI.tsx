@@ -5,6 +5,7 @@ import type { AppActions } from "../App";
 import { GoogleApproval } from "./GoogleCards";
 import { outcomeText } from "./ActionCard";
 import { useStepUp } from "./Safety";
+import { mentionsAttachment, MISSING_ATTACHMENT } from "../../shared/types";
 
 /** Stage 1B views: what an email says (with one-tap tasks) and a reply draft you send yourself. */
 
@@ -105,7 +106,7 @@ const REWRITES: [string, string][] = [
  * Release 4: Drive files attached to a draft. Only a reference is kept; Nikki reads the file from Drive when the email
  * is saved to Gmail or sent, and stops if it changed after you attached it ("Use the latest version" lets you look again).
  */
-function DraftFiles({ id, initial, disabled, onChange, changed }: { id: string; initial: Any[]; disabled: boolean; onChange: (d: Any) => void; changed: boolean }) {
+function DraftFiles({ id, initial, disabled, onChange, changed, body = "" }: { id: string; initial: Any[]; disabled: boolean; onChange: (d: Any) => void; changed: boolean; body?: string }) {
   const [files, setFiles] = useState<Any[]>(Array.isArray(initial) ? initial.filter((f) => f && typeof f === "object") : []);
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
@@ -138,7 +139,8 @@ function DraftFiles({ id, initial, disabled, onChange, changed }: { id: string; 
       const r = await api<Any>("GET", `/api/drive/search?q=${encodeURIComponent(q.trim())}`);
       setHits(r.hits);
       if (!r.searched.length) setNote("Nikki can't read Google Drive yet. Allow it under Context → Accounts (“Allow Drive”).");
-      else if (!r.hits.length) setNote(`Nothing in Drive matches “${q.trim()}”.`);
+      else if (r.failures?.length && r.failures.length >= r.searched.length) setNote(`Nikki couldn't search Google Drive, so this isn't a “no match”. ${r.failures.map((f: Any) => `${f.account}: ${f.message}`).join(" ")}`);
+      else if (!r.hits.length) setNote(`Nothing in Drive matches “${q.trim()}”.${r.failures?.length ? ` Couldn't search ${r.failures.map((f: Any) => f.account).join(" and ")}.` : ""}`);
     } catch (err) {
       setNote((err as Error).message);
     } finally {
@@ -148,6 +150,11 @@ function DraftFiles({ id, initial, disabled, onChange, changed }: { id: string; 
   const base = `/api/email-drafts/${encodeURIComponent(id)}/attachments`;
   return (
     <div className="draft-files">
+      {!files.length && !disabled && mentionsAttachment(body) && (
+        <p className="small warn-text" role="alert">
+          {MISSING_ATTACHMENT}
+        </p>
+      )}
       {files.length > 0 && (
         <ul className="draft-file-list" aria-label="Attachments">
           {files.map((f) => (
@@ -373,6 +380,7 @@ export function EmailDraftView({ draft, link, onChange }: { draft: Any; link?: s
         <DraftFiles
           id={id}
           initial={draft.attachments ?? []}
+          body={body}
           disabled={draft.status === "done"}
           changed={!!err && /changed in Drive/.test(err)}
           onChange={(d) => {

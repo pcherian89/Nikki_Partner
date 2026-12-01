@@ -240,7 +240,7 @@ export async function gatherMeeting(db: DB, tz: string, subject: string, date?: 
   if (words.length && usableAccounts(db, "drive").length) {
     try {
       const found = await searchDocuments(db, { words, routine: true });
-      for (const miss of found.missed) notes.push(`${miss}: couldn't search Drive this time.`);
+      for (const f of found.failures) notes.push(`${f.account}: couldn't search Drive (${f.message.slice(0, 120)}).`);
       if (found.hits.length) sections.push({ id: "files", heading: "Related files", lines: found.hits.slice(0, 4).map((f) => ({ text: `${f.title}${f.snippet ? ` · ${f.snippet.slice(0, 120)}` : ""}`, source: sourceLine(f, today), link: f.link ?? undefined })) });
     } catch (e) {
       notes.push(`Couldn't search Google Drive (${(e as Error).message.slice(0, 80)}).`);
@@ -321,7 +321,7 @@ export async function gatherProject(db: DB, tz: string, subject: string): Promis
   if (usableAccounts(db, "drive").length) {
     try {
       const found = await searchDocuments(db, { words, routine: true });
-      for (const miss of found.missed) notes.push(`${miss}: couldn't search Drive this time.`);
+      for (const f of found.failures) notes.push(`${f.account}: couldn't search Drive (${f.message.slice(0, 120)}).`);
       if (found.hits.length) sections.push({ id: "files", heading: "Files", lines: found.hits.slice(0, 4).map((f) => ({ text: f.title, source: sourceLine(f, today), link: f.link ?? undefined })) });
     } catch (e) {
       notes.push(`Couldn't search Google Drive (${(e as Error).message.slice(0, 80)}).`);

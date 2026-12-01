@@ -1,4 +1,4 @@
-import { clockIso, getProfile, type DB } from "../db.js";
+import { clockIso, getProfile, getSetting, setSetting, type DB } from "../db.js";
 import { UserFacingError } from "../errors.js";
 import { logActivity } from "../system/activity.js";
 import { spend } from "../system/budget.js";
@@ -23,6 +23,8 @@ import { ask } from "./understand.js";
 export const MAX_DOC_CHARS = 24_000; // about 6,000 tokens: roughly 3 US cents per question at Opus prices
 export const DOC_AI_DAILY_LIMIT = 15;
 const MAX_RESULTS = 8;
+/** Asked for from Google per search: more than shown, so Nikki's own ordering (title words, then newest) has room. */
+const PAGE = 20;
 
 export interface DocHit {
   accountId: string;
@@ -141,8 +143,71 @@ async function onAccount<T>(db: DB, acc: GoogleAccount, fn: () => Promise<T>): P
   }
 }
 
-/** Searches every account you allowed (or the one you named), newest first. Accounts that fail are named. */
-export async function searchDocuments(db: DB, s: DocSearch): Promise<{ hits: DocHit[]; missed: string[]; searched: string[]; query: string }> {
+// ---------- is Drive actually working? ----------
+
+/** Permission granted is not the same as working: the last real answer from Google Drive, per account. */
+export interface DriveCheck {
+  ok: boolean;
+  at: string;
+  /** Google's own words when it failed (no file names or contents). */
+  message: string | null;
+}
+const CHECK_KEY = (accountId: string) => `drive_check:${accountId}`;
+export function driveCheck(db: DB, accountId: string): DriveCheck | null {
+  try {
+    const v = JSON.parse(getSetting(db, CHECK_KEY(accountId)) ?? "null");
+    return v && typeof v.ok === "boolean" ? v : null;
+  } catch {
+    return null;
+  }
+}
+function recordCheck(db: DB, acc: GoogleAccount, ok: boolean, message: string | null) {
+  const before = driveCheck(db, acc.id);
+  setSetting(db, CHECK_KEY(acc.id), JSON.stringify({ ok, at: clockIso(), message: message ? message.slice(0, 300) : null }));
+  if (!ok) {
+    // Visible in the server log (Railway) and the activity record, so the real cause is never hidden behind "no match".
+    console.error(`[drive] ${accountName(acc)}: ${message}`);
+    if (!before || before.ok || before.message !== message) logActivity(db, "system", "drive.failed", acc.id, { message: (message ?? "").slice(0, 200) }, acc.spaceId);
+  } else if (before && !before.ok) logActivity(db, "system", "drive.working_again", acc.id, {}, acc.spaceId);
+}
+
+/** One small real request (one file's details, no content) to prove Drive answers for this account. */
+export async function checkDrive(db: DB, accountId: string): Promise<DriveCheck> {
+  const acc = driveAccounts(db).find((a) => a.id === accountId);
+  if (!acc) throw new UserFacingError("Drive isn't allowed for that account.", 409, "not_allowed");
+  try {
+    await onAccount(db, acc, () => searchOnce(db, acc, "trashed = false", 1));
+    recordCheck(db, acc, true, null);
+  } catch (e) {
+    recordCheck(db, acc, false, (e as Error).message);
+  }
+  return driveCheck(db, accountId)!;
+}
+
+/**
+ * One search on one account. Drive refuses a sort order on a search with fullText words ("Sorting is not supported for
+ * queries with fullText terms"), so no orderBy is sent: Nikki sorts the results itself. If Google rejects the optional
+ * settings, the same search is tried once with only the query.
+ */
+async function searchOnce(db: DB, acc: GoogleAccount, query: string, pageSize: number): Promise<DocHit[]> {
+  const files = (r: Record<string, any>) => arr<Record<string, any>>(r.files).map((f) => toHit(acc, f)).filter(Boolean) as DocHit[];
+  try {
+    return files(await callDrive(db, acc, "search_files", { query, pageSize, snippetVerbosity: "BRIEF", includeRichMetadata: true }));
+  } catch (e) {
+    if (!(e instanceof GoogleError) || !["server", "bad_response"].includes(e.code)) throw e;
+    console.error(`[drive] ${accountName(acc)}: search refused, trying the plain form: ${e.message}`);
+    return files(await callDrive(db, acc, "search_files", { query, pageSize }));
+  }
+}
+
+export interface DriveFailure {
+  account: string;
+  accountId: string;
+  message: string;
+}
+
+/** Searches every account you allowed (or the one you named), newest first. Accounts that fail are named, with why. */
+export async function searchDocuments(db: DB, s: DocSearch): Promise<{ hits: DocHit[]; missed: string[]; failures: DriveFailure[]; searched: string[]; query: string }> {
   let accounts = driveAccounts(db);
   if (s.account) {
     const want = s.account.toLowerCase();
@@ -156,28 +221,46 @@ export async function searchDocuments(db: DB, s: DocSearch): Promise<{ hits: Doc
   const w0 = searchWords(s);
   accounts = accounts.filter((a) => !topicHeldElsewhere(live, a.id, w0));
   const run = async (query: string) => {
-    const results = await Promise.allSettled(
-      accounts.map((acc) => onAccount(db, acc, async () => arr<Record<string, any>>((await callDrive(db, acc, "search_files", { query: [query, ...ruleClauses(live, acc.id, w0, !!s.routine)].join(" and "), pageSize: MAX_RESULTS, orderBy: "modifiedTime desc", snippetVerbosity: "BRIEF", includeRichMetadata: true })).files).map((f) => toHit(acc, f)))),
-    );
+    const results = await Promise.allSettled(accounts.map((acc) => onAccount(db, acc, () => searchOnce(db, acc, [query, ...ruleClauses(live, acc.id, w0, !!s.routine)].join(" and "), PAGE))));
     const hits: DocHit[] = [];
-    const missed: string[] = [];
-    results.forEach((r, i) => (r.status === "fulfilled" ? hits.push(...(r.value.filter(Boolean) as DocHit[])) : missed.push(accountName(accounts[i]))));
+    const failures: DriveFailure[] = [];
+    results.forEach((r, i) => {
+      const acc = accounts[i];
+      if (r.status === "fulfilled") {
+        hits.push(...r.value);
+        recordCheck(db, acc, true, null);
+      } else {
+        const message = (r.reason as Error)?.message ?? "Google Drive didn't answer.";
+        failures.push({ account: accountName(acc), accountId: acc.id, message });
+        recordCheck(db, acc, false, message);
+      }
+    });
     const seen = new Set<string>();
-    return { hits: hits.filter((h) => !seen.has(`${h.accountId}:${h.id}`) && seen.add(`${h.accountId}:${h.id}`)), missed };
+    return { hits: hits.filter((h) => !seen.has(`${h.accountId}:${h.id}`) && seen.add(`${h.accountId}:${h.id}`)), failures };
   };
+  const done = (found: { hits: DocHit[]; failures: DriveFailure[] }, query: string) => ({ hits: found.hits.slice(0, MAX_RESULTS), missed: found.failures.map((f) => f.account), failures: found.failures, searched: accounts.map(accountName), query });
   let query = driveQuery(s);
   let found = await run(query);
   const words = searchWords(s);
-  if (!found.hits.length && words.length > 1 && accounts.length) {
+  // Titles that contain the words come first, then the newest.
+  const score = (h: DocHit) => words.filter((w) => h.title.toLowerCase().includes(w)).length;
+  const order = (a: DocHit, b: DocHit) => score(b) - score(a) || (b.modifiedTime ?? "").localeCompare(a.modifiedTime ?? "");
+  if (!found.hits.length && words.length > 1 && accounts.length && found.failures.length < accounts.length) {
     // No file has every word: look for any of them, and put the files whose titles share the most words first.
     query = driveQuery(s, true);
     found = await run(query);
-    const score = (h: DocHit) => words.filter((w) => h.title.toLowerCase().includes(w)).length;
-    found.hits = found.hits.filter((h) => score(h) > 0 || words.length <= 2).sort((a, b) => score(b) - score(a) || (b.modifiedTime ?? "").localeCompare(a.modifiedTime ?? ""));
-    return { hits: found.hits.slice(0, MAX_RESULTS), missed: found.missed, searched: accounts.map(accountName), query };
+    found.hits = found.hits.filter((h) => score(h) > 0 || words.length <= 2);
   }
-  found.hits.sort((a, b) => (b.modifiedTime ?? "").localeCompare(a.modifiedTime ?? ""));
-  return { hits: found.hits.slice(0, MAX_RESULTS), missed: found.missed, searched: accounts.map(accountName), query };
+  found.hits.sort(order);
+  return done(found, query);
+}
+
+/** "I couldn't search Google Drive …" in plain words, with Google's reason. Empty when every account answered. */
+export function failureText(f: DriveFailure[], searched: string[]): string {
+  if (!f.length) return "";
+  const why = [...new Set(f.map((x) => x.message))].join(" ");
+  if (f.length >= searched.length) return `I couldn't search Google Drive (${f.map((x) => x.account).join(" and ")}): the search itself failed, so this is not a “no match”. ${why}`;
+  return ` I couldn't search ${f.map((x) => x.account).join(" and ")} this time (${why}), so it may be there.`;
 }
 
 // ---------- which version? ----------

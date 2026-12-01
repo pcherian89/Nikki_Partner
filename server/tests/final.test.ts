@@ -48,6 +48,7 @@ const google = {
   old: [] as { id: string; messages: Msg[] }[],
   tools: [] as string[],
   failSearch: false,
+  driveFail: "",
   /** Drive: folders and files, each with its parent folder. */
   drive: [
     { id: "fold-personal", title: "Personal", folder: true, parent: "root" },
@@ -67,9 +68,10 @@ function driveSearch(q: string) {
   google.driveQueries.push(q);
   const words = [...q.matchAll(/title contains '([^']+)'/g)].map((x) => x[1].toLowerCase());
   const folderOnly = /mimeType = 'application\/vnd\.google-apps\.folder'/.test(q);
-  const parentOf = q.match(/^'([^']+)' in parents and mimeType = 'application/);
-  const notIn = [...q.matchAll(/not '([^']+)' in parents/g)].map((x) => x[1]);
-  const onlyIn = q.match(/\(('[^']+' in parents(?: or '[^']+' in parents)*)\)/);
+  assert.ok(!/ in parents|orderBy/.test(q), "only Drive MCP's own search terms");
+  const parentOf = q.match(/^parentId = '([^']+)' and mimeType = 'application/);
+  const notIn = [...q.matchAll(/parentId != '([^']+)'/g)].map((x) => x[1]);
+  const onlyIn = q.match(/\((parentId = '[^']+'(?: or parentId = '[^']+')*)\)/);
   const only = onlyIn ? [...onlyIn[1].matchAll(/'([^']+)'/g)].map((x) => x[1]) : null;
   return google.drive
     .filter((f) => (parentOf ? f.parent === parentOf[1] && f.folder : folderOnly ? f.folder : !f.folder))
@@ -107,7 +109,12 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
   const a = (rpc.params?.arguments ?? {}) as Record<string, any>;
   google.tools.push(name);
   const reply = (result: unknown) => json({ jsonrpc: "2.0", id: rpc.id, result: { structuredContent: result, content: [] } });
-  if (url.pathname.startsWith("/drive/") && name === "search_files") return reply({ files: driveSearch(String(a.query)) });
+  if (url.pathname.startsWith("/drive/") && name === "search_files") {
+    // As Google does: a sort order on a fullText search is refused; and a whole-Drive failure when set.
+    if (google.driveFail) return json({ jsonrpc: "2.0", id: rpc.id, result: { isError: true, content: [{ type: "text", text: google.driveFail }] } });
+    if (a.orderBy && /fullText/.test(String(a.query))) return json({ jsonrpc: "2.0", id: rpc.id, result: { isError: true, content: [{ type: "text", text: "Sorting is not supported for queries with fullText terms." }] } });
+    return reply({ files: driveSearch(String(a.query)) });
+  }
   if (name === "search_threads") {
     if (google.failSearch) return json({ jsonrpc: "2.0", id: rpc.id, result: { isError: true, content: [{ type: "text", text: "Backend error" }] } });
     const q = String(a.query);
@@ -133,7 +140,7 @@ async function api(method: string, url: string, body?: unknown) {
 }
 
 // ---------- the scripted AI ----------
-const ai = { reviewCalls: 0, prompts: [] as string[], handling: {} as Record<string, unknown>, fail: false };
+const ai = { reviewCalls: 0, prompts: [] as string[], handling: {} as Record<string, unknown>, fail: false, understand: null as Record<string, unknown> | null };
 function scripted(prompt: string) {
   const blocks = [...prompt.matchAll(/<conversation n="(\d+)"[^>]*>([\s\S]*?)<\/conversation>/g)];
   const ref = (re: RegExp) => (prompt.match(re)?.[1] ?? "");
@@ -172,7 +179,7 @@ function fakeAi() {
         return { text: JSON.stringify({ threads: scripted(u) }), model: "claude-opus-5-5", usage };
       }
       if (req.workflow === "handling") return { text: JSON.stringify({ intent: "other", time: "", days: [], person: "", what: "", due: "", until: "", minutesBefore: 0, target: "", useLastEmail: false, times: [], notify: "", remind: "", ...ai.handling }), model: "claude-opus-5-5", usage: { inputTokens: 300, outputTokens: 40 } };
-      if (req.workflow === "understand") return { text: JSON.stringify({ category: "information", action: "planner" }), model: "claude-opus-5-5", usage };
+      if (req.workflow === "understand") return { text: JSON.stringify(ai.understand ?? { category: "information", action: "planner" }), model: "claude-opus-5-5", usage };
       return { text: "{}", model: "claude-opus-5-5", usage };
     },
   } as any);
@@ -660,4 +667,27 @@ test("the approved $10 monthly budget is applied once, from the old $5 default; 
   const b = getBudget(db());
   assert.equal(b.monthlyUsd, 10);
   assert.equal(b.dailyUsd, 0.25);
+});
+
+test("Drive: a search that Google refuses is reported as a failure with Google's reason, never as 'no match'; the account shows it", async () => {
+  const { checkDrive, driveCheck } = await import("../google/drive.js");
+  ai.understand = { category: "search", action: "documents", pick: 0, gmailQuery: "", limit: 0, label: "", question: "", instruction: "", account: "", from: "", to: "", start: "", end: "", subject: "", reply: "", prefKind: "", prefValue: "", recipient: "", docWords: "Meghalaya", docType: "", docPick: 0, attach: "" };
+  google.driveFail = "Google Drive MCP API has not been used in project 123 before or it is disabled.";
+  let msg = await send("find files containing Meghalaya");
+  assert.match(msg.text, /I couldn't search Google Drive \(pothen\.test@gmail\.com\): the search itself failed, so this is not a “no match”\. Google couldn't do that: Google Drive MCP API has not been used/);
+  assert.doesNotMatch(msg.text, /Try other words/);
+  assert.equal(driveCheck(db(), accountId)!.ok, false);
+  google.driveFail = "";
+  assert.equal((await checkDrive(db(), accountId)).ok, true, "a check after the fix shows it working");
+  google.drive.push({ id: "doc-meghalaya-dash", title: "Operation Meghalaya 2027 – Daily Dashboard", parent: "root" } as any);
+  msg = await send("find files containing Meghalaya");
+  assert.match(msg.text, /Operation Meghalaya 2027 – Daily Dashboard/, "one word finds the file, dash and all");
+  ai.understand = null;
+});
+
+test("'please find attached' with nothing attached is caught", async () => {
+  const { mentionsAttachment } = await import("../../shared/types.js");
+  assert.equal(mentionsAttachment("Hi,\n\nPlease find attached the Operation Meghalaya 2027 – Daily Dashboard."), true);
+  assert.equal(mentionsAttachment("I've enclosed the budget."), true);
+  assert.equal(mentionsAttachment("Thanks for the update, see you Friday."), false);
 });

@@ -62,7 +62,7 @@ export async function findFolders(db: DB, acc: GoogleAccount, name: string): Pro
 async function treeOf(db: DB, acc: GoogleAccount, folderId: string): Promise<string[]> {
   const out = [folderId];
   for (let i = 0; i < out.length && out.length < MAX_TREE; i++) {
-    const kids = files(await call(db, acc, { query: `${quote(out[i])} in parents and mimeType = '${FOLDER}' and trashed = false`, pageSize: 50 }));
+    const kids = files(await call(db, acc, { query: `parentId = ${quote(out[i])} and mimeType = '${FOLDER}' and trashed = false`, pageSize: 50 }));
     for (const k of kids) if (typeof k.id === "string" && ID.test(k.id) && !out.includes(k.id) && out.length < MAX_TREE) out.push(k.id);
   }
   return out;
@@ -112,10 +112,11 @@ export function ruleClauses(rules: DriveRule[], accountId: string, words: string
   const mine = rules.filter((r) => r.accountId === accountId);
   const out: string[] = [];
   const excluded = mine.filter((r) => r.kind === "ignore" || (routine && r.kind === "no_routine")).flatMap((r) => r.tree);
-  for (const id of [...new Set(excluded)]) out.push(`not ${quote(id)} in parents`);
+  // Drive MCP's search terms: parentId (= and !=) for a folder's direct children, so each folder in the tree is named.
+  for (const id of [...new Set(excluded)]) out.push(`parentId != ${quote(id)}`);
   const lower = words.map((w) => w.toLowerCase());
   const only = mine.filter((r) => r.kind === "only_for" && r.topic && r.topic.split(/\s+/).every((t) => lower.includes(t)));
-  if (only.length) out.push(`(${[...new Set(only.flatMap((r) => r.tree))].map((id) => `${quote(id)} in parents`).join(" or ")})`);
+  if (only.length) out.push(`(${[...new Set(only.flatMap((r) => r.tree))].map((id) => `parentId = ${quote(id)}`).join(" or ")})`);
   return out;
 }
 
