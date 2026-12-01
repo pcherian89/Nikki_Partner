@@ -7,7 +7,7 @@ import { BudgetError, releaseReservation, reserve } from "./system/budget.js";
 import { getPrefs, notify, notifyTz, savePrefs } from "./system/notifications.js";
 import { registerJobHandler, upsertJob } from "./system/jobs.js";
 import { dayBriefingAnswer, meetingPrepAnswer } from "./briefing.js";
-import { addCommitment, commitmentLine, listCommitments, setCommitmentStatus, type Commitment, type Direction } from "./commitments.js";
+import { addCommitment, commitmentLine, findSameCommitment, listCommitments, setCommitmentStatus, type Commitment, type Direction } from "./commitments.js";
 import { accountName, usableAccounts } from "./google/accounts.js";
 import { eventsBetween } from "./google/calendarSync.js";
 import { searchEmail } from "./google/gmail.js";
@@ -269,7 +269,10 @@ export async function understandHandling(db: DB, text: string, tz: string): Prom
     if (!what) return { kind: "done", text: "What is the commitment? For example “I promised Asha the headcount by Thursday”." };
     const direction: Direction = intent === "commitment_mine" ? "mine" : "theirs";
     const due = date(o.due);
+    const existing = findSameCommitment(db, direction, what, person);
+    if (existing && (!due || due === existing.due)) return { kind: "done", text: `I'm already tracking that: ${commitmentLine(existing, now.date)}.` };
     const line = commitmentLine({ direction, what, who: person, due } as Commitment, now.date);
+    if (existing) return { kind: "propose", proposal: { type: "commitment", direction, what, who: person, due, text: line }, question: `I'm already tracking this, due ${existing.due ? dayLabel(existing.due, now.date) : "with no date"}. Change it to ${dayLabel(due!, now.date)}?` };
     return { kind: "propose", proposal: { type: "commitment", direction, what, who: person, due, text: line }, question: `Track this? ${line}. It'll be in your briefings${due ? `, and I'll tell you once if it's still open after ${dayLabel(due, now.date)}` : ""}. Nobody else is contacted.` };
   }
   if (intent === "quiet_day") {

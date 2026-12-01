@@ -35,6 +35,12 @@ export function addCommitment(db: DB, c: { direction: Direction; what: string; w
   if (!what) throw new UserFacingError("Say what the commitment is.", 400, "commitment_empty");
   if (c.direction !== "mine" && c.direction !== "theirs") throw new UserFacingError("A commitment is either yours or someone else's.", 400, "commitment_direction");
   const due = c.due && ISO.test(c.due) ? c.due : null;
+  // The same open commitment is never tracked twice: a repeat only updates its date.
+  const same = findSameCommitment(db, c.direction, what, c.who ?? "");
+  if (same) {
+    if (due && due !== same.due) editCommitment(db, same.id, { due });
+    return getCommitment(db, same.id)!;
+  }
   const id = newId("cmt");
   const now = clockIso();
   db.prepare("INSERT INTO commitments (id, direction, what, who, due, status, source, link, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)").run(
@@ -50,6 +56,15 @@ export function addCommitment(db: DB, c: { direction: Direction; what: string; w
   );
   logActivity(db, "user", "commitment.added", id, { direction: c.direction });
   return getCommitment(db, id)!;
+}
+
+const norm = (t: string) => t.toLowerCase().replace(/\b(?:the|a|an|my|our|his|her|their)\b/g, " ").replace(/[^a-z0-9]+/g, " ").trim();
+
+/** An open commitment with the same direction, person and wording, if one exists. */
+export function findSameCommitment(db: DB, direction: Direction, what: string, who: string): Commitment | null {
+  const w = norm(what);
+  const p = norm(who);
+  return listCommitments(db).find((x) => x.status === "open" && x.direction === direction && norm(x.who) === p && norm(x.what) === w) ?? null;
 }
 
 export const getCommitment = (db: DB, id: string) => {

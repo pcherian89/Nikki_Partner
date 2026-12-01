@@ -326,3 +326,30 @@ test("a scheduled briefing can be changed in conversation; the old one is replac
     delete process.env.NIKKI_FAKE_NOW;
   }
 });
+
+test("the same commitment said twice is tracked once; a new date updates it", async () => {
+  const { addCommitment, listCommitments } = await import("../commitments.js");
+  const before = listCommitments(db()).length;
+  addCommitment(db(), { direction: "theirs", what: "the budget sheet", who: "Meera", due: "2026-12-04" });
+  addCommitment(db(), { direction: "theirs", what: "budget sheet", who: "meera", due: "2026-12-04" });
+  assert.equal(listCommitments(db()).length, before + 1);
+  process.env.NIKKI_FAKE_NOW = "2026-12-01T05:00:00Z";
+  try {
+    fakeAi({ intent: "commitment_theirs", person: "Meera", what: "the budget sheet", due: "2026-12-04" });
+    const r = await understandHandling(db(), "Meera owes me the budget sheet by Friday", "Asia/Kolkata");
+    assert.match(r.kind === "done" ? r.text : "", /already tracking/);
+    fakeAi({ intent: "commitment_theirs", person: "Meera", what: "the budget sheet", due: "2026-12-07" });
+    const r2 = await understandHandling(db(), "Meera owes me the budget sheet by Monday", "Asia/Kolkata");
+    assert.equal(r2.kind, "propose");
+    if (r2.kind === "propose") {
+      assert.match(r2.question, /already tracking this/);
+      applyProposal(db(), r2.proposal);
+    }
+    const m = listCommitments(db()).filter((c) => c.who.toLowerCase() === "meera");
+    assert.equal(m.length, 1);
+    assert.equal(m[0].due, "2026-12-07");
+  } finally {
+    setProvider(null);
+    delete process.env.NIKKI_FAKE_NOW;
+  }
+});
