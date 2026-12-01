@@ -164,7 +164,10 @@ Return: "summary" (at most 3 short sentences and under 60 words, most important 
 }
 
 /** Writes a reply for you to copy into Gmail. Nikki never sends it. */
-export async function draftReply(db: DB, o: { accountId: string; threadId: string; instruction?: string; today: string; alternative?: boolean }): Promise<{ ref: ThreadRef; draft: EmailDraft }> {
+/** "…with the link to the dashboard": the drafter writes the link in where it fits, and never says it's attached. */
+const linkAsk = (l?: { title: string; url: string }) => l ? `\n\nInclude the link to this Google Drive file, written out in full, where it fits naturally in the email (for example "Here is the link to the dashboard:" followed by the link on its own line). Do not say the file is attached.\nFile name: ${neutral(l.title).slice(0, 200)}\nLink: ${l.url}` : "";
+
+export async function draftReply(db: DB, o: { accountId: string; threadId: string; instruction?: string; today: string; alternative?: boolean; link?: { title: string; url: string } }): Promise<{ ref: ThreadRef; draft: EmailDraft }> {
   const t = await load(db, o.accountId, o.threadId);
   const how = str(o.instruction, 500);
   const profile = getProfile(db);
@@ -174,7 +177,7 @@ ${RULES}
 Write a reply to the latest message in the conversation, as ${name || "the user"}, in the first person. Follow the user's instruction for what to say. Keep it short, warm and professional, matching the conversation's formality. Do not promise anything, agree to payments, or share details the user did not ask you to include; if the instruction is unclear, write a short holding reply. Sign off with ${name ? `"${name.split(/\s+/)[0]}"` : "the user's first name if known"}.
 Return "subject" (Re: plus the original subject) and "body" (the reply text only, no quoted original).`;
   const schema = { type: "object", additionalProperties: false, required: ["subject", "body"], properties: { subject: { type: "string" }, body: { type: "string" } } };
-  const user = `What I want to say: ${how || "a short, polite reply acknowledging the email"}\n\n<email>\n${t.text}\n</email>`;
+  const user = `What I want to say: ${how || "a short, polite reply acknowledging the email"}${linkAsk(o.link)}\n\n<email>\n${t.text}\n</email>`;
   const r = await ask(db, "email_draft", system, user, schema);
   const to = t.ref.senderEmail ?? t.ref.sender;
   const subject = str(r.subject, 300) || `Re: ${t.ref.subject}`;
@@ -213,13 +216,13 @@ The draft below is ${name}'s own text to revise. Keep its facts, names, dates an
 }
 
 /** Writes a NEW email (not a reply) from the account you chose. Kept in Drafts; Nikki never sends it. */
-export async function composeEmail(db: DB, o: { accountId: string; fromEmail: string | null; to: string; about: string; today: string }): Promise<EmailDraftRecord> {
+export async function composeEmail(db: DB, o: { accountId: string; fromEmail: string | null; to: string; about: string; today: string; link?: { title: string; url: string } }): Promise<EmailDraftRecord> {
   const name = getProfile(db).name || "";
   const system = `You write a new email for ${name || "the user"} (${o.fromEmail ?? "their Gmail"}) to send themselves. Today is ${o.today}.
 Write it as ${name || "the user"}, in the first person, short, warm and professional. Use only what the user asked to say; never invent facts, promises, payments or details. If something essential is missing (a date, an amount), leave a clear placeholder like [date]. Plain British English, no markdown. Sign off with ${name ? `"${name.split(/\s+/)[0]}"` : "the user's first name if known"}.
 Return "subject" and "body".`;
   const schema = { type: "object", additionalProperties: false, required: ["subject", "body"], properties: { subject: { type: "string" }, body: { type: "string" } } };
-  const r = await ask(db, "email_compose", system, `To: ${str(o.to, 200) || "(not given)"}\nWhat I want to say: ${str(o.about, 600)}`, schema);
+  const r = await ask(db, "email_compose", system, `To: ${str(o.to, 200) || "(not given)"}\nWhat I want to say: ${str(o.about, 600)}${linkAsk(o.link)}`, schema);
   const body = str(r.body, 6000);
   if (!body) throw new UserFacingError("Nikki couldn't write it this time. Please try again.", 502, "ai_invalid");
   const to = /@/.test(o.to) ? o.to : "";

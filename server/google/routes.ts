@@ -335,9 +335,9 @@ googleRouter.post("/api/email-drafts/:id/attachments", h(async (req, res) => {
 /** After you answered Google's Drive question on a draft: find the file you asked for and attach it. */
 googleRouter.post("/api/email-drafts/:id/attach-found", h(async (req, res) => {
   personalOnly(req);
-  const b = parse(z.object({ words: z.string().min(1).max(160) }).strict(), req.body);
+  const b = parse(z.object({ words: z.string().min(1).max(160), link: z.boolean().optional() }).strict(), req.body);
   const id = String(req.params.id);
-  const note = (await attachFound(db(), id, b.words, localNow(tz()).date)).trim();
+  const note = (await attachFound(db(), id, b.words, localNow(tz()).date, b.link)).trim();
   res.json({ note, draft: getDraft(db(), id) });
 }));
 
