@@ -239,3 +239,46 @@ test("in chat: Nikki asks first, 'Yes, set it up' starts it, 'pause the briefing
     server.close();
   }
 });
+
+test("an interrupted scheduled briefing runs again after a restart, without a second message or notification", async () => {
+  process.env.NIKKI_FAKE_NOW = "2026-12-08T02:35:00Z"; // Tue 8 Dec, 8:05 AM
+  fakeAi({});
+  try {
+    for (const r of listResponsibilities(db())) changeResponsibility(db(), r.id, "remove");
+    const { addResponsibility } = await import("../handling.js");
+    const r = addResponsibility(db(), { kind: "briefing", title: "A briefing every weekday at 8 AM", config: { time: "08:00", days: [1, 2, 3, 4, 5] } });
+    const { setSetting, getSetting } = await import("../db.js");
+    // A run that started 15 minutes ago and never finished (the server restarted mid-way).
+    setSetting(db(), `briefing:${r.id}:2026-12-08:claim`, "2026-12-08T02:20:00Z");
+    const count = () => (db().prepare("SELECT COUNT(*) AS n FROM messages WHERE meta LIKE ?").get(`%"scheduled":"${r.id}"%`) as { n: number }).n;
+    await runHandling(db());
+    assert.equal(count(), 1, "it ran again");
+    // Interrupted after the message but before the run was marked done: retried, nothing duplicated.
+    db().prepare("DELETE FROM settings WHERE key = ?").run(`briefing:${r.id}:2026-12-08:done`);
+    setSetting(db(), `briefing:${r.id}:2026-12-08:claim`, "2026-12-08T02:00:00Z");
+    await runHandling(db());
+    assert.equal(count(), 1, "no second chat message");
+    assert.equal(listNotifications(db()).items.filter((n) => n.title === "Your 8 AM briefing" && n.createdAt.startsWith("2026-12-08")).length, 1, "no second notification");
+    assert.ok(getSetting(db(), `briefing:${r.id}:2026-12-08:done`));
+  } finally {
+    setProvider(null);
+    delete process.env.NIKKI_FAKE_NOW;
+  }
+});
+
+test("routing holds across informal wording, punctuation and small typing slips (a broad conversation table)", () => {
+  const today = "2026-12-01";
+  const kind = (t: string) => detectIntent(t, today)?.kind ?? "planner";
+  const table: [string, string][] = [
+    ['"brief me"', "briefing"], ["breif me", "briefing"], ["brief me pls", "briefing"], ["Brief me!!", "briefing"], ["give me a quick briefing", "briefing"],
+    ["catch me up", "briefing"], ["whats my day look like", "briefing"], ["what does tomorrow look like", "briefing"], ["brief me for tomorrow", "briefing"],
+    ["prep me for the board call", "meeting_prep"], ["prepare for next meeting", "meeting_prep"], ["prepare me for my 3pm", "meeting_prep"], ["get me ready for the meetng with Asha", "meeting_prep"],
+    ["what needs my reply?", "email"], ["anything important in my inbx?", "email"], ["show my latest emails", "email"],
+    ["draft a reply to Asha", "email_draft"], ["what's on my calendar tomorrow", "calendar"], ["am I free at 4?", "free"],
+    ["remind me tomorrow at 9 to call the bank", "planner"], ["plan my day", "planner"], ["I have 5 hours today", "planner"], ["replay the last song", "planner"],
+  ];
+  for (const [t, want] of table) assert.equal(kind(t), want, t);
+  assert.equal((briefingIntent("what does tomorrow look like", today) as any)?.date, "2026-12-02");
+  // Status questions are checked against records, however they're phrased.
+  for (const t of ["did u save it to gmail?", "is the reminder set?", "have you added the dinner to my calendar", "was the draft saved"]) assert.ok(needsUnderstanding(db(), t), t);
+});

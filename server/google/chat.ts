@@ -513,18 +513,52 @@ export function freeIntent(text: string, today: string, workStart = "09:00", wor
 }
 
 /** "Brief me", "catch me up", "what does my day look like": the day's briefing. */
-const BRIEF = /^(?:hey\s+)?(?:nikki[,!]?\s+)?(?:please\s+)?(?:can you\s+|could you\s+)?(?:give me (?:a |my )?(?:quick )?(?:briefing|brief|rundown|summary of (?:my|the) day)|brief me|catch me up|(?:my |the )?(?:morning |daily |evening )?briefing|what does (?:my|the) day look like|what'?s my day (?:look(?:ing)? )?like|run me through (?:my|the) day|how does (?:my|the) day look)\b/i;
+const BRIEF = /^(?:hey\s+)?(?:nikki[,!]?\s+)?(?:please\s+)?(?:can you\s+|could you\s+)?(?:give me (?:a |my )?(?:quick )?(?:briefing|brief|rundown|summary of (?:my|the) day)|brief me|catch me up|(?:my |the )?(?:morning |daily |evening )?briefing|what does (?:my |the )?(?:day|today|tomorrow)(?:'s| (?:day|schedule))? look like|what'?s (?:my )?(?:day|today|tomorrow) (?:look(?:ing)? )?like|run me through (?:my |the )?(?:day|today|tomorrow)|how does (?:my |the )?(?:day|today|tomorrow) look)\b/i;
 /** "Prepare me for the board call", "prep for my 3 PM", "get me ready for my next meeting". */
 const PREP = /^(?:hey\s+)?(?:nikki[,!]?\s+)?(?:please\s+)?(?:can you\s+|could you\s+|help me\s+)?(?:prep(?:are)?|get me ready|brief me)\s+(?:me\s+)?(?:for|on|ahead of|before)\s+(.+?)[?.!]*$/i;
 const MEETINGISH = /\b(meeting|call|interview|session|catch.?up|board|review|1:1|one.on.one|lunch|dinner|presentation|pitch|demo|appointment|next|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/i;
 
-/** Wording only: quote marks, stray punctuation and spaces around a message don't change what it asks. */
+/** Words Nikki's routing listens for. A small typing slip in one of them ("breif", "meetng", "inbx") still counts. */
+const VOCAB = ["brief", "briefing", "prepare", "meeting", "meetings", "reply", "replies", "email", "emails", "inbox", "calendar", "tomorrow", "today", "schedule", "remind", "reminder", "important", "notifications", "draft", "drafts", "saved", "gmail", "weekday", "weekdays", "morning", "promised", "owes"];
+/** Real words that are one letter away from a routing word and must stay as they are. */
+const KEEP = new Set(["replay", "remain", "brie", "drafty", "meting", "owed", "owe", "save", "saves", "notification", "dreaft"]);
+function near(a: string, b: string): number {
+  // Damerau-Levenshtein distance, capped (only 0, 1, 2 matter here).
+  if (Math.abs(a.length - b.length) > 2) return 3;
+  const d: number[][] = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  return d[a.length][b.length];
+}
+export function fixTypos(text: string): string {
+  return text.replace(/[A-Za-z]{4,}/g, (w) => {
+    const lw = w.toLowerCase();
+    if (VOCAB.includes(lw) || KEEP.has(lw)) return w;
+    let best: string | null = null;
+    let bestD = 9;
+    for (const v of VOCAB) {
+      const allowed = v.length >= 8 ? 2 : 1;
+      const dist = near(lw, v);
+      if (dist <= allowed && dist < bestD) (best = v), (bestD = dist);
+    }
+    return best ?? w;
+  });
+}
+
+/** Wording only: quote marks, stray punctuation, spaces and small typing slips don't change what a message asks. */
 export const plainAsk = (text: string) =>
-  text
-    .trim()
-    .replace(/^[\s"'`\u201c\u201d\u2018\u2019\u00ab\u00bb]+|[\s"'`\u201c\u201d\u2018\u2019\u00ab\u00bb]+$/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  fixTypos(
+    text
+      .trim()
+      .replace(/^[\s"'`\u201c\u201d\u2018\u2019\u00ab\u00bb]+|[\s"'`\u201c\u201d\u2018\u2019\u00ab\u00bb]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim(),
+  );
 
 export function briefingIntent(text: string, today: string): Intent | null {
   const t = plainAsk(text);

@@ -345,6 +345,21 @@ export function handlingSummary(db: DB, today: string): string {
 
 const CHAT_LINK = "/?view=today&pane=nikki";
 
+/**
+ * Runs a piece of background work at most once, and again if it was interrupted (a restart mid-way): a "claim" is
+ * written before it starts and a "done" mark after it finishes. A fresh claim (under 10 minutes) means it is running
+ * now, so it isn't started twice; a stale claim without "done" means it was cut short, so it runs again. Notifications
+ * also carry a fixed key, so a retry never sends a second one.
+ */
+async function once(db: DB, key: string, fn: () => Promise<void>): Promise<void> {
+  if (getSetting(db, `${key}:done`)) return;
+  const claimed = getSetting(db, `${key}:claim`);
+  if (claimed && currentInstant().getTime() - Date.parse(claimed) < 10 * 60_000) return;
+  setSetting(db, `${key}:claim`, clockIso());
+  await fn();
+  setSetting(db, `${key}:done`, clockIso());
+}
+
 /** Runs background AI within the budget: held first (stops at the daily or monthly limit), then settled. */
 async function withBudget<T>(db: DB, workflow: string, fn: () => Promise<T>): Promise<T | { budget: string }> {
   let rid: string | null = null;
@@ -369,18 +384,25 @@ async function runBriefing(db: DB, r: Responsibility, tz: string) {
   // Catch up for up to 3 hours (a restart), never a stale morning briefing in the evening.
   const [h, m] = c.time.split(":").map(Number);
   if (h * 60 + m + 180 < Number(now.time.slice(0, 2)) * 60 + Number(now.time.slice(3))) return;
-  if (r.lastRunAt && localNow(tz, new Date(r.lastRunAt)).date === now.date) return;
-  ran(db, r.id, "Running…");
-  const out = await withBudget(db, "briefing", () => dayBriefingAnswer(db, tz, undefined, { scheduled: h12(c.time) }));
-  if ("budget" in out) {
-    ran(db, r.id, `Skipped: ${out.budget}`);
-    await notify(db, { category: "budget", priority: "normal", title: "Briefing skipped", body: `${out.budget} Ask “brief me” when you want one.`, link: "/?view=context#ai-usage", dedupeKey: `briefing-budget-${now.date}` });
-    return;
-  }
-  addMessage(db, { role: "assistant", text: out.text, meta: { kind: "chat", ...out.meta, scheduled: r.id } as never });
-  const first = out.text.split("\n").map((l) => l.trim()).filter((l) => l && !/^Your .* briefing\.$/.test(l))[0] ?? "Your briefing is ready.";
-  await notify(db, { category: "briefing", priority: "normal", title: `Your ${h12(c.time)} briefing`, body: first.slice(0, 180), sensitive: true, link: CHAT_LINK, dedupeKey: `briefing-${r.id}-${now.date}` });
-  ran(db, r.id, out.usedAi ? "Sent" : "Sent as plain facts (AI unavailable)");
+  await once(db, `briefing:${r.id}:${now.date}`, async () => {
+    const out = await withBudget(db, "briefing", () => dayBriefingAnswer(db, tz, undefined, { scheduled: h12(c.time) }));
+    if ("budget" in out) {
+      ran(db, r.id, `Skipped: ${out.budget}`);
+      await notify(db, { category: "budget", priority: "normal", title: "Briefing skipped", body: `${out.budget} Ask “brief me” when you want one.`, link: "/?view=context#ai-usage", dedupeKey: `briefing-budget-${now.date}` });
+      return;
+    }
+    // The chat message is written once per day: a retry after an interruption finds it and doesn't add another.
+    const msgKey = `briefing:${r.id}:${now.date}:message`;
+    if (!getSetting(db, msgKey)) {
+      db.transaction(() => {
+        addMessage(db, { role: "assistant", text: out.text, meta: { kind: "chat", ...out.meta, scheduled: r.id } as never });
+        setSetting(db, msgKey, clockIso());
+      })();
+    }
+    const first = out.text.split("\n").map((l) => l.trim()).filter((l) => l && !/^Your .* briefing\.$/.test(l))[0] ?? "Your briefing is ready.";
+    await notify(db, { category: "briefing", priority: "normal", title: `Your ${h12(c.time)} briefing`, body: first.slice(0, 180), sensitive: true, link: CHAT_LINK, dedupeKey: `briefing-${r.id}-${now.date}` });
+    ran(db, r.id, out.usedAi ? "Sent" : "Sent as plain facts (AI unavailable)");
+  });
 }
 
 /** Every 30 minutes at most: a plain Gmail search, no AI. */
@@ -449,21 +471,26 @@ async function runMeetingPrep(db: DB, r: Responsibility, tz: string) {
     return s > nowMin && s - nowMin <= c.minutesBefore;
   })());
   for (const m of soon) {
-    const key = `prep_done_${m.id}_${m.date}`;
-    if (getSetting(db, key)) continue;
-    setSetting(db, key, clockIso());
-    const out = await withBudget(db, "briefing", () => meetingPrepAnswer(db, tz, m.title, m.date, { meetingId: m.id, onlyWithGuests: true }));
-    if (out && "budget" in out) {
-      ran(db, r.id, `Skipped ${m.title}: ${out.budget}`);
-      continue;
-    }
-    if (!out) {
-      ran(db, r.id, `Skipped ${m.title} (no other guests)`);
-      continue;
-    }
-    addMessage(db, { role: "assistant", text: `Ready for ${m.title} at ${h12(m.start)}.\n\n${out.text}`, meta: { kind: "chat", ...out.meta, scheduled: r.id } as never });
-    await notify(db, { category: "briefing", priority: "high", title: `Ready for ${m.title}`, body: `Starts at ${h12(m.start)}. Your prep notes are in Nikki.`, sensitive: true, link: CHAT_LINK, dedupeKey: `prep-${m.id}-${m.date}` });
-    ran(db, r.id, `Prepared ${m.title}`);
+    await once(db, `prep:${m.id}:${m.date}`, async () => {
+      const out = await withBudget(db, "briefing", () => meetingPrepAnswer(db, tz, m.title, m.date, { meetingId: m.id, onlyWithGuests: true }));
+      if (out && "budget" in out) {
+        ran(db, r.id, `Skipped ${m.title}: ${out.budget}`);
+        return;
+      }
+      if (!out) {
+        ran(db, r.id, `Skipped ${m.title} (no other guests)`);
+        return;
+      }
+      const msgKey = `prep:${m.id}:${m.date}:message`;
+      if (!getSetting(db, msgKey)) {
+        db.transaction(() => {
+          addMessage(db, { role: "assistant", text: `Ready for ${m.title} at ${h12(m.start)}.\n\n${out.text}`, meta: { kind: "chat", ...out.meta, scheduled: r.id } as never });
+          setSetting(db, msgKey, clockIso());
+        })();
+      }
+      await notify(db, { category: "briefing", priority: "high", title: `Ready for ${m.title}`, body: `Starts at ${h12(m.start)}. Your prep notes are in Nikki.`, sensitive: true, link: CHAT_LINK, dedupeKey: `prep-${m.id}-${m.date}` });
+      ran(db, r.id, `Prepared ${m.title}`);
+    });
   }
 }
 
@@ -509,6 +536,8 @@ export async function runHandling(db: DB): Promise<void> {
       }
     }
     await remindCommitments(db, tz);
+    // Run marks older than two weeks are no longer needed.
+    db.prepare("DELETE FROM settings WHERE (key LIKE 'briefing:%' OR key LIKE 'prep:%') AND value < ?").run(new Date(currentInstant().getTime() - 14 * 864e5).toISOString());
   } finally {
     running = false;
   }

@@ -61,7 +61,7 @@ export type Route =
 const EMAILISH = /\b(e-?mails?|mails?|inbox|gmail|messages?|newsletters?|repl(?:y|ied|ies)|respond(?:ed)?|wrote|written|sent me|unread|senders?|subject|attachments?|drafts?|forward|cc|bcc)\b/i;
 const CALENDARISH = /\b(calendar|diary|schedule[ds]?|meetings?|events?|appointments?|agenda|invites?|invitations?|busy|booked|free|available|availability|what(?:'s| is)? on|whats on)\b/i;
 /** Questions about whether Nikki did something: "did you add…", "have you set…", "is it done?", "was it saved?". */
-const STATUSISH = /\b(?:did|have|has|had)\s+(?:you|nikki|it|that|this)\b|\b(?:is|was)\s+(?:it|that|this)\s+(?:done|added|saved|sent|set|booked|in|on)\b|\bdid (?:it|that) (?:work|go through)\b/i;
+const STATUSISH = /\b(?:is|was|are|were)\s+(?:the|my|it|that|this|those|these)\b[^?]{0,40}\b(?:done|added|saved|sent|set|booked|scheduled|created|in (?:my |the )?(?:calendar|gmail|drafts))\b|\b(?:did|have|has|had)\s+(?:you|u|nikki|it|that|this)\b|\b(?:is|was)\s+(?:it|that|this)\s+(?:done|added|saved|sent|set|booked|in|on)\b|\bdid (?:it|that) (?:work|go through)\b/i;
 /** Telling Nikki how to treat a sender or topic: "prioritise Asha", "the bank is important", "ignore Medium". */
 const PREFISH = /\b(prioriti[sz]e|deprioriti[sz]e|ignore|(?:is|are) (?:important|a priority)|alert me (?:about|when)|watch (?:for|out for))\b/i;
 /** "Write another version", "give me an alternative": a second draft instead of revising the first. */
