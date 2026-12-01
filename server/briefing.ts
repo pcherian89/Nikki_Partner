@@ -1,3 +1,4 @@
+import { searchDocuments, sourceLine } from "./google/drive.js";
 import { clockIso, currentPlan, getProfile, getSetting, setSetting, type DB } from "./db.js";
 import { UserFacingError } from "./errors.js";
 import { getProvider } from "./provider/index.js";
@@ -232,6 +233,18 @@ export async function gatherMeeting(db: DB, tz: string, subject: string, date?: 
   if (!people.length && !words.length) notes.push("The title doesn't name anyone or a topic, and Google lists no guests, so I didn't search email for it.");
   related.sort((x, y) => (Date.parse(y.date ?? "") || 0) - (Date.parse(x.date ?? "") || 0));
   if (related.length) sections.push({ id: "email", heading: "Recent related email", lines: related.slice(0, 6).map((t) => ({ text: `${t.sender}: “${t.subject}”${t.snippet ? ` · ${t.snippet.slice(0, 120)}` : ""}`, source: `Gmail${t.accountEmail ? ` (${t.accountEmail})` : ""}`, link: t.link })) });
+
+  // Related files (Release 4): only in Drives you allowed, found by the meeting's own words; titles and dates only
+  // (no file is read here, so this costs no AI). Ask "summarise the first one" to have one read.
+  if (words.length && usableAccounts(db, "drive").length) {
+    try {
+      const found = await searchDocuments(db, { words });
+      for (const miss of found.missed) notes.push(`${miss}: couldn't search Drive this time.`);
+      if (found.hits.length) sections.push({ id: "files", heading: "Related files", lines: found.hits.slice(0, 4).map((f) => ({ text: `${f.title}${f.snippet ? ` · ${f.snippet.slice(0, 120)}` : ""}`, source: sourceLine(f, today), link: f.link ?? undefined })) });
+    } catch (e) {
+      notes.push(`Couldn't search Google Drive (${(e as Error).message.slice(0, 80)}).`);
+    }
+  }
 
   const match = (text: string) => {
     const t = text.toLowerCase();

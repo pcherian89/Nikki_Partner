@@ -77,8 +77,9 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
     if (name === "get_file_metadata") return reply(meta(f));
     if (name === "read_file_content") return reply({ fileContent: f.text, title: f.title, viewUrl: f.viewUrl });
   }
-  if (name === "list_calendars") return reply({ calendars: [] });
-  if (name === "list_events") return reply({ events: [] });
+  if (name === "list_calendars") return reply({ calendars: [{ id: "pothen.test@gmail.com", summary: "Pothen", primary: true }] });
+  if (name === "list_events") return reply({ events: [{ id: "evRev", summary: "Revivo proposal review", start: { dateTime: "2026-12-01T15:00:00+05:30" }, end: { dateTime: "2026-12-01T16:00:00+05:30" } }] });
+  if (name === "get_event") return reply({ id: "evRev", summary: "Revivo proposal review", attendees: [] });
   return reply({ threads: [], labels: [] });
 }) as typeof fetch;
 
@@ -212,6 +213,20 @@ test("'review the Avagama expense tracker' searches sheets and answers in one go
   reading = { docWords: "Zanzibar", docType: "", question: "Summarise it" };
   await api("POST", "/api/messages", { text: "summarise the Zanzibar file" });
   assert.match(last().text, /couldn't find a file matching “Zanzibar”/);
+});
+
+test("meeting prep lists related Drive files by title and date, without reading them (no AI cost)", async () => {
+  const { syncGoogleCalendar } = await import("../google/calendarSync.js");
+  const { gatherMeeting } = await import("../briefing.js");
+  await syncGoogleCalendar(db(), accountId, TZ);
+  google.calls.length = 0;
+  const g = await gatherMeeting(db(), TZ, "Revivo proposal review");
+  assert.ok(g.found);
+  const files = g.facts.sections.find((x) => x.id === "files");
+  assert.ok(files, JSON.stringify(g.facts));
+  assert.match(files!.lines[0].text, /Revivo proposal v2/);
+  assert.match(String(files!.lines[0].source), /Google Doc in pothen\.test@gmail\.com, last changed 30 Nov/);
+  assert.ok(!google.calls.some((c) => c.tool === "read_file_content"), "titles only");
 });
 
 test("Drive can never be changed: write tools are refused before any request", async () => {
