@@ -319,7 +319,7 @@ function TodayBody({ state, actions, busy }: { state: AppState; actions: AppActi
 
       <EarlierToday state={state} actions={actions} />
       <Meetings state={state} actions={actions} date={state.today} meetings={state.meetings} label="today" />
-      {state.workspace !== "demo" && <CommitmentsCard actions={actions} />}
+      {state.workspace !== "demo" && <CommitmentsCard actions={actions} tasks={state.tasks} />}
       <Completed state={state} plan={plan} onToggle={complete} actions={actions} />
     </>
   );

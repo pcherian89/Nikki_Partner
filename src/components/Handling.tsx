@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
+import { requestEdit } from "../editRequest";
 import type { AppActions, View } from "../App";
 
 /**
@@ -160,6 +161,23 @@ export function AwayCard({ actions }: { actions: AppActions }) {
                     Done
                   </button>
                 )}
+                {f.taskId && (
+                  <button
+                    className="btn small ghost"
+                    onClick={() => {
+                      requestEdit(f.taskId);
+                      actions.setView("everything");
+                    }}
+                    aria-label={`Edit: ${f.headline}`}
+                  >
+                    Edit
+                  </button>
+                )}
+                {f.undoable && (
+                  <button className="btn small ghost" onClick={() => act(f.id, "undo")} aria-label={`Undo: ${f.headline}`}>
+                    Undo
+                  </button>
+                )}
                 <button className="btn small ghost" onClick={() => act(f.id, "dismiss")} aria-label={`Dismiss: ${f.headline}`}>
                   Dismiss
                 </button>
@@ -232,7 +250,10 @@ export function AwayCard({ actions }: { actions: AppActions }) {
 
 // ---------- Today: commitments both ways ----------
 
-export function CommitmentsCard({ actions }: { actions: AppActions }) {
+/** "send the proposal" → "to send the proposal"; "the revised proposal" stays as it is. */
+const promised = (what: string) => (/^(send|give|share|deliver|email|pay|return|forward|confirm|sign|call|reply|book|prepare|review|finish|submit|write|draft|update|check|introduce|arrange)\b/i.test(what) ? `to ${what}` : what);
+
+export function CommitmentsCard({ actions, tasks = [] }: { actions: AppActions; tasks?: { id: string; title: string; status: string }[] }) {
   const { data, setData } = useHandling();
   const [adding, setAdding] = useState(false);
   const [form, setForm] = useState({ direction: "mine", what: "", who: "", due: "" });
@@ -245,19 +266,29 @@ export function CommitmentsCard({ actions }: { actions: AppActions }) {
   };
   if (!data) return null;
   const open = data.commitments.filter((c: Any) => c.status === "open");
-  // A promise that belongs to a task is shown on that task (one responsibility), not again here.
-  const mine = open.filter((c: Any) => c.direction === "mine" && !c.taskId);
-  const onTasks = open.filter((c: Any) => c.direction === "mine" && c.taskId).length;
+  // People and obligations: who you owe, and who owes you. A promise that has a task says so (one responsibility):
+  // keeping the promise finishes its task, and finishing the task keeps the promise when the task is the promise itself.
+  const mine = open.filter((c: Any) => c.direction === "mine");
+  const taskOf = (c: Any) => (c.taskId ? tasks.find((t) => t.id === c.taskId)?.title ?? null : null);
   const theirs = open.filter((c: Any) => c.direction === "theirs");
   const row = (c: Any) => (
     <li key={c.id} className="commit-row">
       <span>
-        <strong>{c.direction === "mine" ? (c.who ? `To ${c.who}` : "You owe") : c.who || "Someone"}</strong> · {c.what}
-        {c.due && <span className={`tag ${c.due < data.today ? "warn" : "subtle"}`}>{dayWord(c.due, data.today)}</span>}
+        <strong>{c.who || (c.direction === "mine" ? "Someone" : "Someone")}</strong>
+        {" — "}
+        {c.direction === "mine" ? `you promised ${promised(c.what)}` : `promised ${/^(send|give|share|deliver|email|pay|return|forward|confirm|sign|call|reply|book|prepare|review|finish)\b/i.test(c.what) ? `to ${c.what}` : `you ${c.what}`}`}
+        {c.due && <span className={`tag ${c.due < data.today ? "warn" : "subtle"}`}>{c.due < data.today ? dayWord(c.due, data.today) : `by ${dayWord(c.due, data.today)}`}</span>}
+        {c.taskId && (
+          <span className="muted small block">
+            On your tasks{taskOf(c) ? `: ${taskOf(c)}` : ""}
+            {tasks.find((t) => t.id === c.taskId)?.status === "done" ? " (done, but the promise is still open: mark it kept once it's delivered)" : ""}
+          </span>
+        )}
+        {c.source === "email" && !c.taskId && <span className="muted small block">Found in your email</span>}
       </span>
       <span className="row gap">
-        <button className="btn small ghost" onClick={() => call("PATCH", `/api/commitments/${c.id}`, { status: "done" })} aria-label={`Mark done: ${c.what}`}>
-          Done
+        <button className="btn small ghost" onClick={() => call("PATCH", `/api/commitments/${c.id}`, { status: "done" })} aria-label={`${c.direction === "mine" ? "Kept" : "Received"}: ${c.what}`}>
+          {c.direction === "mine" ? "Kept" : "Received"}
         </button>
         <button className="btn small ghost" onClick={() => call("PATCH", `/api/commitments/${c.id}`, { status: "dropped" })} aria-label={`Remove: ${c.what}`}>
           Remove
@@ -278,14 +309,13 @@ export function CommitmentsCard({ actions }: { actions: AppActions }) {
       {!open.length && !adding && <p className="muted small">Nothing tracked. Tell Nikki “I promised Asha the headcount by Thursday” or “Ravi owes me the deck by Friday”.</p>}
       {mine.length > 0 && (
         <>
-          <p className="label small">What you owe</p>
+          <p className="label small">What you owe others</p>
           <ul className="plain-list">{mine.map(row)}</ul>
         </>
       )}
-      {onTasks > 0 && <p className="tiny muted">{onTasks === 1 ? "1 promise is" : `${onTasks} promises are`} shown on {onTasks === 1 ? "its task" : "their tasks"} (“Promised to…”): finishing the task keeps the promise.</p>}
       {theirs.length > 0 && (
         <>
-          <p className="label small">Waiting for (what others owe you)</p>
+          <p className="label small">What others owe you</p>
           <ul className="plain-list">{theirs.map(row)}</ul>
         </>
       )}

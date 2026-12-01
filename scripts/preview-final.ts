@@ -183,7 +183,7 @@ setProvider({
       const t = String(req.messages[0].content);
       const base = { intent: "other", time: "", days: [], person: "", what: "", due: "", until: "", minutesBefore: 0, target: "", useLastEmail: false, times: [], notify: "", remind: "" };
       if (/review my emails/i.test(t)) return out({ ...base, intent: "inbox_review_schedule", times: ["07:00", "13:00", "18:00"] });
-      if (/I promised/i.test(t)) return out({ ...base, intent: "commitment_mine", person: "Ravi", what: "the revised sponsorship proposal", due: "2026-12-04", remind: "2026-12-03 16:00" });
+      if (/I promised/i.test(t)) return out({ ...base, intent: "commitment_mine", person: "Ravi", what: "send the revised sponsorship proposal", due: "2026-12-04", remind: "2026-12-03 16:00" });
       if (/every weekday/i.test(t)) return out({ ...base, intent: "briefing_schedule", time: "08:00", days: [1, 2, 3, 4, 5] });
       if (/when Asha replies/i.test(t)) return out({ ...base, intent: "watch_reply", person: "Asha" });
       if (/owes me/i.test(t)) return out({ ...base, intent: "commitment_theirs", person: "Ravi", what: "feedback on the sponsorship deck", due: "2026-12-04" });
@@ -255,7 +255,9 @@ savePrefs(db, { ...pr, quietDays: [0], rules: [{ id: "quietday-0", text: "No rou
 const { reviewInbox } = await import("../server/inbox.js");
 const { applyProposal } = await import("../server/handling.js");
 await reviewInbox(db, "Asia/Kolkata");
-applyProposal(db, { type: "commitment", direction: "mine", what: "the revised sponsorship proposal", who: "Ravi", due: "2026-12-04", text: "", remind: { date: "2026-12-03", time: "16:00" } }, "Asia/Kolkata");
+applyProposal(db, { type: "commitment", direction: "mine", what: "send the revised sponsorship proposal", who: "Ravi", due: "2026-12-04", text: "", remind: { date: "2026-12-03", time: "16:00" } }, "Asia/Kolkata");
+const { createReminder } = await import("../server/reminders.js");
+createReminder(db, { title: "Call the physio about Saturday's session", when: { date: "2026-12-02", time: "10:00" } }, "Asia/Kolkata");
 console.log(`Preview ready at ${base} (example data only). Data folder: ${tmp}`);
 process.on("SIGTERM", () => {
   server.close();

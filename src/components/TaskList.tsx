@@ -548,6 +548,14 @@ export function DayTasks({
       )
     : [];
   const tasks = sortTasks([...listed, ...overdue], state.taskMeta, plan);
+  // Due in the coming week but not on today's list: shown so a deadline is never out of sight.
+  const weekEnd = new Date(Date.parse(`${state.today}T00:00:00Z`) + 7 * 864e5).toISOString().slice(0, 10);
+  const dueSoon = isToday
+    ? state.tasks
+        .filter((t) => t.type === "action" && t.status !== "done" && t.deadline && t.deadline >= state.today && t.deadline <= weekEnd && !tasks.some((x) => x.id === t.id))
+        .sort((a, b) => (a.deadline! < b.deadline! ? -1 : 1))
+        .slice(0, 5)
+    : [];
   return (
     <div className="card day-tasks">
       <div className="row between center-y">
@@ -563,6 +571,16 @@ export function DayTasks({
         </ul>
       ) : (
         <p className="muted small">{empty}</p>
+      )}
+      {dueSoon.length > 0 && (
+        <>
+          <p className="small muted due-soon-label">Due this week</p>
+          <ul className="task-list">
+            {dueSoon.map((t) => (
+              <TaskRow key={t.id} task={t} state={state} actions={actions} timers={timers} plan={plan} onToggle={onToggle} isToday={false} />
+            ))}
+          </ul>
+        </>
       )}
       <AddTask actions={actions} plannedDate={date} />
     </div>

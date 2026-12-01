@@ -97,8 +97,8 @@ function inboxState() {
 handlingRouter.get("/api/inbox", h((_req, res) => res.json(inboxState())));
 handlingRouter.get("/api/inbox/filtered", h((_req, res) => res.json({ items: filteredRecently(db(), 2) })));
 handlingRouter.post("/api/inbox/findings/:id", h((req, res) => {
-  const b = parse(z.object({ action: z.enum(["keep", "done", "dismiss", "not_important"]) }), req.body);
-  const r = actOnFinding(db(), String(req.params.id), b.action);
+  const b = parse(z.object({ action: z.enum(["keep", "done", "dismiss", "not_important", "undo"]) }), req.body);
+  const r = actOnFinding(db(), String(req.params.id), b.action, tz());
   res.json({ ...inboxState(), offer: r.offer ?? null });
 }));
 handlingRouter.post("/api/inbox/ignore", h((req, res) => {

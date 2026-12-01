@@ -4,7 +4,7 @@ import { addDays, localNow, weekdayOf } from "./time.js";
 import { logActivity } from "./system/activity.js";
 import { addCommitment, getCommitment, linkCommitmentToTask, listCommitments, setCommitmentStatus, type Commitment } from "./commitments.js";
 import { accountName, listGoogleAccounts, usableAccounts } from "./google/accounts.js";
-import { getConversation, searchEmail, type EmailSummary } from "./google/gmail.js";
+import { getConversation, gmailLink, searchEmail, type EmailSummary } from "./google/gmail.js";
 import { addPreference, listPreferences, topicHits } from "./google/preferences.js";
 import { ask } from "./google/understand.js";
 import { reanchorForTask } from "./reminders.js";
@@ -59,6 +59,8 @@ export interface Finding {
   taskId: string | null;
   commitmentId: string | null;
   changeNote: string | null;
+  /** Nikki changed something on its own (a moved deadline, something marked as arrived): one tap puts it back. */
+  undoable: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -73,6 +75,7 @@ function toFinding(db: DB, r: Row): Finding {
   return {
     id: r.id, accountId: r.account_id, account: acc ? accountName(acc) : "a disconnected account", threadId: r.thread_id, kind: r.kind, what: r.what, who: r.who, due: r.due, dueFirm: !!r.due_firm, confidence: r.confidence, why: r.why,
     evidence: r.evidence, subject: r.subject, sender: r.sender, link: r.link, important: !!r.important, status: r.status, taskId: r.task_id, commitmentId: r.commitment_id, changeNote: r.change_note, createdAt: r.created_at, updatedAt: r.updated_at,
+    undoable: r.status === "new" && !!r.change_note && ((r.kind === "deadline_change" && /^(Deadline|Date) (moved from \d{4}-\d\d-\d\d |set )to \d{4}-\d\d-\d\d(?! \(suggested)/.test(r.change_note)) || (r.kind === "delivered" && /^Marked done/.test(r.change_note))),
   };
 }
 
@@ -140,7 +143,7 @@ const SCHEMA = {
             items: {
               type: "object",
               additionalProperties: false,
-              required: ["kind", "what", "who", "due", "dueFirm", "confidence", "evidence", "relatesTo"],
+              required: ["kind", "what", "who", "due", "dueFirm", "confidence", "evidence", "relatesTo", "project"],
               properties: {
                 kind: { type: "string", enum: FINDING_KINDS },
                 what: { type: "string" },
@@ -150,6 +153,7 @@ const SCHEMA = {
                 confidence: { type: "string", enum: ["high", "medium", "low"] },
                 evidence: { type: "string" },
                 relatesTo: { type: "string" },
+                project: { type: "string" },
               },
             },
           },
@@ -163,6 +167,21 @@ interface Candidate {
   t: EmailSummary;
   text: string;
   fromMe: boolean;
+  /** 0: important (a sender you marked, a topic you watch, Gmail's important or starred, your own email); 1: a person or a notice; 2: an update. */
+  rank: number;
+  /** Already waiting from an earlier review. */
+  waiting: boolean;
+}
+
+const BACKLOG_DAYS = 14;
+type SeenRow = { key: string; thread_id: string; reason: string; sender: string; sender_email: string | null; subject: string };
+function rankOf(reason: string, t: EmailSummary, fromMe: boolean): number {
+  if (fromMe || t.important || t.starred || /marked important|topic you asked/.test(reason)) return 0;
+  return /update that may matter/.test(reason) ? 2 : 1;
+}
+/** A queued conversation, rebuilt from the headers kept for it (its text is read again from Gmail when it's reviewed). */
+function backlogSummary(a: { id: string; email?: string | null }, r: SeenRow, messageCount: number, date: string | null): EmailSummary {
+  return { accountId: a.id, accountEmail: a.email ?? null, threadId: r.thread_id, messageCount, subject: r.subject, sender: r.sender, senderEmail: r.sender_email, to: [], date, snippet: "", unread: false, important: false, starred: false, inInbox: true, category: null, link: gmailLink(a.email ?? null, r.thread_id), flagged: [] } as unknown as EmailSummary;
 }
 
 interface OpenItem {
@@ -182,6 +201,21 @@ function openItems(db: DB, today: string): OpenItem[] {
   return out;
 }
 
+/** Your projects and the project labels on your tasks: the AI may file a new task under one, never invent one. */
+function projectNames(db: DB): string[] {
+  const titles = (db.prepare("SELECT title FROM projects WHERE status != 'archived' ORDER BY updated_at DESC LIMIT 30").all() as { title: string }[]).map((r) => r.title);
+  const labels = (db.prepare("SELECT DISTINCT project FROM tasks WHERE deleted = 0 AND project IS NOT NULL AND project != '' ORDER BY updated_at DESC LIMIT 30").all() as { project: string }[]).map((r) => r.project);
+  return [...new Set([...titles, ...labels].map((x) => x.trim()).filter(Boolean))].slice(0, 40);
+}
+function projectFor(db: DB, raw: unknown): { projectId?: string; project?: string } {
+  const want = one(raw, 80).toLowerCase();
+  if (!want) return {};
+  const p = db.prepare("SELECT id, title FROM projects WHERE lower(title) = ? AND status != 'archived'").get(want) as { id: string; title: string } | undefined;
+  if (p) return { projectId: p.id };
+  const label = projectNames(db).find((n) => n.toLowerCase() === want);
+  return label ? { project: label } : {};
+}
+
 async function interpret(db: DB, batch: Candidate[], items: OpenItem[], today: string) {
   const name = getProfile(db).name || "the user";
   const system = `You are Nikki, ${name}'s personal assistant, reviewing new email for ${name}. Today is ${weekdayOf(today)} ${today}.
@@ -196,8 +230,8 @@ For each conversation, say whether it matters to ${name} ("important": true for 
 - "delivered": something ${name} was waiting for (an OPEN ITEM that someone owes) has arrived or been done. "relatesTo" = that item.
 - "meeting_change": a meeting was moved, cancelled or added.
 - "development": an important change that isn't one of the above.
-Rules: "what" is a short action phrase without the person's name or the date ("send the signed contract"); "who" is the other person or organisation; "due" is YYYY-MM-DD only if the email gives or clearly implies a date (resolve "Friday" from today), else ""; "dueFirm" true only if the date is stated as a deadline, false if it's a suggestion or vague; "evidence" is the shortest quote (max 20 words) that shows it; "relatesTo" is the ref of an OPEN ITEM that is the SAME responsibility (e.g. "T3" or "C2"), else "". If it's the same as an open item and nothing changed, return no finding for it. Never invent people, dates, amounts or promises. Routine newsletters, receipts with nothing to do, and FYI notes have no findings. Keep it to what matters: at most 4 findings per conversation.`;
-  const user = `OPEN ITEMS (${name}'s current tasks and commitments):\n${items.map((i) => `${i.ref}. ${i.line}`).join("\n") || "(none)"}\n\nNEW EMAIL\n${batch.map((c, i) => `<conversation n="${i + 1}" account="${c.t.accountEmail ?? ""}">\n${c.text.replace(/<\/?conversation[^>]*>/gi, "")}\n</conversation>`).join("\n\n")}`;
+Rules: "what" is a short action phrase without the person's name or the date ("send the signed contract"); "who" is the other person or organisation; "due" is YYYY-MM-DD only if the email gives or clearly implies a date (resolve "Friday" from today), else ""; "dueFirm" true only if the date is stated as a deadline, false if it's a suggestion or vague; "evidence" is the shortest quote (max 20 words) that shows it; "relatesTo" is the ref of an OPEN ITEM that is the SAME responsibility (e.g. "T3" or "C2"), else "". If it's the same as an open item and nothing changed, return no finding for it. "project" is one of ${name}'s AREAS AND PROJECTS (exactly as written) only when the email clearly belongs to it, else "". Never invent people, dates, amounts or promises. Routine newsletters, receipts with nothing to do, and FYI notes have no findings. Keep it to what matters: at most 4 findings per conversation.`;
+  const user = `OPEN ITEMS (${name}'s current tasks and commitments):\n${items.map((i) => `${i.ref}. ${i.line}`).join("\n") || "(none)"}\n\nAREAS AND PROJECTS: ${projectNames(db).join(", ") || "(none yet)"}\n\nNEW EMAIL\n${batch.map((c, i) => `<conversation n="${i + 1}" account="${c.t.accountEmail ?? ""}">\n${c.text.replace(/<\/?conversation[^>]*>/gi, "")}\n</conversation>`).join("\n\n")}`;
   return ask(db, "inbox_review", system, user, SCHEMA as unknown as Record<string, unknown>);
 }
 
@@ -259,7 +293,7 @@ function organise(db: DB, c: Candidate, raw: Record<string, unknown>, ctx: { ite
       if (rel.type === "task") {
         const t = getTask(db, rel.id);
         if (!t || t.deadline === due) return null;
-        const note = `Deadline ${t.deadline ? `moved from ${t.deadline} ` : "set "}to ${due}${sure ? "" : " (suggested: check it)"}`;
+        const note = `Deadline ${t.deadline ? `moved from ${t.deadline} ` : "set "}to ${due}${sure ? "" : " (suggested: check it)"}${fixedNote(db, t.id)}`;
         if (sure) {
           updateTask(db, t.id, { deadline: due });
           reanchorForTask(db, t.id, ctx.tz);
@@ -268,7 +302,7 @@ function organise(db: DB, c: Candidate, raw: Record<string, unknown>, ctx: { ite
       } else {
         const cm = getCommitment(db, rel.id);
         if (!cm || cm.due === due) return null;
-        const note = `Date ${cm.due ? `moved from ${cm.due} ` : "set "}to ${due}${sure ? "" : " (suggested: check it)"}`;
+        const note = `Date ${cm.due ? `moved from ${cm.due} ` : "set "}to ${due}${sure ? "" : " (suggested: check it)"}${cm.taskId ? fixedNote(db, cm.taskId) : ""}`;
         if (sure) db.prepare("UPDATE commitments SET due = ?, updated_at = ? WHERE id = ?").run(due, clockIso(), cm.id);
         if (sure && cm.taskId) {
           updateTask(db, cm.taskId, { deadline: due });
@@ -283,7 +317,8 @@ function organise(db: DB, c: Candidate, raw: Record<string, unknown>, ctx: { ite
       if (!cm || cm.status !== "open" || cm.direction !== "theirs") return null;
       const sure = confidence !== "low";
       if (sure) setCommitmentStatus(db, cm.id, "done");
-      insertFinding(db, c, { ...base, important: true, commitmentId: cm.id, status: sure ? "done" : "new", changeNote: sure ? `Marked done: ${cm.who || "they"} delivered “${cm.what}”` : `Looks delivered: check and mark it done` });
+      // Shown on Home either way, so an automatic change is never silent and can be undone.
+      insertFinding(db, c, { ...base, important: true, commitmentId: cm.id, status: "new", changeNote: sure ? `Marked done: ${cm.who || "they"} delivered “${cm.what}”` : `Looks delivered: check and mark it done` });
       return "delivered";
     }
     insertFinding(db, c, { ...base, kind: "development" });
@@ -312,6 +347,7 @@ function organise(db: DB, c: Candidate, raw: Record<string, unknown>, ctx: { ite
     const t = createTask(db, {
       title: label.slice(0, 160),
       deadline: dueFirm || fixedKind === "my_promise" ? due : null,
+      ...projectFor(db, raw.project),
       notes: `Suggested by Nikki from email ${where}. ${kindNote}${due && !dueFirm && fixedKind !== "my_promise" ? ` Suggested date: ${due}.` : ""}${evidence ? ` They wrote: “${evidence}”` : ""}`.slice(0, 1000),
       source: "nikki",
     } as never);
@@ -351,12 +387,24 @@ export interface ReviewResult {
   leftOver: number;
   aiNote: string | null;
   findings: Finding[];
+  /** Conversations that waited unread for over two weeks and left the queue (still in Gmail, untouched). */
+  expired?: number;
 }
 
 /**
  * Reviews what's new. `useAi` false (budget used, no AI) still filters and records what came in, and leaves the
  * meaningful ones for the next review rather than guessing.
  */
+/** Reminders you set for a fixed time are yours: a new deadline never moves them. Say so, so nothing changes silently. */
+function fixedNote(db: DB, taskId: string): string {
+  try {
+    const n = (db.prepare("SELECT COUNT(*) AS n FROM reminders WHERE task_id = ? AND anchor IS NULL AND status = 'pending'").get(taskId) as { n: number }).n;
+    return n ? `. Your reminder${n > 1 ? "s" : ""} at a fixed time stay${n > 1 ? "" : "s"} as you set ${n > 1 ? "them" : "it"}` : "";
+  } catch {
+    return "";
+  }
+}
+
 export async function reviewInbox(db: DB, tz: string, o: { useAi?: boolean; accountIds?: string[]; onlyImportant?: boolean } = {}): Promise<ReviewResult> {
   const today = localNow(tz).date;
   const started = clockIso();
@@ -368,6 +416,11 @@ export async function reviewInbox(db: DB, tz: string, o: { useAi?: boolean; acco
   const candidates: Candidate[] = [];
   const seen = db.prepare("SELECT result FROM inbox_seen WHERE key = ?");
   const mark = db.prepare("INSERT OR REPLACE INTO inbox_seen (key, account_id, thread_id, result, reason, sender, sender_email, subject, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  const superseded = db.prepare("DELETE FROM inbox_seen WHERE account_id = ? AND thread_id = ? AND key != ? AND result = 'pending'");
+  const pendingFor = db.prepare("SELECT key, thread_id, reason, sender, sender_email, subject FROM inbox_seen WHERE account_id = ? AND result = 'pending'");
+  const expire = db.prepare("UPDATE inbox_seen SET result = 'expired' WHERE key = ?");
+  const inSearch = new Set<string>();
+  let expired = 0;
   for (const a of accounts) {
     try {
       const inbox = (await searchEmail(db, { accountId: a.id, query: "in:inbox newer_than:2d", limit: 40, fresh: true })).threads;
@@ -381,13 +434,29 @@ export async function reviewInbox(db: DB, tz: string, o: { useAi?: boolean; acco
         if (prior && prior.result !== "pending") continue;
         const fromMe = !!(a.email && t.senderEmail && t.senderEmail.toLowerCase() === a.email.toLowerCase());
         const s = fromMe ? { keep: true, reason: "your own email" } : screen(t, prefs);
+        // A newer message in the conversation replaces the older one waiting in the queue.
+        superseded.run(a.id, t.threadId, key);
         if (!s.keep) {
           mark.run(key, a.id, t.threadId, "filtered", s.reason, t.sender.slice(0, 120), t.senderEmail, t.subject.slice(0, 200), started);
           counts.filtered++;
           continue;
         }
-        mark.run(key, a.id, t.threadId, "pending", s.reason, t.sender.slice(0, 120), t.senderEmail, t.subject.slice(0, 200), started);
-        candidates.push({ t, text: "", fromMe });
+        if (!prior) mark.run(key, a.id, t.threadId, "pending", s.reason, t.sender.slice(0, 120), t.senderEmail, t.subject.slice(0, 200), started);
+        candidates.push({ t, text: "", fromMe, rank: rankOf(s.reason, t, fromMe), waiting: !!prior });
+        inSearch.add(key);
+      }
+      // The queue: conversations from earlier reviews that weren't read yet, even when they're older than the 2 days
+      // searched. Nothing is dropped silently: after 14 days unread it's marked expired and reported.
+      for (const row of pendingFor.all(a.id) as SeenRow[]) {
+        if (inSearch.has(row.key)) continue;
+        const [, , count, date] = row.key.split("|");
+        if (date && Date.parse(date) < Date.parse(started) - BACKLOG_DAYS * 864e5) {
+          expire.run(row.key);
+          expired++;
+          continue;
+        }
+        const t = backlogSummary(a, row, Number(count) || 1, date || null);
+        candidates.push({ t, text: "", fromMe: row.reason === "your own email", rank: rankOf(row.reason, t, row.reason === "your own email"), waiting: true });
       }
     } catch (e) {
       missed.push(`${accountName(a)} (${(e as Error).message.slice(0, 80)})`);
@@ -395,8 +464,10 @@ export async function reviewInbox(db: DB, tz: string, o: { useAi?: boolean; acco
   }
   for (const a of listGoogleAccounts(db)) if (a.status === "needs_reconnect" && a.services.includes("gmail") && (!o.accountIds?.length || o.accountIds.includes(a.id))) missed.push(`${accountName(a)} (needs you to sign in again)`);
 
-  // Newest first; the rest wait for the next review (they stay "pending").
-  candidates.sort((x, y) => (Date.parse(y.t.date ?? "") || 0) - (Date.parse(x.t.date ?? "") || 0));
+  // Important first; then what has been waiting longest, so new mail can't keep pushing it back; then the newest.
+  // The rest stay queued ("pending") for the next review.
+  const when = (c: Candidate) => Date.parse(c.t.date ?? "") || 0;
+  candidates.sort((x, y) => x.rank - y.rank || Number(y.waiting) - Number(x.waiting) || (x.waiting ? when(x) - when(y) : when(y) - when(x)));
   const now = candidates.slice(0, MAX_THREADS_PER_REVIEW);
   let leftOver = candidates.length - now.length;
   let aiNote: string | null = null;
@@ -448,15 +519,15 @@ export async function reviewInbox(db: DB, tz: string, o: { useAi?: boolean; acco
     }
   }
   const findings = (db.prepare("SELECT * FROM inbox_findings WHERE created_at >= ?").all(started) as Row[]).filter((r) => !findingsBefore.has(r.id)).map((r) => toFinding(db, r));
-  const result: ReviewResult = { at: started, counts, missed, checked, leftOver, aiNote, findings };
-  setSetting(db, "inbox_review_last", JSON.stringify({ at: started, counts, missed, checked, leftOver, aiNote }));
+  const result: ReviewResult = { at: started, counts, missed, checked, leftOver, aiNote, findings, expired };
+  setSetting(db, "inbox_review_last", JSON.stringify({ at: started, counts, missed, checked, leftOver, aiNote, expired }));
   db.prepare("DELETE FROM inbox_seen WHERE at < ?").run(new Date(Date.parse(started) - 30 * 864e5).toISOString());
   logActivity(db, "system", "inbox.reviewed", null, { reviewed: counts.reviewed, filtered: counts.filtered, found: findings.length, missed: missed.length });
   return result;
 }
 
 /** "Reviewed 6 new emails in both accounts: 2 new actions, 1 deadline moved." Honest about what wasn't checked. */
-export function reviewSummary(r: Pick<ReviewResult, "counts" | "missed" | "checked" | "leftOver" | "aiNote">): string {
+export function reviewSummary(r: Pick<ReviewResult, "counts" | "missed" | "checked" | "leftOver" | "aiNote" | "expired">): string {
   const c = r.counts;
   const parts = [
     c.newActions && `${c.newActions} new thing${c.newActions === 1 ? "" : "s"} to do`,
@@ -475,7 +546,8 @@ export function reviewSummary(r: Pick<ReviewResult, "counts" | "missed" | "check
     : "I couldn't check any Gmail account this time.";
   if (r.missed.length) s += ` Not checked: ${r.missed.join("; ")}, so this review isn't complete.`;
   if (r.aiNote) s += ` ${r.aiNote}`;
-  else if (r.leftOver) s += ` ${r.leftOver} more will be read at the next review.`;
+  else if (r.leftOver) s += ` ${r.leftOver} more ${r.leftOver === 1 ? "is" : "are"} queued for the next review (important ones first, then the oldest).`;
+  if (r.expired) s += ` ${r.expired} older conversation${r.expired === 1 ? "" : "s"} waited unread for over two weeks, so I stopped queueing ${r.expired === 1 ? "it" : "them"} (still in Gmail, untouched).`;
   return s;
 }
 
@@ -485,10 +557,25 @@ export function reviewSummary(r: Pick<ReviewResult, "counts" | "missed" | "check
  * keep: it's right. done: finished. dismiss: not needed (its task or commitment goes too, and it won't come back from
  * this email). not_important: dismiss, and after the third from the same sender Nikki offers to ignore them.
  */
-export function actOnFinding(db: DB, id: string, action: "keep" | "done" | "dismiss" | "not_important"): { finding: Finding; offer?: { sender: string; count: number } } {
+export function actOnFinding(db: DB, id: string, action: "keep" | "done" | "dismiss" | "not_important" | "undo", tz?: string): { finding: Finding; offer?: { sender: string; count: number } } {
   const f = getFinding(db, id);
   if (!f) throw new UserFacingError("That item no longer exists.", 404, "not_found");
   const now = clockIso();
+  if (action === "undo") {
+    if (!f.undoable) throw new UserFacingError("There's nothing to undo on this one.", 409, "not_undoable");
+    if (f.kind === "deadline_change") {
+      const m = /moved from (\d{4}-\d\d-\d\d)/.exec(f.changeNote ?? "");
+      const back = m ? m[1] : null;
+      if (f.taskId && getTask(db, f.taskId)) {
+        updateTask(db, f.taskId, { deadline: back });
+        if (tz) reanchorForTask(db, f.taskId, tz);
+      }
+      if (f.commitmentId) db.prepare("UPDATE commitments SET due = ?, updated_at = ? WHERE id = ?").run(back, now, f.commitmentId);
+    } else if (f.commitmentId && getCommitment(db, f.commitmentId)?.status === "done") setCommitmentStatus(db, f.commitmentId, "open");
+    db.prepare("UPDATE inbox_findings SET status = 'dismissed', change_note = ?, updated_at = ? WHERE id = ?").run(`Undone: ${f.changeNote}`.slice(0, 300), now, id);
+    logActivity(db, "user", "inbox.undo", id, { kind: f.kind });
+    return { finding: getFinding(db, id)! };
+  }
   if (action === "keep") db.prepare("UPDATE inbox_findings SET status = 'kept', updated_at = ? WHERE id = ?").run(now, id);
   else if (action === "done") {
     if (f.taskId && getTask(db, f.taskId)?.status !== "done") updateTask(db, f.taskId, { status: "done" });

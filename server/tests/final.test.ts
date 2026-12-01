@@ -44,6 +44,8 @@ const google = {
   scope: "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly",
   inbox: [] as { id: string; messages: Msg[] }[],
   sent: [] as { id: string; messages: Msg[] }[],
+  /** Older conversations: Gmail still has them, but they're outside the review's 2-day search. */
+  old: [] as { id: string; messages: Msg[] }[],
   tools: [] as string[],
   failSearch: false,
   /** Drive: folders and files, each with its parent folder. */
@@ -111,7 +113,7 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
     const q = String(a.query);
     return reply({ threads: /in:sent/.test(q) ? google.sent : /in:inbox/.test(q) ? google.inbox : [] });
   }
-  if (name === "get_thread") return reply([...google.inbox, ...google.sent].find((t) => t.id === a.threadId) ?? { id: a.threadId, messages: [] });
+  if (name === "get_thread") return reply([...google.inbox, ...google.sent, ...google.old].find((t) => t.id === a.threadId) ?? { id: a.threadId, messages: [] });
   if (name === "list_calendars") return reply({ calendars: [{ id: ME, summary: "Pothen", primary: true }] });
   if (name === "list_events") return reply({ events: [] });
   return reply({ threads: [], labels: [] });
@@ -151,6 +153,7 @@ function scripted(prompt: string) {
       Object.assign(t, { important: true, why: "The proposal deadline moved" });
       f({ kind: "deadline_change", what: "send the revised proposal", who: "Ravi Menon", due: "2026-12-07", dueFirm: true, evidence: "The proposal can wait until Monday.", relatesTo: ref(/(T\d+)\. Send the revised proposal/) });
     } else if (/here is the deck/i.test(text)) f({ kind: "delivered", what: "share the deck", who: "Ravi Menon", evidence: "Here is the deck", relatesTo: ref(/(C\d+)\. Ravi Menon owes you: share the deck/) });
+    else if (/kit order for the academy/i.test(text)) f({ kind: "request", what: "approve the kit order", who: "Leena", project: /AREAS AND PROJECTS:.*\bRevivo\b/.test(prompt) ? "Revivo" : "" });
     else if (/moved our call/i.test(text)) Object.assign(t, { important: true, why: "A meeting moved" }), f({ kind: "meeting_change", what: "call with Neha moved to Thursday 3 PM", who: "Neha" });
     return t;
   });
@@ -311,10 +314,20 @@ test("a new email moving a deadline updates the task, its promise and its remind
   assert.equal(getTask(db(), task.id)!.deadline, "2026-12-07", "a clear new deadline is applied");
   assert.equal(listCommitments(db()).find((c) => c.taskId === task.id)!.due, "2026-12-07", "the promise follows");
   const rem = activeReminders(db(), TZ).find((x) => x.taskId === task.id)!;
-  assert.equal(`${rem.localDate} ${rem.localTime}`, "2026-12-06 16:00", "Thursday 4 PM before a Friday deadline moves to Sunday 4 PM before Monday");
+  assert.equal(`${rem.localDate} ${rem.localTime}`, "2026-12-03 16:00", "a reminder you set for Thursday 4 PM stays on Thursday 4 PM");
   assert.equal(listTasks(db()).filter((t) => /revised proposal/i.test(t.title)).length, 1, "no duplicate task");
   const f = r.findings.find((x) => x.kind === "deadline_change")!;
-  assert.match(f.changeNote!, /Deadline moved from 2026-12-04 to 2026-12-07/);
+  assert.match(f.changeNote!, /Deadline moved from 2026-12-04 to 2026-12-07\. Your reminder at a fixed time stays as you set it/);
+});
+
+test("an automatic change can be undone in one tap: the deadline and the promise go back", async () => {
+  const f = inbox.listFindings(db()).find((x) => x.kind === "deadline_change")!;
+  assert.equal(f.undoable, true);
+  const r = await api("POST", `/api/inbox/findings/${f.id}`, { action: "undo" });
+  assert.equal(r.status, 200);
+  assert.equal(getTask(db(), f.taskId!)!.deadline, "2026-12-04");
+  assert.equal(listCommitments(db()).find((c) => c.taskId === f.taskId)!.due, "2026-12-04");
+  assert.equal(inbox.getFinding(db(), f.id)!.status, "dismissed", "and it won't come back from that email");
 });
 
 test("finishing the task closes its promise and cancels its reminders; reopening reopens the promise", () => {
@@ -333,6 +346,42 @@ test("keeping your promise finishes its task too", () => {
   const c = listCommitments(db()).find((x) => x.taskId === task.id)!;
   setCommitmentStatus(db(), c.id, "done");
   assert.equal(getTask(db(), task.id)!.status, "done");
+});
+
+test("preparing is not sending: finishing a 'prepare' task keeps the promise and its reminder open", async () => {
+  const { createTask } = await import("../db.js");
+  const { addCommitment } = await import("../commitments.js");
+  const t = createTask(db(), { title: "Prepare the board pack", deadline: "2026-12-10" } as never);
+  const c = addCommitment(db(), { direction: "mine", what: "send the board pack", who: "Meera", due: "2026-12-10", taskId: t.id });
+  createReminder(db(), { title: "Prepare the board pack", taskId: t.id, when: { date: "2026-12-09", time: "10:00" } }, TZ);
+  updateTask(db(), t.id, { status: "done" });
+  assert.equal(getCommitment(db(), c.id)!.status, "open", "the promise to send it is still open");
+  assert.ok(activeReminders(db(), TZ).some((r) => r.taskId === t.id), "its reminder stays");
+  // A promise that was only to prepare it is kept by the preparation.
+  const t2 = createTask(db(), { title: "Draft the speech" } as never);
+  const c2 = addCommitment(db(), { direction: "mine", what: "draft the speech", who: "Anil", taskId: t2.id });
+  updateTask(db(), t2.id, { status: "done" });
+  assert.equal(getCommitment(db(), c2.id)!.status, "done");
+});
+
+test("renaming a task renames reminders that carried its name, not ones you named yourself; removing a reminder keeps the task", async () => {
+  const { createTask } = await import("../db.js");
+  const { cancelReminder } = await import("../reminders.js");
+  const t = createTask(db(), { title: "Book the venue" } as never);
+  const a = createReminder(db(), { title: "Book the venue", taskId: t.id, when: { date: "2026-12-08", time: "09:00" } }, TZ);
+  const b = createReminder(db(), { title: "Call Sunil about the hall first", taskId: t.id, when: { date: "2026-12-08", time: "11:00" } }, TZ);
+  updateTask(db(), t.id, { title: "Book the venue for the awards night" });
+  assert.equal(getReminder(db(), a.reminder.id, TZ)!.title, "Book the venue for the awards night");
+  assert.equal(getReminder(db(), b.reminder.id, TZ)!.title, "Call Sunil about the hall first");
+  cancelReminder(db(), b.reminder.id, TZ);
+  assert.equal(getTask(db(), t.id)!.status, "open");
+});
+
+test("a promise made in chat becomes one action-shaped task: 'Send the agenda to Priya'", async () => {
+  handling.applyProposal(db(), { type: "commitment", direction: "mine", what: "send the agenda", who: "Priya", due: "2026-12-11" } as never, TZ);
+  handling.applyProposal(db(), { type: "commitment", direction: "mine", what: "send the agenda", who: "Priya", due: "2026-12-11" } as never, TZ);
+  assert.equal(listTasks(db()).filter((t) => t.title === "Send the agenda to Priya").length, 1, "said twice, still one task");
+  assert.equal(listCommitments(db()).filter((c) => c.what === "send the agenda").length, 1);
 });
 
 test("something you were waiting for arrives: the commitment is closed from the email", async () => {
@@ -487,8 +536,14 @@ test("'stop the evening review' changes the times; 'only important work email th
   assert.match(msg.text, /^Done\. Review new email every day at 7 AM and 1 PM/);
   ai.handling = { intent: "inbox_focus", until: "2026-12-06" };
   msg = await send("only important work correspondence this weekend");
+  assert.match(msg.text, /I can't reliably tell work email from personal email/, "the limit is explained, not silently swapped for 'important'");
+  assert.match(msg.text, /Do that instead\?/);
+  assert.ok(!(handling.listResponsibilities(db()).find((r) => r.kind === "inbox_review")!.config as any).focus?.startsWith("imp"), "nothing changes before your yes");
+  msg = await send("yes");
   assert.match(msg.text, /organising only important emails until/);
-  assert.match(msg.text, /I can't tell work email from personal for certain/);
+  ai.handling = { intent: "inbox_focus", until: "2026-12-06" };
+  msg = await send("only important emails until Sunday");
+  assert.match(msg.text, /^Done\./, "plain 'only important' needs no explanation");
   const live = handling.listResponsibilities(db()).filter((r) => r.kind === "inbox_review");
   assert.equal(live.length, 1, "always one review setting");
   ai.handling = {};
@@ -564,4 +619,45 @@ test("folder rules: ignore a folder (and the folders inside it), one folder for 
   msg = await send("stop ignoring the Personal folder");
   assert.match(msg.text, /^Done\. Removed: Ignore “Personal”/);
   assert.deepEqual(await titles(["passport"]), ["Passport renewal checklist", "Passport scan notes"]);
+});
+
+test("the queue: an unread conversation older than the 2-day search is still read later; one unread for two weeks is reported, not dropped silently", async () => {
+  setNow("2026-12-01T09:00:00Z");
+  google.old.push({ id: "t-oldground", messages: [m("o1", "Kiran Das <kiran@club.example>", "Ground booking", "2026-11-27T05:00:00Z", "Can you confirm the ground booking for the 12th?")] });
+  const put = db().prepare("INSERT INTO inbox_seen (key, account_id, thread_id, result, reason, sender, sender_email, subject, at) VALUES (?, ?, ?, 'pending', 'from a person', ?, ?, ?, ?)");
+  put.run(`${accountId}|t-oldground|1|2026-11-27T05:00:00Z`, accountId, "t-oldground", "Kiran Das", "kiran@club.example", "Ground booking", "2026-11-27T06:00:00Z");
+  put.run(`${accountId}|t-ancient|1|2026-11-10T05:00:00Z`, accountId, "t-ancient", "Someone", "someone@example.com", "Old thing", "2026-11-10T06:00:00Z");
+  const r = await inbox.reviewInbox(db(), TZ);
+  const row = (k: string) => (db().prepare("SELECT result FROM inbox_seen WHERE thread_id = ?").get(k) as { result: string }).result;
+  assert.equal(row("t-oldground"), "reviewed", "read from the queue although it's outside the search");
+  assert.equal(row("t-ancient"), "expired");
+  assert.equal(r.expired, 1);
+  assert.match(inbox.reviewSummary(r), /1 older conversation waited unread for over two weeks, so I stopped queueing it \(still in Gmail, untouched\)/);
+});
+
+test("the queue: important mail goes first, then what has waited longest, so new mail can't starve old items", async () => {
+  const before = ai.prompts.length;
+  google.old.push({ id: "t-queued1", messages: [m("q1", "Old Person <old@x.example>", "Waiting a while", "2026-11-29T05:00:00Z", "Please reply about the jerseys.")] });
+  db().prepare("INSERT INTO inbox_seen (key, account_id, thread_id, result, reason, sender, sender_email, subject, at) VALUES (?, ?, ?, 'pending', 'from a person', ?, ?, ?, ?)").run(`${accountId}|t-queued1|1|2026-11-29T05:00:00Z`, accountId, "t-queued1", "Old Person", "old@x.example", "Waiting a while", "2026-11-29T06:00:00Z");
+  for (let i = 0; i < 20; i++) google.inbox.push({ id: `t-new${i}`, messages: [m(`n${i}`, `New Person ${i} <new${i}@x.example>`, `Fresh ${i}`, `2026-12-01T08:${String(10 + i).padStart(2, "0")}:00Z`, "Quick question for you.")] });
+  const r = await inbox.reviewInbox(db(), TZ);
+  assert.ok(ai.prompts.slice(before).join("\n").includes("Please reply about the jerseys"), "the older queued conversation is read in this review");
+  assert.ok(r.leftOver > 0, "the rest stay queued");
+  assert.match(inbox.reviewSummary(r), /queued for the next review \(important ones first, then the oldest\)/);
+});
+
+test("a new task from email is filed under your project when the email clearly belongs to it", async () => {
+  db().prepare("INSERT INTO projects (id, title, goal, status, source, created_at, updated_at) VALUES ('p-revivo', 'Revivo', '', 'active', 'user', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')").run();
+  google.inbox.push({ id: "t-kitorder", messages: [m("k1", "Leena <leena@academy.example>", "Kit order", "2026-12-01T08:59:00Z", "Please approve the kit order for the academy.")] });
+  for (let i = 0; i < 3 && !listTasks(db()).some((x) => x.title === "Approve the kit order"); i++) await inbox.reviewInbox(db(), TZ); // earlier tests left a queue
+  const t = listTasks(db()).find((x) => x.title === "Approve the kit order")!;
+
+  assert.equal(t.projectId, "p-revivo", "filed under the Revivo project");
+});
+
+test("the approved $10 monthly budget is applied once, from the old $5 default; the $0.25 daily background limit stays", async () => {
+  const { getBudget } = await import("../system/budget.js");
+  const b = getBudget(db());
+  assert.equal(b.monthlyUsd, 10);
+  assert.equal(b.dailyUsd, 0.25);
 });

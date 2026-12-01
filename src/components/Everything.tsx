@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AppState, Task, TaskPriority, TaskStatus, TaskType } from "../../shared/types";
 import type { AppActions } from "../App";
 import { fmtDuration } from "../util";
@@ -7,6 +7,7 @@ import { StepList } from "./TaskTools";
 import { ActionSheet, MoveSheet } from "./MoveSheet";
 import { ActualTime } from "./DayRhythm";
 import { AutoTextarea } from "./AutoTextarea";
+import { takeEdit } from "../editRequest";
 import { dueLabel, TaskLinkChips } from "./TaskList";
 import { ProjectPage, ProjectsSection } from "./Projects";
 
@@ -93,6 +94,12 @@ function TaskList({ items, state, actions, onToggle }: { items: Task[]; state: A
 
 function TaskRow({ task, state, actions, onToggle }: { task: Task; state: AppState; actions: AppActions; onToggle: (t: Task, d: boolean) => void }) {
   const [editing, setEditing] = useState(false);
+  const rowRef = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (!takeEdit(task.id)) return;
+    setEditing(true);
+    rowRef.current?.scrollIntoView({ block: "center" });
+  }, [task.id]);
   const [promoting, setPromoting] = useState(false);
   const [sheet, setSheet] = useState<"actions" | "move" | null>(null);
   const move = useMoveTask(state, actions, onToggle);
@@ -128,7 +135,7 @@ function TaskRow({ task, state, actions, onToggle }: { task: Task; state: AppSta
   };
 
   return (
-    <li className={`task-row ${task.status === "done" ? "done" : ""}`}>
+    <li ref={rowRef} className={`task-row ${task.status === "done" ? "done" : ""}`}>
       <div className="task-main">
         {task.type === "action" || task.status === "done" ? (
           <input type="checkbox" className="check" checked={task.status === "done"} onChange={(e) => onToggle(task, e.target.checked)} aria-label={`Mark ${task.title} done`} />

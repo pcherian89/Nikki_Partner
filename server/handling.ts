@@ -265,6 +265,7 @@ With a commitment, if ${name} also asks to be reminded at a time ("remind me Thu
     const text2 = describe("inbox_review", config, until, now.date);
     return { kind: "propose", proposal: { type: "responsibility", kind: "inbox_review", config, until, text: text2, replaces: review?.id }, question: `${review ? "Replace your current review with this: " : "Turn on inbox reviews? "}${text2}. ${REVIEW_TERMS}` };
   }
+  if (intent === "inbox_focus" && !review) return { kind: "done", text: "Email reviews aren't on yet, so there's nothing to narrow. Say “review my emails at 7, 1 and 6” to turn them on first." };
   if (intent === "inbox_review_change" || intent === "inbox_focus") {
     const old = review!.config as InboxReviewConfig;
     if (intent === "inbox_review_change" && !times.length && !days.length && !notifyWord) return { kind: "done", text: `Your email review is set like this: ${review!.title.charAt(0).toLowerCase() + review!.title.slice(1)}. What would you like to change: the times, the days or notifications?` };
@@ -273,9 +274,17 @@ With a commitment, if ${name} also asks to be reminded at a time ("remind me Thu
         ? { ...old, focus: "important", focusUntil: until ?? addDays(now.date, 2) }
         : { ...old, times: times.length ? times : old.times, days: days.length ? days : old.days, notify: notifyWord ?? old.notify };
     const text2 = describe("inbox_review", config, null, now.date);
+    // "Only work email" can't be applied reliably: say so, and ask before using the nearest thing Nikki can do.
+    if (intent === "inbox_focus" && /\b(work|office|business|professional|personal|family|private|client)\b/i.test(text)) {
+      return {
+        kind: "propose",
+        proposal: { type: "responsibility", kind: "inbox_review", config, until: review!.until, text: text2, replaces: review!.id },
+        question: `I can't reliably tell work email from personal email: both accounts mix them, and nothing in an email says which it is. What I can do${config.focusUntil ? ` until ${dayLabel(config.focusUntil, now.date)}` : ""} is add only what looks important (people waiting on you, senders you marked important, topics you watch, real deadlines). Everything else is still read and listed under “what you filtered out”, and nothing changes in Gmail. Do that instead?`,
+      };
+    }
     // A change to a review you already turned on: no new permission or cost, so it applies straight away.
     applyProposal(db, { type: "responsibility", kind: "inbox_review", config, until: review!.until, text: text2, replaces: review!.id });
-    return { kind: "done", text: `Done. ${text2}.${intent === "inbox_focus" ? " Other email is still read and listed under “what you filtered out”, but I won't add anything from it. I can't tell work email from personal for certain, so I go by what looks important." : ""}` };
+    return { kind: "done", text: `Done. ${text2}.${intent === "inbox_focus" ? " Other email is still read and listed under “what you filtered out”, but I won't add anything from it." : ""}` };
   }
   if (intent === "briefing_schedule") {
     const time = str(o.time, 5);
@@ -422,12 +431,12 @@ function applyCommitment(db: DB, p: Extract<Proposal, { type: "commitment" }>, t
   let taskId: string | null = null;
   if (p.direction === "mine") {
     const existing = findSameCommitment(db, "mine", p.what, p.who);
-    taskId = existing?.taskId ?? sameOpenTask(db, p.what)?.id ?? null;
+    taskId = existing?.taskId ?? sameOpenTask(db, p.what)?.id ?? sameOpenTask(db, promiseTitle(p.what, p.who))?.id ?? null;
     if (taskId) {
       const t = getTask(db, taskId);
       if (t && p.due && t.deadline !== p.due) updateTask(db, taskId, { deadline: p.due });
     } else {
-      const title = `${p.what.charAt(0).toUpperCase()}${p.what.slice(1)}${p.who && !p.what.toLowerCase().includes(p.who.toLowerCase()) ? ` (for ${p.who})` : ""}`;
+      const title = promiseTitle(p.what, p.who);
       taskId = createTask(db, { title: title.slice(0, 160), deadline: p.due, notes: `Your promise to ${p.who || "someone"}.`, source: "nikki" } as never).id;
     }
     if (taskId) reanchorForTask(db, taskId, tz);
@@ -436,7 +445,7 @@ function applyCommitment(db: DB, p: Extract<Proposal, { type: "commitment" }>, t
   let reminderNote = "";
   if (p.remind) {
     try {
-      createReminder(db, { title: p.direction === "mine" ? `${p.what.charAt(0).toUpperCase()}${p.what.slice(1)}${p.who ? ` (for ${p.who})` : ""}` : `Check ${p.who || "they"} sent: ${p.what}`, taskId, when: { date: p.remind.date, time: p.remind.time } }, tz);
+      createReminder(db, { title: p.direction === "mine" ? (taskId ? getTask(db, taskId)?.title : null) ?? promiseTitle(p.what, p.who) : `Check ${p.who || "they"} sent: ${p.what}`, taskId, when: { date: p.remind.date, time: p.remind.time } }, tz);
       reminderNote = ` Reminder set for ${p.remind.date} at ${h12(p.remind.time)}.`;
     } catch (e) {
       reminderNote = ` I couldn't set the reminder: ${e instanceof UserFacingError ? e.message : "please try again"}.`;
@@ -445,6 +454,13 @@ function applyCommitment(db: DB, p: Extract<Proposal, { type: "commitment" }>, t
   return p.direction === "mine"
     ? `Tracking it as one task: ${commitmentLine(c, localNow(tz).date)}.${reminderNote} You'll see it on Today and in your briefings; finishing the task closes everything linked to it.`
     : `Tracking it: ${commitmentLine(c, localNow(tz).date)}.${reminderNote} You'll see it under “waiting for” on Today and in your briefings.`;
+}
+
+/** "send the revised proposal" for Ravi → "Send the revised proposal to Ravi"; other promises → "… (for Ravi)". */
+function promiseTitle(what: string, who: string) {
+  const w = `${what.charAt(0).toUpperCase()}${what.slice(1)}`;
+  if (!who || what.toLowerCase().includes(who.toLowerCase())) return w.slice(0, 160);
+  return (/^(send|give|share|deliver|email|submit|return|forward|hand over|pay)\b/i.test(what) ? `${w} to ${who}` : `${w} (for ${who})`).slice(0, 160);
 }
 
 const normTitle = (s: string) => s.toLowerCase().replace(/\(for [^)]*\)/g, " ").replace(/\b(the|a|an|my|our|your|to|for|of|and)\b/g, " ").replace(/[^a-z0-9]+/g, " ").trim();
