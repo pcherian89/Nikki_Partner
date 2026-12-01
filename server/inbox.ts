@@ -389,6 +389,8 @@ export interface ReviewResult {
   findings: Finding[];
   /** Conversations that waited unread for over two weeks and left the queue (still in Gmail, untouched). */
   expired?: number;
+  /** Who and what the expired ones were, so you can still ask about them ("show me Ravi's email"). */
+  expiredItems?: string[];
 }
 
 /**
@@ -421,6 +423,7 @@ export async function reviewInbox(db: DB, tz: string, o: { useAi?: boolean; acco
   const expire = db.prepare("UPDATE inbox_seen SET result = 'expired' WHERE key = ?");
   const inSearch = new Set<string>();
   let expired = 0;
+  const expiredItems: string[] = [];
   for (const a of accounts) {
     try {
       const inbox = (await searchEmail(db, { accountId: a.id, query: "in:inbox newer_than:2d", limit: 40, fresh: true })).threads;
@@ -453,6 +456,7 @@ export async function reviewInbox(db: DB, tz: string, o: { useAi?: boolean; acco
         if (date && Date.parse(date) < Date.parse(started) - BACKLOG_DAYS * 864e5) {
           expire.run(row.key);
           expired++;
+          if (expiredItems.length < 5) expiredItems.push(`${row.sender || row.sender_email || "someone"}: “${row.subject}”`);
           continue;
         }
         const t = backlogSummary(a, row, Number(count) || 1, date || null);
@@ -519,15 +523,15 @@ export async function reviewInbox(db: DB, tz: string, o: { useAi?: boolean; acco
     }
   }
   const findings = (db.prepare("SELECT * FROM inbox_findings WHERE created_at >= ?").all(started) as Row[]).filter((r) => !findingsBefore.has(r.id)).map((r) => toFinding(db, r));
-  const result: ReviewResult = { at: started, counts, missed, checked, leftOver, aiNote, findings, expired };
-  setSetting(db, "inbox_review_last", JSON.stringify({ at: started, counts, missed, checked, leftOver, aiNote, expired }));
+  const result: ReviewResult = { at: started, counts, missed, checked, leftOver, aiNote, findings, expired, expiredItems };
+  setSetting(db, "inbox_review_last", JSON.stringify({ at: started, counts, missed, checked, leftOver, aiNote, expired, expiredItems }));
   db.prepare("DELETE FROM inbox_seen WHERE at < ?").run(new Date(Date.parse(started) - 30 * 864e5).toISOString());
   logActivity(db, "system", "inbox.reviewed", null, { reviewed: counts.reviewed, filtered: counts.filtered, found: findings.length, missed: missed.length });
   return result;
 }
 
 /** "Reviewed 6 new emails in both accounts: 2 new actions, 1 deadline moved." Honest about what wasn't checked. */
-export function reviewSummary(r: Pick<ReviewResult, "counts" | "missed" | "checked" | "leftOver" | "aiNote" | "expired">): string {
+export function reviewSummary(r: Pick<ReviewResult, "counts" | "missed" | "checked" | "leftOver" | "aiNote" | "expired" | "expiredItems">): string {
   const c = r.counts;
   const parts = [
     c.newActions && `${c.newActions} new thing${c.newActions === 1 ? "" : "s"} to do`,
@@ -547,7 +551,7 @@ export function reviewSummary(r: Pick<ReviewResult, "counts" | "missed" | "check
   if (r.missed.length) s += ` Not checked: ${r.missed.join("; ")}, so this review isn't complete.`;
   if (r.aiNote) s += ` ${r.aiNote}`;
   else if (r.leftOver) s += ` ${r.leftOver} more ${r.leftOver === 1 ? "is" : "are"} queued for the next review (important ones first, then the oldest).`;
-  if (r.expired) s += ` ${r.expired} older conversation${r.expired === 1 ? "" : "s"} waited unread for over two weeks, so I stopped queueing ${r.expired === 1 ? "it" : "them"} (still in Gmail, untouched).`;
+  if (r.expired) s += ` ${r.expired} older conversation${r.expired === 1 ? "" : "s"} waited unread for over two weeks, so I stopped queueing ${r.expired === 1 ? "it" : "them"} (still in Gmail, untouched).${r.expiredItems?.length ? ` ${r.expiredItems.join("; ")}. Ask me about any of them (for example “show me that email from ${r.expiredItems[0].split(":")[0]}”) and I'll read it now.` : ""}`;
   return s;
 }
 

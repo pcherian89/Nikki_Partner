@@ -386,7 +386,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
     found = sortNewest(found, intent.query, all.map((a) => a.email ?? ""));
     if (!found.length) {
       return {
-        text: errors.length ? `I couldn't search Gmail just now. ${errors[0]}` : `I couldn't find an email ${intent.label.replace(/^(?:Email|Reply to the email)\s*/, "") || "like that"}. I searched Gmail for: ${[...tried].join(", then ")}.${heldBack(omitted)} Try their name as it appears in Gmail, or their email address.`,
+        text: errors.length ? `I couldn't search ${errors.length >= all.length ? "Gmail just now, so this is not a “no match”" : `all your accounts (${errors.join("; ")}), and found nothing in the rest`}. ${errors.length >= all.length ? errors[0] : ""}`.trim() : `I couldn't find an email ${intent.label.replace(/^(?:Email|Reply to the email)\s*/, "") || "like that"}. I searched Gmail for: ${[...tried].join(", then ")}.${heldBack(omitted)} Try their name as it appears in Gmail, or their email address.`,
         meta: { google: { kind: "notice" } },
       };
     }
@@ -816,14 +816,15 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
     let text: string;
     const held = omitted.reduce((n, o) => n + o.count, 0);
     const heldText = heldBack(omitted);
-    if (errors.length && !items.length) text = `I couldn't search Gmail just now. ${errors[0]}`;
+    if (errors.length >= accounts.length && !items.length) text = `I couldn't search Gmail just now, so this is not a “no match”. ${errors[0]}`;
+    else if (errors.length && !items.length) text = `I found no emails for that in the account${accounts.length - errors.length === 1 ? "" : "s"} I could search, but I couldn't search ${errors.join("; ")}. So the answer may be incomplete.`;
     else if (!items.length) text = `I didn't find any emails for that${where}. I searched Gmail for: ${intent.query}.${heldText}${!held && shapes.length ? ` (Google's reply contained: ${shapes.join(" | ")}${estimate ? `; it estimated ${estimate} match${estimate === 1 ? "" : "es"}` : ""}.)` : ""}`;
     else {
       const top = items.slice(0, 3).map((i) => `• ${i.standing === "important" ? "★ " : ""}${i.sender}: “${i.subject}”${i.date ? ` (${fmtWhen(i.date, tz)})` : ""}${i.accountName ? ` · ${i.accountName}` : ""}`).join("\n");
       text = `${intent.label}${where}: ${items.length}${more ? "+" : ""} conversation${items.length === 1 ? "" : "s"}.\n${top}${items.length > 3 ? "\n…and more below." : ""}`;
     }
     if (items.length && held) text += `\n(${heldText.trim()})`;
-    if (errors.length && items.length) text += `\n(Couldn't reach ${errors.length} account${errors.length === 1 ? "" : "s"}.)`;
+    if (errors.length && items.length) text += `\n(I couldn't search ${errors.join("; ")}, so this may be incomplete.)`;
     return {
       text,
       meta: {

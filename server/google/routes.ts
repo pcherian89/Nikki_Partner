@@ -13,7 +13,7 @@ import { clearAccountClient, disconnectGoogle, renameAccount, setAccountClient, 
 import { overlappingFeeds, syncGoogleCalendar } from "./calendarSync.js";
 import { googleSetup } from "./config.js";
 import { checkGmail, forgetGmailCache, getConversation, searchEmail } from "./gmail.js";
-import { answerApproval, callsToday, GoogleError, pendingApproval, pendingApprovalsFor } from "./mcp.js";
+import { answerApproval, callsToday, gmailCheck, GoogleError, pendingApproval, pendingApprovalsFor } from "./mcp.js";
 import { accessToken } from "./accounts.js";
 import { deleteDraft, getDraft, listDrafts, restoreVersion, updateDraft } from "./drafts.js";
 import { attachFound } from "./chat.js";
@@ -62,7 +62,7 @@ function status() {
     setup: { configured: setup.configured, redirectUri: setup.redirectUri, problems: setup.problems },
     recovery: recoveryStatus(d),
     // Google's questions waiting for this account (for example before reading its calendar), answered on its card.
-    accounts: listGoogleAccounts(d).map((a) => ({ ...a, approval: a.status === "connected" ? (pendingApprovalsFor(a.id)[0] ?? null) : null, driveCheck: a.services.includes("drive") ? driveCheck(d, a.id) : null })),
+    accounts: listGoogleAccounts(d).map((a) => ({ ...a, approval: a.status === "connected" ? (pendingApprovalsFor(a.id)[0] ?? null) : null, driveCheck: a.services.includes("drive") ? driveCheck(d, a.id) : null, gmailCheck: a.services.includes("gmail") ? gmailCheck(d, a.id) : null })),
     spaces: listSpaces(d).filter((s) => s.enabled && !s.confidential).map((s) => ({ id: s.id, name: s.name })),
     callsToday: callsToday(d),
     overlappingFeeds: overlappingFeeds(d, getFeeds(d)),
