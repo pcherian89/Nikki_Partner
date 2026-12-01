@@ -246,7 +246,7 @@ function DriveAsk({ g, actions }: { g: Any; actions: Any }) {
         onDone={async (allowed) => {
           if (!allowed) return setNote("Nothing was read or attached.");
           try {
-            const r = await api<Any>("POST", `/api/email-drafts/${encodeURIComponent(g.draft.draftId)}/attach-found`, { words: g.attachWords, ...(g.attachLink ? { link: true } : {}) });
+            const r = await api<Any>("POST", `/api/email-drafts/${encodeURIComponent(g.draft.draftId)}/attach-found`, { words: g.attachWords, ...(g.attachMode ? { mode: g.attachMode } : {}) });
             setNote(r.note);
             void actions.mutate("GET", "/api/state");
           } catch (e) {

@@ -18,6 +18,8 @@ export interface DocRoute {
   since: string | null;
   account?: string;
   pick: number;
+  /** "Send me the link to that": the link only, without reading the file (no AI step). */
+  linkOnly?: boolean;
 }
 
 type Reply = { text: string; meta: Record<string, unknown> };
@@ -63,7 +65,7 @@ export async function documentsAnswer(db: DB, r: DocRoute, timezone: string): Pr
       if (!found.hits.length) {
         return notice(`I couldn't find a file matching “${what}” in Google Drive (${found.searched.join(" and ") || "no account"}).${missedText} Try other words, or tell me part of its title.`);
       }
-      if (!r.question) {
+      if (!r.question && !r.linkOnly) {
         return {
           text: `Here's what I found in Google Drive${shared ? " (your own files)" : ""}, best matches first:\n${list(found.hits, today)}${missedText}\n\nAsk me about any of them, for example “summarise the first one”.${sharedText}`,
           meta: { google: { kind: "documents", items: found.hits, ...(shared ? { approval: shared } : {}) } },
@@ -72,6 +74,14 @@ export async function documentsAnswer(db: DB, r: DocRoute, timezone: string): Pr
       // The version you most likely mean (final over draft, higher version over lower), and say so when unsure.
       ({ best: target, others, unsure } = chooseVersion(found.hits));
       if (!target) return notice("I couldn't find that file.");
+    }
+    if (r.linkOnly) {
+      if (!target.link) return notice(`Google didn't give a link for “${target.title}” (${sourceLine(target, today)}). Open it from Google Drive instead.`);
+      const alt = others.length ? `\nAlso found: ${others.slice(0, 3).map((h, i) => `${i + 2}. ${h.title}`).join("; ")}. Say “the second one” if you meant another.` : "";
+      return {
+        text: `Here's the link to “${target.title}” (${sourceLine(target, today)}):\n${target.link}\n\nIt opens for you and for anyone the file is already shared with; Nikki doesn't change sharing.${unsure ? `\nWhich version? ${unsure}` : ""}${alt}`,
+        meta: { google: { kind: "documents", items: [target, ...others.slice(0, 3)], source: target.id } },
+      };
     }
     const doc = await readDocument(db, target.accountId, target.id);
     if (!doc.text.trim()) return { text: `“${doc.hit.title}” has no text Nikki can read (${sourceLine(doc.hit, today)}). Open it in Google Drive instead.`, meta: { google: { kind: "documents", items: [doc.hit] } } };

@@ -277,3 +277,15 @@ export function restoreVersion(db: DB, id: string, index: number): EmailDraftRec
 export function deleteDraft(db: DB, id: string) {
   if (!db.prepare("DELETE FROM email_drafts WHERE id = ?").run(id).changes) throw new UserFacingError("That draft no longer exists.", 404, "not_found");
 }
+
+/**
+ * "Use my other account" for a new email: the draft now comes from that account. If a copy was already saved in the
+ * old account's Gmail Drafts, that copy is left alone (Nikki never deletes it) and the draft starts fresh in the new one.
+ */
+export function moveDraftAccount(db: DB, id: string, accountId: string): { keptGmailCopy: boolean } {
+  const cur = row(db, id);
+  if (!cur) throw new UserFacingError("That draft no longer exists.", 404, "not_found");
+  if ((cur.kind ?? "reply") !== "new") throw new UserFacingError("A reply has to come from the account the email was sent to.", 409, "reply_account");
+  db.prepare("UPDATE email_drafts SET account_id = ?, from_email = ?, gmail_draft_id = NULL, gmail_message_id = NULL, gmail_saved_hash = NULL, gmail_saved_at = NULL, gmail_draft_url = NULL, updated_at = ? WHERE id = ?").run(accountId, fromEmail(db, accountId), clockIso(), id);
+  return { keptGmailCopy: !!cur.gmail_draft_id };
+}
