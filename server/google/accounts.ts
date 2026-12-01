@@ -6,7 +6,7 @@ import { deleteSecret, getSecret, putSecret, SecretUnavailableError } from "../s
 import { logActivity } from "../system/activity.js";
 import { notify } from "../system/notifications.js";
 import { getAccount, requireSpace, type ConnectedAccount } from "../system/spaces.js";
-import { endpoints, GOOGLE_SCOPES, googleSetup, SCOPE_CALENDAR_READ, SCOPE_GMAIL_COMPOSE, SCOPE_GMAIL_READ } from "./config.js";
+import { endpoints, GOOGLE_SCOPES, googleSetup, SCOPE_CALENDAR_EVENTS, SCOPE_CALENDAR_READ, SCOPE_GMAIL_COMPOSE, SCOPE_GMAIL_READ } from "./config.js";
 import { forgetMcpSessions, googleFetch, GoogleError } from "./mcp.js";
 import { recoveryStatus } from "./recovery.js";
 
@@ -21,8 +21,12 @@ import { recoveryStatus } from "./recovery.js";
  * (calendar events and email results in chat). The user's own Nikki records stay.
  */
 
-/** "gmail_drafts": you allowed Nikki to save drafts in this Gmail (never to send). */
-export type Service = "gmail" | "calendar" | "gmail_drafts";
+/**
+ * "gmail_drafts": you allowed Nikki to save drafts in this Gmail. Since Release 3 the same permission lets Nikki send
+ * an email you approved, one email per tap; Nikki never sends by itself.
+ * "calendar_edit": you allowed Nikki to add and change events in this Google Calendar, one change per tap.
+ */
+export type Service = "gmail" | "calendar" | "gmail_drafts" | "calendar_edit";
 
 export interface GoogleAccount extends ConnectedAccount {
   email: string | null;
@@ -216,7 +220,7 @@ const STATE_TTL_MS = 10 * 60_000;
  */
 export function startConnect(
   db: DB,
-  input: { accountId?: string; spaceId?: string; expectedEmail?: string; label?: string; drafts?: boolean },
+  input: { accountId?: string; spaceId?: string; expectedEmail?: string; label?: string; drafts?: boolean; calendarEdit?: boolean },
   sessionId: string | null,
 ): { url: string; accountId: string } | { url: null; accountId: string; needsSetup: true } {
   const rec = recoveryStatus(db);
@@ -264,7 +268,9 @@ export function startConnect(
   // Drafts permission only when you ask for it now, or this account already has it (a reconnect keeps what you allowed).
   const wantDrafts = input.drafts ?? acc.services.includes("gmail_drafts");
   if (input.drafts && acc.status !== "connected") throw new UserFacingError("Connect this account first, then allow drafts.", 409, "not_connected");
-  const scopes: string[] = [...GOOGLE_SCOPES, ...(wantDrafts ? [SCOPE_GMAIL_COMPOSE] : [])];
+  const wantCalendarEdit = input.calendarEdit ?? acc.services.includes("calendar_edit");
+  if (input.calendarEdit && acc.status !== "connected") throw new UserFacingError("Connect this account first, then allow calendar changes.", 409, "not_connected");
+  const scopes: string[] = [...GOOGLE_SCOPES, ...(wantDrafts ? [SCOPE_GMAIL_COMPOSE] : []), ...(wantCalendarEdit ? [SCOPE_CALENDAR_EVENTS] : [])];
   db.prepare("INSERT INTO oauth_states (state_hash, account_id, session_id, verifier, created_at, scopes) VALUES (?, ?, ?, ?, ?, ?)").run(hash(state), accountId, sessionId, sealedVerifier, clockIso(), scopes.join(" "));
 
   const params = new URLSearchParams({
@@ -280,7 +286,7 @@ export function startConnect(
     code_challenge_method: "S256",
   });
   if (acc.email) params.set("login_hint", acc.email);
-  logActivity(db, "user", wantDrafts ? "account.drafts_permission_started" : "account.connect_started", accountId, {}, acc.spaceId);
+  logActivity(db, "user", input.calendarEdit ? "account.calendar_edit_permission_started" : wantDrafts ? "account.drafts_permission_started" : "account.connect_started", accountId, {}, acc.spaceId);
   return { url: `${endpoints().authorize}?${params}`, accountId };
 }
 
@@ -301,7 +307,7 @@ async function revokeAtGoogle(token: string) {
   }
 }
 
-export type CallbackResult = { ok: true; accountId: string; drafts?: "allowed" | "declined" } | { ok: false; reason: string; message: string; accountId?: string };
+export type CallbackResult = { ok: true; accountId: string; drafts?: "allowed" | "declined"; calendarEdit?: "allowed" | "declined" } | { ok: false; reason: string; message: string; accountId?: string };
 
 function sessionStillValid(db: DB, sessionId: string | null) {
   if (!sessionId) return true; // local mode (no password)
@@ -381,10 +387,11 @@ export async function finishConnect(db: DB, q: { code?: string; state?: string; 
   if (granted.includes(SCOPE_CALENDAR_READ)) services.push("calendar");
   const asked = (row.scopes || GOOGLE_SCOPES.join(" ")).split(/\s+/).filter(Boolean);
   if (granted.includes(SCOPE_GMAIL_COMPOSE) && asked.includes(SCOPE_GMAIL_COMPOSE) && services.includes("gmail")) services.push("gmail_drafts");
+  if (granted.includes(SCOPE_CALENDAR_EVENTS) && asked.includes(SCOPE_CALENDAR_EVENTS) && services.includes("calendar")) services.push("calendar_edit");
   if (!services.length) return reject("no_scopes", "Neither Gmail nor Calendar was allowed on Google's screen, so there was nothing to connect. Start again and tick both boxes.");
   if (!refresh) return reject("no_refresh", "Google didn't give Nikki lasting access. Start again; if it keeps happening, remove Nikki under myaccount.google.com → Security → Third-party connections, then reconnect.");
   // Drafts permission you gave before but didn't ask for this time is tolerated and left unused (Nikki won't save drafts).
-  const unexpected = granted.filter((s) => !asked.includes(s) && s !== SCOPE_GMAIL_COMPOSE && !/^https:\/\/www\.googleapis\.com\/auth\/userinfo\.(email|profile)$/.test(s));
+  const unexpected = granted.filter((s) => !asked.includes(s) && s !== SCOPE_GMAIL_COMPOSE && s !== SCOPE_CALENDAR_EVENTS && !/^https:\/\/www\.googleapis\.com\/auth\/userinfo\.(email|profile)$/.test(s));
   if (unexpected.length) return reject("extra_scopes", "Google granted more access than Nikki asked for, so Nikki cancelled it to be safe. Start again.");
 
   try {
@@ -400,8 +407,14 @@ export async function finishConnect(db: DB, q: { code?: string; state?: string; 
   ).run(`account:${accountId}`, JSON.stringify(granted), email, String(claims.name ?? "").slice(0, 80) || null, sub, JSON.stringify(services), now, now, accountId);
   tokens.set(accountId, { token: access, exp: currentInstant().getTime() + Math.max(60, Number(tok.expires_in ?? 3600) - 60) * 1000 });
   logActivity(db, "user", acc.status === "needs_reconnect" || prevSub ? "account.reconnected" : "account.connected", accountId, { count: services.length }, acc.spaceId);
+  if (asked.includes(SCOPE_CALENDAR_EVENTS)) logActivity(db, "user", services.includes("calendar_edit") ? "account.calendar_edit_allowed" : "account.calendar_edit_declined", accountId, {}, acc.spaceId);
   if (asked.includes(SCOPE_GMAIL_COMPOSE)) logActivity(db, "user", services.includes("gmail_drafts") ? "account.drafts_allowed" : "account.drafts_declined", accountId, {}, acc.spaceId);
-  return { ok: true, accountId, ...(asked.includes(SCOPE_GMAIL_COMPOSE) ? { drafts: services.includes("gmail_drafts") ? ("allowed" as const) : ("declined" as const) } : {}) };
+  return {
+    ok: true,
+    accountId,
+    ...(asked.includes(SCOPE_GMAIL_COMPOSE) ? { drafts: services.includes("gmail_drafts") ? ("allowed" as const) : ("declined" as const) } : {}),
+    ...(asked.includes(SCOPE_CALENDAR_EVENTS) ? { calendarEdit: services.includes("calendar_edit") ? ("allowed" as const) : ("declined" as const) } : {}),
+  };
 }
 
 // ---------- access tokens ----------

@@ -56,6 +56,9 @@ import type { Viewer } from "./timer.js";
 export { UserFacingError } from "./errors.js";
 import { answerIntent, briefingIntent, composeAnswer, detectIntent, pickAccounts, plainAsk } from "./google/chat.js";
 import { applyProposal, HANDLING, understandHandling, type Proposal as HandlingProposal } from "./handling.js";
+import { calendarChangeAnswer } from "./google/calendarChat.js";
+import { editableAccounts, rememberAccount } from "./google/calendarWrite.js";
+import { approveAction, executeAction, getAction, rejectAction } from "./system/actions.js";
 import { usableAccounts } from "./google/accounts.js";
 import { needsUnderstanding, understandMessage } from "./understand.js";
 import { statusAnswer } from "./actionStatus.js";
@@ -437,6 +440,53 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
       const message = addMessage(db, { role: "assistant", text, meta: { kind: input.kind, understood: "preference_change" } as ChatMessage["meta"] });
       return { message, proposal: null };
     }
+    // A calendar change Nikki showed ("Add “Dinner” … Shall I go ahead?"): your yes approves exactly that change.
+    const calOffer = (lastNikki?.meta as { calendarAction?: { id: string; paramsHash: string; consequential?: boolean } } | undefined)?.calendarAction;
+    const NO = /^\s*(no|nope|don'?t|not now|leave it)\b/i;
+    if (calOffer && (CONFIRM_WORDS.test(input.text) || /^\s*yes,? (?:add|change|cancel|move) it\s*$/i.test(input.text) || NO.test(input.text))) {
+      const yes = !NO.test(input.text);
+      let text: string;
+      let meta: Record<string, unknown> = { kind: input.kind, understood: "action_request" };
+      const a = getAction(db, calOffer.id);
+      if (!a) text = "That change is no longer there. Ask me again.";
+      else if (!yes) {
+        if (a.status === "pending") rejectAction(db, a.id);
+        text = "OK, I've left your calendar as it is.";
+      } else if (calOffer.consequential) text = "This one emails other people, so please tap “Yes, send the invitation” on the card above (it may ask for your password).";
+      else {
+        try {
+          let done = a.status === "pending" ? approveAction(db, a.id, calOffer.paramsHash, null) : a;
+          if (done.status === "approved") done = await executeAction(db, done.id);
+          const r = (done.result ?? {}) as { verified?: boolean; note?: string; already?: boolean; link?: string | null; approval?: unknown };
+          if (done.status === "succeeded") text = r.already ? "It was already in your Google Calendar, so I didn't add it again." : r.verified ? `Done, and checked in Google Calendar: ${done.title.replace(/^(\w)/, (m) => m.toLowerCase())}.` : `Sent to Google, but I couldn't confirm it afterwards. ${r.note ?? "Please check Google Calendar."}`;
+          else if (done.status === "waiting") {
+            text = "Google wants your OK first. Answer Google's question below and it's done.";
+            meta = { ...meta, google: { kind: "approval", approval: r.approval, actionId: done.id } };
+          } else text = `That didn't work: ${done.error ?? "Google refused"}. Nothing was changed.`;
+        } catch (e) {
+          text = e instanceof UserFacingError ? `I couldn't do that: ${e.message}` : "I couldn't do that. Nothing was changed.";
+        }
+      }
+      addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+      const message = addMessage(db, { role: "assistant", text, meta: meta as ChatMessage["meta"] });
+      return { message, proposal: null };
+    }
+    // "Which calendar should it go in?" -> "In Personal": remembered, then the original request continues.
+    const calAsk = (lastNikki?.meta as { calendarAccountFor?: string } | undefined)?.calendarAccountFor;
+    const said = input.text.toLowerCase();
+    const chosenCal = calAsk ? editableAccounts(db).find((a) => (a.email && said.includes(a.email.toLowerCase())) || (a.label && said.includes(a.label.toLowerCase()))) : undefined;
+    if (calAsk && chosenCal) {
+      rememberAccount(db, chosenCal.id);
+      inFlight.add(ws);
+      try {
+        const r = await calendarChangeAnswer(db, calAsk, input.timezone);
+        addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+        const message = addMessage(db, { role: "assistant", text: r.text, meta: { kind: input.kind, ...r.meta } as ChatMessage["meta"] });
+        return { message, proposal: null };
+      } finally {
+        inFlight.delete(ws);
+      }
+    }
     // Ongoing help Nikki offered to set up ("A briefing every weekday at 8 AM?") starts only on your yes.
     const handlingOffer = (lastNikki?.meta as { handlingProposal?: HandlingProposal } | undefined)?.handlingProposal;
     if (handlingOffer && (CONFIRM_WORDS.test(input.text) || /^\s*yes,? (?:set it up|track it|save it|change it)\s*$/i.test(input.text) || /^\s*(no|nope|don'?t|cancel|not now)\b/i.test(input.text))) {
@@ -504,6 +554,16 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
           const answer = await composeAnswer(db, route, input.timezone);
           addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
           const message = addMessage(db, { role: "assistant", text: answer.text, meta: { kind: input.kind, ...answer.meta, understood: route.category } as ChatMessage["meta"] });
+          return { message, proposal: null };
+        } finally {
+          inFlight.delete(ws);
+        }
+      } else if (route?.route === "calendar_change") {
+        inFlight.add(ws);
+        try {
+          const r = await calendarChangeAnswer(db, input.text, input.timezone);
+          addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+          const message = addMessage(db, { role: "assistant", text: r.text, meta: { kind: input.kind, ...r.meta } as ChatMessage["meta"] });
           return { message, proposal: null };
         } finally {
           inFlight.delete(ws);

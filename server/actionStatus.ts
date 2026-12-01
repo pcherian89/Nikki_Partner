@@ -1,3 +1,4 @@
+import { calendarChangeStatus, editableAccounts } from "./google/calendarWrite.js";
 import type { DB } from "./db.js";
 import { addDays, localNow } from "./time.js";
 
@@ -131,9 +132,15 @@ const describe = (i: StatusItem) => `${i.title}${i.when ? ` (${i.when})` : ""}: 
 
 /** The reply to "did you add/save/set …?". */
 export function statusAnswer(db: DB, subject: string, tz: string, aboutCalendar: boolean): { text: string; meta: Record<string, unknown> } {
+  // Release 3: a Google Calendar change Nikki proposed or made is answered from its action record first.
+  if (aboutCalendar) {
+    const done = calendarChangeStatus(db, subject);
+    if (done) return { text: done, meta: { google: { kind: "status" }, status: { subject: subject.trim() || "that", items: [] } } };
+  }
   const items = findStatus(db, subject, tz);
   const what = subject.trim() || "that";
-  const calNote = "I can't add events to Google Calendar yet; I can save it in Nikki's calendar, or as a reminder.";
+  const canEdit = editableAccounts(db).length > 0;
+  const calNote = canEdit ? "Want me to add it to Google Calendar? Tell me the day and time." : "I can't add events to Google Calendar until you allow calendar changes (Context → Accounts); I can save it in Nikki's calendar, or as a reminder.";
   const madeByNikki = items.filter((i) => i.kind !== "google_event" && i.kind !== "ical_event");
   let text: string;
   if (!items.length) {
@@ -161,6 +168,6 @@ export function statusAnswer(db: DB, subject: string, tz: string, aboutCalendar:
     const tail = aboutCalendar && !items.some((i) => i.kind === "google_event") ? `\n\n${calNote}` : "";
     text = `${head}\n${lines}${tail}`;
   }
-  const quickReplies = !items.length && aboutCalendar ? ["Save it in Nikki's calendar", "Set a reminder instead"] : [];
+  const quickReplies = !items.length && aboutCalendar && !canEdit ? ["Save it in Nikki's calendar", "Set a reminder instead"] : [];
   return { text, meta: { google: { kind: "status" }, status: { subject: what, items }, ...(quickReplies.length ? { quickReplies } : {}) } };
 }

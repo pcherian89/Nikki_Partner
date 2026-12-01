@@ -175,7 +175,8 @@ test("budget scope: $5 a month for all AI, $0.25 a day for agents; counting star
 });
 
 test("only agents can put items in the inbox: chat requests are confirmed in chat, never approved twice", () => {
-  // Code check: proposeAction is used by the agent tool gateway only, not by chat, commands or the planner.
+  // Code check: proposeAction is used by the agent tool gateway and by Google changes (Release 3: a calendar change or an
+  // email send is one action with exact-parameter approval and duplicate protection), not by commands or the planner.
   const dir = path.join(import.meta.dirname, "..");
   const users: string[] = [];
   const walk = (d: string) => {
@@ -186,7 +187,7 @@ test("only agents can put items in the inbox: chat requests are confirmed in cha
     }
   };
   walk(dir);
-  assert.deepEqual(users.sort(), ["agents/tools.ts", "system/actions.ts"]);
+  assert.deepEqual(users.sort(), ["agents/tools.ts", "google/calendarWrite.ts", "system/actions.ts"]);
 });
 
 test("the test-notification button is gone from the server", async () => {

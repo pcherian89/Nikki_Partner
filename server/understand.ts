@@ -56,7 +56,8 @@ export type Route =
   | { route: "reply"; text: string; category: Category; notice?: boolean } // a clarifying question, or an honest "I can't do that yet"
   | { route: "planner"; note?: string; category: Category }
   | { route: "pref"; kind: "important" | "ignore" | "topic"; value: string; category: Category }
-  | { route: "compose"; to: string; about: string; account?: string; category: Category };
+  | { route: "compose"; to: string; about: string; account?: string; category: Category }
+  | { route: "calendar_change"; category: Category };
 
 const EMAILISH = /\b(e-?mails?|mails?|inbox|gmail|messages?|newsletters?|repl(?:y|ied|ies)|respond(?:ed)?|wrote|written|sent me|unread|senders?|subject|attachments?|drafts?|forward|cc|bcc)\b/i;
 const CALENDARISH = /\b(calendar|diary|schedule[ds]?|meetings?|events?|appointments?|agenda|invites?|invitations?|busy|booked|free|available|availability|what(?:'s| is)? on|whats on)\b/i;
@@ -66,6 +67,7 @@ const STATUSISH = /\b(?:is|was|are|were)\s+(?:the|my|it|that|this|those|these)\b
 const PREFISH = /\b(prioriti[sz]e|deprioriti[sz]e|ignore|(?:is|are) (?:important|a priority)|alert me (?:about|when)|watch (?:for|out for))\b/i;
 /** "Write another version", "give me an alternative": a second draft instead of revising the first. */
 const ANOTHER = /\b(another|second|alternative|different) (version|draft|option|reply)\b|\balternative\b/i;
+const CHANGEISH = /\b(?:add|put|schedule|book|block(?: out)?|move|reschedule|push|shift|bring (?:it )?forward|cancel|find (?:me )?(?:an?|some|\d+) (?:hour|hours|minutes|time|slot))\b[\s\S]{0,80}\b(?:today|tonight|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun|next week|this week|morning|afternoon|evening|\d{1,2}(?::\d{2})?\s*(?:am|pm)|at \d{1,2}|\d{1,2}(?:st|nd|rd|th)|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b|\b(?:move|reschedule|cancel|push) (?:it|that|this|the (?:meeting|call|appointment|event|dinner|lunch))\b/i;
 const FOLLOW_UP = /\b(it|that|this|those|these|them|one|first|second|third|fourth|fifth|last|latest|top|full|actual|whole|original|say|says|said|mean|about|open|show|read|summari[sz]e|explain|same|instead|again|shorter|longer|warmer|move|change)\b/i;
 
 /** True when a message should be understood before it is answered (cheap: only messages that touch these areas). */
@@ -73,6 +75,9 @@ export function needsUnderstanding(db: DB, raw: string): boolean {
   const text = plainAsk(raw);
   if (text.length > 400) return false;
   if (EMAILISH.test(text) || CALENDARISH.test(text) || STATUSISH.test(text) || PREFISH.test(text)) return true;
+  // "Add dinner tomorrow at 7", "move it to Friday", "find an hour for Revivo work": calendar changes, once you
+  // allowed them for an account. (Reminders and tasks still go straight to the planner.)
+  if (CHANGEISH.test(text) && !/\b(remind|reminder|task|to-?do)\b/i.test(text) && usableAccounts(db, "calendar").some((a) => a.services.includes("calendar_edit"))) return true;
   if (!FOLLOW_UP.test(text) || text.length > 160) return false;
   const last = recentMessages(db, 2).filter((m) => m.role === "assistant").at(-1);
   const g = (last?.meta as { google?: { kind?: string } } | undefined)?.google;
@@ -118,7 +123,7 @@ export const SCHEMA = {
 
 export function systemPrompt(today: string, names: string[], gmail: boolean, calendar: boolean): string {
   return `You read ONE chat message to Nikki, a personal assistant, and decide what the user means. You never act; the app does.
-Today is ${today} (${weekdayOf(today)}). Gmail: ${gmail ? "connected (read-only)" : "not connected"}. Google Calendar: ${calendar ? "connected (read-only)" : "not connected"}.
+Today is ${today} (${weekdayOf(today)}). Gmail: ${gmail ? "connected" : "not connected"}. Google Calendar: ${calendar ? "connected" : "not connected"}.
 
 First choose "category", what kind of message it is: information (asks for facts), search, explanation, analysis, summary, briefing, action_request (asks Nikki to DO something), action_status (asks WHETHER something was done: "did you add it?", "have you set the reminder?", "is it in my calendar?"), follow_up, correction, clarification, draft_creation, draft_change, planning, scheduling, preference_change, memory, delegation, cancellation, unsupported.
 A question can be a request: "can you add this?" asks Nikki to add it (action_request), not whether it is possible.
@@ -131,7 +136,7 @@ Then choose "action":
 - "email_list": show emails matching a Gmail search. "email_explain": read ONE email and explain it. "email_open": show ONE email word for word. "email_draft": write a reply to ONE email for the user to send themselves (put what they want to say in "instruction").
 - "calendar": what is on the calendar between "from" and "to" (YYYY-MM-DD). "free": whether the user is free on day "from" between "start" and "end" (HH:MM, 24-hour; morning 08:00-12:00, afternoon 12:00-17:00, evening 17:00-21:00, otherwise the working day 09:00-18:00).
 - "status": the user asks whether Nikki did something (added, saved, set, booked, reminded, drafted, sent). Put WHAT it is about in "subject", resolved from the recent chat when they say "it"/"this"/"that" (e.g. "dinner invite from Nivedita"), a few plain words.
-- "calendar_add": the user wants an event, meeting or appointment added to or changed in their calendar ("add dinner tomorrow at 7", "put the call on Friday", "move it to Monday").
+- "calendar_add": the user wants an event, meeting or appointment added to, changed in, moved in or cancelled from their calendar, or a free slot found and booked ("add dinner tomorrow at 7", "put the call on Friday", "move that meeting to Friday", "cancel the appointment we discussed", "find an hour for Revivo work tomorrow", "block 2 hours on Thursday for the proposal"). Not for "remind me…" or "add a task…" (those are "planner").
 - "email_pref": the user tells Nikki how to treat email from now on: a sender that matters ("prioritise emails from Asha", "the bank is important"): prefKind "important"; a sender to ignore ("ignore newsletters from Medium"): "ignore"; a topic to watch for ("alert me about booking enquiries"): "topic". Put the sender's name, email address or @domain, or the topic, in "prefValue" (a few words).
 - "clarify": the message is about email or the calendar but too unclear to act on, and guessing could do the wrong thing. Put ONE short question in "reply".
 - "unsupported": they ask Nikki to send, forward, delete, archive or label email, or to change something outside Nikki that it cannot change. Put a short plain reason in "reply".
@@ -158,14 +163,14 @@ export async function understandMessage(db: DB, text: string, today: string): Pr
   try {
     const r = await p.generate({ system: systemPrompt(today, names, gmail.length > 0, cal.length > 0), messages: [{ role: "user", content: user }], schema: SCHEMA as unknown as Record<string, unknown>, workflow: WORKFLOW, model: config.understandModel });
     const o = JSON.parse(r.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, "")) as Record<string, unknown>;
-    return toRoute(o, { today, text, shownCount: shown.length, multiAccount: gmail.length > 1, gmail: gmail.length > 0 });
+    return toRoute(o, { today, text, shownCount: shown.length, multiAccount: gmail.length > 1, gmail: gmail.length > 0, calendarEdit: cal.some((a) => a.services.includes("calendar_edit")) });
   } catch (e) {
     return null;
   }
 }
 
 /** Turns the AI's answer into something the app can do, checking every field (the AI's output is never trusted as is). */
-export function toRoute(o: Record<string, unknown>, c: { today: string; text: string; shownCount: number; multiAccount: boolean; gmail: boolean }): Route | null {
+export function toRoute(o: Record<string, unknown>, c: { today: string; text: string; shownCount: number; multiAccount: boolean; gmail: boolean; calendarEdit?: boolean }): Route | null {
   const category = (CATEGORIES as readonly string[]).includes(String(o.category)) ? (o.category as Category) : "information";
   const action = String(o.action);
   const label = one(o.label, 80);
@@ -212,7 +217,7 @@ export function toRoute(o: Record<string, unknown>, c: { today: string; text: st
     return answer({ kind: "free", date, start, end, label: label || "That time" });
   }
   if (action === "status") return { route: "status", subject: one(o.subject, 120) || c.text.slice(0, 120), calendar: CALENDARISH.test(`${o.subject} ${c.text}`), category: "action_status" };
-  if (action === "calendar_add") return { route: "planner", note: CALENDAR_ADD_NOTE, category };
+  if (action === "calendar_add") return c.calendarEdit ? { route: "calendar_change", category } : { route: "planner", note: CALENDAR_ADD_NOTE, category };
   if (action === "email_pref") {
     const kind = ["important", "ignore", "topic"].includes(String(o.prefKind)) ? (o.prefKind as "important" | "ignore" | "topic") : null;
     const value = one(o.prefValue, 80).replace(/^from:\s*/i, "");

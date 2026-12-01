@@ -28,6 +28,12 @@ export const SCOPE_CALENDAR_READ = "https://www.googleapis.com/auth/calendar.rea
  * forward tools are refused in code (mcp.ts), and drafts can only be created, updated and read back.
  */
 export const SCOPE_GMAIL_COMPOSE = "https://www.googleapis.com/auth/gmail.compose";
+/**
+ * Release 3: add, move, change and cancel calendar events, asked for per account and only when you choose it.
+ * calendar.events is the narrowest scope Google documents for create_event, update_event and delete_event (it can't
+ * change calendar settings or sharing). Every change still needs your tap on the exact event first.
+ */
+export const SCOPE_CALENDAR_EVENTS = "https://www.googleapis.com/auth/calendar.events";
 
 /** Google's endpoints. Overridable only in tests (GOOGLE_TEST_BASE) so tests never reach Google. */
 // Never on a hosted deployment (Railway or PUBLIC_DEPLOYMENT), whatever else is set: production only talks to Google.
@@ -45,6 +51,9 @@ export const endpoints = () => {
     // Still read-only: Nikki's sign-in only has gmail.readonly, and only read tools can be called.
     gmailMcp: t ? `${t}/gmail/mcp/v1` : "https://gmailmcp.googleapis.com/mcp/v1",
     calendarMcp: t ? `${t}/calendar/mcp/v1self` : "https://calendarmcp.googleapis.com/mcp/v1self",
+    // Changing events goes to the main endpoint: it supports Google's approval questions, and it is the only one with
+    // delete_event. Reads stay on v1self as before.
+    calendarMcpFull: t ? `${t}/calendar/mcp/v1` : "https://calendarmcp.googleapis.com/mcp/v1",
   };
 };
 

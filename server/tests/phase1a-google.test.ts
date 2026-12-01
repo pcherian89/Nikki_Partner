@@ -810,7 +810,7 @@ test("Stage 1B: explains an email or drafts a reply only when asked, treats the 
     assert.equal(sm.meta.google.kind, "status", sm.text);
     assert.equal(sm.meta.understood, "action_status");
     assert.match(sm.text, /haven't added anything about "dinner invite"/);
-    assert.match(sm.text, /can't add events to Google Calendar yet/);
+    assert.match(sm.text, /can.t add events to Google Calendar until you allow calendar changes/);
     const { createMeeting } = await import("../db.js");
     const { localNow, addDays } = await import("../time.js");
     createMeeting(db(), { date: addDays(localNow("Asia/Kolkata").date, 1), title: "Dinner with Nivi", start: "19:00", end: "21:00" });
@@ -1054,7 +1054,7 @@ test("Save to Gmail Drafts: only after you allow it per account, never sends, an
   try {
     const cb = await api("GET", `/oauth/google/callback?code=4/abc&state=${encodeURIComponent(u.searchParams.get("state")!)}`);
     assert.match(cb.json, /google=drafts/);
-    assert.match(cb.json, /never sends/);
+    assert.match(cb.json, /send an email only when you tap Send/);
     assert.deepEqual(accounts.googleAccount(db(), accountId)!.services, ["gmail", "calendar", "gmail_drafts"]);
 
     // First save creates the Gmail draft from the draft's own account, with plain addresses.
