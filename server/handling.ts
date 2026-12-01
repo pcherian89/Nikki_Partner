@@ -155,7 +155,7 @@ export function describe(kind: Kind, c: Responsibility["config"], until: string 
 
 /** Messages that set up, change or ask about ongoing work. Checked before anything else in chat. */
 export const HANDLING =
-  /\b(?:every|each)\s+(?:day|morning|evening|weekday|week ?day|working day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri)\b|\bon weekdays\b|\b(?:daily|weekday|scheduled)\s+briefings?\b|\b(?:tell|let) me know (?:when|if|once)\b|\btell me when\b|\bnotify me (?:when|if|once|immediately|right away|straight away|about)\b|\balert me (?:when|if)\b|\bremind me if\b|\bif i (?:haven'?t|have not|don'?t) (?:replied|responded|answered)\b|\bowes? me\b|\bi (?:promised|owe|committed)\b|\b(?:no|don'?t send(?: me)?|stop|pause|mute)\s+(?:any\s+)?(?:routine\s+)?(?:notifications|alerts|pings)\b|\bleave me alone on\b|\b(?:pause|resume|restart|stop|cancel|remove|turn off|switch off|delete)\s+(?:the |my |that |watching )?[\w\s'-]{0,30}?(?:briefing|watch|follow.?up|prep|commitment|rule)s?\b|\b(?:change|move|make|switch|shift|reschedule|update|push|bring)\s+(?:the |my |that |this )?[\w\s'-]{0,30}?briefings?\b|\bstop watching\b|\bwhat (?:are|is) (?:you|nikki) (?:handling|watching|tracking|keeping an eye on|doing for me)\b|\b(?:before|ahead of) (?:each|every|my) meetings?\b/i;
+  /\b(?:every|each)\s+(?:day|morning|evening|weekday|week ?day|working day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri)\b|\bon weekdays\b|\b(?:daily|weekday|scheduled)\s+briefings?\b|\b(?:tell|let) me know (?:when|if|once)\b|\btell me when\b|\bnotify me (?:when|if|once|immediately|right away|straight away|about)\b|\balert me (?:when|if)\b|\bremind me if\b|\bif i (?:haven'?t|have not|don'?t) (?:replied|responded|answered)\b|\bowes? me\b|\bi (?:promised|owe|committed)\b|\b(?:no|don'?t send(?: me)?|stop|pause|mute)\s+(?:any\s+)?(?:routine\s+)?(?:notifications|alerts|pings)\b|\bleave me alone on\b|\b(?:pause|resume|restart|stop|cancel|remove|turn off|switch off|delete)\s+(?:the |my |that |watching )?[\w\s'.:-]{0,30}?(?:briefing|watch|follow.?up|prep|commitment|rule)s?\b|\b(?:change|move|make|switch|shift|reschedule|update|push|bring)\s+(?:the |my |that |this )?[\w\s'.:-]{0,30}?briefings?\b|\bstop watching\b|\bwhat (?:are|is) (?:you|nikki) (?:handling|watching|tracking|keeping an eye on|doing for me)\b|\b(?:before|ahead of) (?:each|every|my) meetings?\b/i;
 const LIST = /\bwhat (?:are|is) (?:you|nikki) (?:handling|watching|tracking|keeping an eye on|doing for me)\b|\b(?:show|list) (?:me )?(?:what you'?re handling|my (?:responsibilities|commitments|follow.?ups))\b/i;
 
 export type Proposal =
@@ -287,10 +287,22 @@ export async function understandHandling(db: DB, text: string, tz: string): Prom
   if (intent === "pause" || intent === "resume" || intent === "remove") {
     const target = str(o.target, 80).toLowerCase();
     const words = target.split(/\W+/).filter((w) => w.length > 2 && !["the", "my", "that", "this", "watching", "please"].includes(w));
+    // A time in the words ("the 1:15 briefing", "8 am") picks the briefing at that time.
+    const tm = target.match(/\b(\d{1,2})(?:[:.](\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?(?=\s|$)/);
+    const atTime = (r: Responsibility) => {
+      if (!tm || r.kind !== "briefing") return false;
+      const [h, m] = (r.config as BriefingConfig).time.split(":").map(Number);
+      const th = Number(tm[1]);
+      const tmin = Number(tm[2] ?? 0);
+      const pm = tm[3] ? /^p/.test(tm[3]) : null;
+      return tmin === m && (pm === null ? th % 12 === h % 12 : (th % 12) + (pm ? 12 : 0) === h);
+    };
     const score = (t: string) => words.filter((w) => t.toLowerCase().includes(w)).length;
     const pool = items.filter((r) => (intent === "resume" ? r.status === "paused" : r.status === "active" || intent === "remove"));
-    const best = pool.map((r) => ({ r, n: score(r.title) })).sort((a, b) => b.n - a.n)[0];
-    const pick = best && (best.n > 0 || pool.length === 1) ? best.r : null;
+    const ranked = pool.map((r) => ({ r, n: score(r.title) + (atTime(r) ? 3 : 0) })).sort((a, b) => b.n - a.n);
+    const best = ranked[0];
+    const tie = ranked.length > 1 && ranked[1].n === best.n;
+    const pick = best && ((best.n > 0 && !tie) || pool.length === 1) ? best.r : null;
     if (pick) {
       changeResponsibility(db, pick.id, intent);
       return { kind: "done", text: `${intent === "pause" ? "Paused" : intent === "resume" ? "Resumed" : "Stopped"}: ${pick.title}.${intent === "pause" ? " Say “resume it” when you want it back." : ""} You can see everything under Context → What Nikki is handling.` };
