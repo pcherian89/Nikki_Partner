@@ -79,6 +79,7 @@ import { loadInlineScriptHashes, sameOriginOnly, securityHeaders } from "./secur
 import { systemRouter } from "./system/routes.js";
 import { handlingRouter } from "./handlingRoutes.js";
 import { bootstrapSystem } from "./system/bootstrap.js";
+import { logActivity } from "./system/activity.js";
 import { startJobRunner, stopJobRunner } from "./system/jobs.js";
 
 export const app = express();
@@ -154,7 +155,14 @@ function parse<T extends z.ZodTypeAny>(schema: T, body: unknown): z.infer<T> {
 
 // ---------- routes ----------
 
+// Railway's health check: the server answers and the database can be read. No personal data in the answer.
 app.get("/api/health", (_req, res) => {
+  try {
+    getDb("personal").prepare("SELECT 1").get();
+  } catch (e) {
+    console.error(`[health] database check failed: ${(e as Error).message}`);
+    return res.status(503).json({ ok: false, problem: "database" });
+  }
   res.json({ ok: true, liveAvailable: getProvider() !== null, model: getProvider() ? config.model : null });
 });
 
@@ -976,6 +984,21 @@ if (isMain) {
   process.on("exit", (code) => {
     if (code !== 0) console.error(`Nikki stopped with exit code ${code}.`);
   });
+  // A promise nobody waited for that fails is logged with its cause, and Nikki keeps running (each background task
+  // already handles its own errors; this is the safety net). A truly unexpected error is a real crash: it is logged,
+  // the databases are closed cleanly, and Nikki exits with code 1 so Railway restarts it and reports it.
+  process.on("unhandledRejection", (reason) => {
+    console.error(`[error] unhandled promise rejection: ${(reason as Error)?.stack ?? String(reason)}`);
+  });
+  process.on("uncaughtException", (err) => {
+    console.error(`[crash] uncaught exception: ${err?.stack ?? String(err)}`);
+    try {
+      closeAll();
+    } catch {
+      /* already closing */
+    }
+    process.exit(1);
+  });
 }
 if (isMain && config.publicDeployment && config.appPassword.length < 10) {
   console.error(
@@ -986,6 +1009,22 @@ if (isMain && config.publicDeployment && config.appPassword.length < 10) {
 
 if (isMain) {
   for (const ws of ["personal", "demo"] as const) recoverRequests(getDb(ws));
+  // Restart evidence: "running" is written at start and "stopped" after a clean shutdown, so a start that finds
+  // "running" knows the previous run ended without one (a real crash, out of memory, or a forced stop).
+  {
+    const pdb = getDb("personal");
+    let prev: { state: string; at: string } | null = null;
+    try {
+      prev = JSON.parse(getSetting(pdb, "run_state") ?? "null");
+    } catch {
+      prev = null;
+    }
+    if (prev?.state === "running") {
+      console.error(`[startup] the previous run (started ${prev.at}) ended without a clean shutdown; interrupted work is being recovered.`);
+      logActivity(pdb, "system", "server.unclean_restart", null, { since: prev.at });
+    } else if (prev?.state === "stopped") console.log(`[startup] previous run shut down cleanly at ${prev.at}.`);
+    setSetting(pdb, "run_state", JSON.stringify({ state: "running", at: new Date().toISOString() }));
+  }
   // Phase 0: spaces, sealing stored secrets, recovering interrupted jobs/actions, built-in jobs.
   await bootstrapSystem(getDb("personal"));
   startJobRunner(() => getDb("personal"));
@@ -1024,12 +1063,24 @@ if (isMain) {
     );
     if (config.appPassword) console.log("  Password protection: ON (per-device sessions)");
   });
-  // Graceful shutdown on redeploy: stop taking requests, let running jobs finish (up to 10 s), close the databases.
+  // Graceful shutdown on redeploy: stop taking requests, let running jobs finish (up to 10 s), record a clean stop,
+  // close the databases (writing everything into the main file), exit 0. A hard limit makes sure it never hangs.
   const shutdown = async (sig: string) => {
     console.log(`[server] ${sig}: shutting down…`);
+    setTimeout(() => {
+      console.error("[server] shutdown took too long; stopping now.");
+      process.exit(1);
+    }, 15_000).unref();
     server.close();
+    server.closeIdleConnections?.();
     await stopJobRunner();
+    try {
+      setSetting(getDb("personal"), "run_state", JSON.stringify({ state: "stopped", at: new Date().toISOString() }));
+    } catch {
+      /* the database may already be closed */
+    }
     closeAll();
+    console.log("[server] shut down cleanly.");
     process.exit(0);
   };
   process.once("SIGTERM", () => void shutdown("SIGTERM"));
