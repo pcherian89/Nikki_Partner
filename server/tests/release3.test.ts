@@ -338,6 +338,10 @@ test("checking the AI's reading: past times, missing times, invented guests and 
   assert.match(planChange(db(), { op: "create", summary: "Lunch", date: "2026-12-01", start: "09:00" }, c).text, /already passed/);
   assert.match(planChange(db(), { op: "create", summary: "Lunch", date: "2026-12-02", start: "" }, c).text, /What time is “Lunch”/);
   assert.match(planChange(db(), { op: "update", event: 99, date: "2026-12-04" }, c).text, /Which event should I change/);
+  const series = [{ n: 1, meetingId: "m1", accountId, calendarId: "pothen.test@gmail.com", eventId: "evGym", title: "Gym", date: "2026-12-04", start: "07:00", end: "08:00", allDay: false, repeats: true }];
+  const rs = planChange(db(), { op: "update", event: 1, date: "2026-12-05" }, { ...c, events: series });
+  assert.match(rs.text, /“Gym” repeats .*change it in Google Calendar.*Nothing was changed/);
+  assert.equal((rs.meta as any).calendarAction, undefined, "no change offered for a whole series");
   const r = planChange(db(), { op: "create", summary: "Coffee", date: "2026-12-07", start: "10:00", minutes: 30, guests: ["Asha", "asha@example.com"] }, c);
   assert.match(r.text, /with asha@example\.com \(Google emails them an invitation\)/, "only a real address, never a name turned into one");
   assert.equal((r.meta as any).calendarAction.consequential, true, "inviting people needs the stronger approval");

@@ -41,7 +41,7 @@ const SCHEMA = {
   },
 };
 
-type Listed = { n: number; meetingId: string; accountId: string; calendarId: string; eventId: string; title: string; date: string; start: string | null; end: string | null; allDay: boolean };
+type Listed = { n: number; meetingId: string; accountId: string; calendarId: string; eventId: string; title: string; date: string; start: string | null; end: string | null; allDay: boolean; repeats?: boolean };
 
 /** Upcoming Google events (yesterday to six weeks ahead) that the AI can point at by number. */
 function listedEvents(db: DB, today: string): Listed[] {
@@ -57,6 +57,10 @@ function listedEvents(db: DB, today: string): Listed[] {
     const g = byMeeting.get(m.id);
     if (g) out.push({ n: 0, meetingId: m.id, accountId: g.account_id, calendarId: g.calendar_id, eventId: g.event_id, title: m.title, date: m.date, start: null, end: null, allDay: true });
   }
+  // One Google event shown on several days is a repeating (or multi-day) event: changing it would change every day.
+  const count = new Map<string, number>();
+  for (const r of ids) count.set(`${r.account_id}|${r.event_id}`, (count.get(`${r.account_id}|${r.event_id}`) ?? 0) + 1);
+  for (const e of out) e.repeats = (count.get(`${e.accountId}|${e.eventId}`) ?? 0) > 1;
   out.sort((a, b) => (a.date + (a.start ?? "")).localeCompare(b.date + (b.start ?? "")));
   return out.slice(0, 120).map((e, i) => ({ ...e, n: i + 1 }));
 }
@@ -160,6 +164,8 @@ export function planChange(db: DB, o: Record<string, unknown>, c: { tz: string; 
     const n = Number(o.event);
     const ev = c.events.find((e) => e.n === n);
     if (!ev) return ask(op === "delete" ? "Which event should I cancel? Tell me its name or time." : "Which event should I change? Tell me its name or time.");
+    // Never touch a whole series by accident: repeating events are changed in Google Calendar for now.
+    if (ev.repeats) return { text: `“${ev.title}” repeats (or spans several days), and changing it here would change every one. For now please ${op === "delete" ? "cancel" : "change"} it in Google Calendar${ev.date ? `; this one is on ${ev.date === c.today ? "today" : ev.date}` : ""}. Nothing was changed.`, meta: { google: { kind: "notice" } } };
     const acc = googleAccount(db, ev.accountId);
     if (!acc?.services.includes("calendar_edit")) return { text: `That event is in ${acc ? accountName(acc) : "another account"}, where I'm not allowed to change events. Allow calendar changes for it under Context → Accounts.`, meta: { google: { kind: "notice" } } };
     if (op === "delete") {
