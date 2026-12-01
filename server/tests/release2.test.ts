@@ -297,3 +297,32 @@ test("'What Nikki is handling' flags runs that didn't do their job, and says wha
   assert.match(usesLine("follow_up"), /read-only.*No AI cost.*Never sends/);
   assert.match(usesLine("briefing"), /daily limit/);
 });
+
+test("a scheduled briefing can be changed in conversation; the old one is replaced, not doubled", async () => {
+  const { HANDLING: H } = await import("../handling.js");
+  for (const t of ["change my briefing to 7:30", "move the morning briefing to 9", "make the briefing weekdays only"]) assert.ok(H.test(t), t);
+  for (const r of listResponsibilities(db())) changeResponsibility(db(), r.id, "remove");
+  process.env.NIKKI_FAKE_NOW = "2026-12-01T01:00:00Z";
+  try {
+    fakeAi({ intent: "briefing_schedule", time: "08:00", days: [1, 2, 3, 4, 5] });
+    const a = await understandHandling(db(), "brief me every weekday at 8", "Asia/Kolkata");
+    assert.equal(a.kind, "propose");
+    if (a.kind === "propose") applyProposal(db(), a.proposal);
+    fakeAi({ intent: "briefing_change", time: "07:30", days: [], target: "briefing" });
+    const b = await understandHandling(db(), "change my briefing to 7:30", "Asia/Kolkata");
+    assert.equal(b.kind, "propose");
+    if (b.kind !== "propose") return;
+    assert.match(b.question, /^Change it to: a briefing every weekday at 7:30 AM/);
+    assert.equal(listResponsibilities(db()).filter((r) => r.kind === "briefing").length, 1, "nothing changes before yes");
+    assert.match(applyProposal(db(), b.proposal), /^Done\. Changed to: a briefing every weekday at 7:30 AM/);
+    const briefs = listResponsibilities(db()).filter((r) => r.kind === "briefing");
+    assert.equal(briefs.length, 1, "one briefing, not two");
+    assert.equal((briefs[0].config as { time: string }).time, "07:30");
+    fakeAi({ intent: "briefing_change", time: "07:30", days: [], target: "" });
+    const c = await understandHandling(db(), "change my briefing to 7:30", "Asia/Kolkata");
+    assert.match(c.kind === "done" ? c.text : "", /already set/);
+  } finally {
+    setProvider(null);
+    delete process.env.NIKKI_FAKE_NOW;
+  }
+});
