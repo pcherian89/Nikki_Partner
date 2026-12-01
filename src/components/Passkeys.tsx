@@ -97,7 +97,7 @@ export function PasskeySection({ run, toast }: { run: <T>(fn: () => Promise<T>) 
       )}
       {passkeysSupported() ? (
         <button className="btn small" disabled={busy} onClick={add}>
-          {busy ? "Waiting for your device…" : `Use ${passkeyName()} on this device`}
+          {busy ? "Waiting for your device…" : list && list.length ? "Add another device" : `Use ${passkeyName()} on this device`}
         </button>
       ) : (
         <p className="small muted">This browser doesn’t support passkeys.</p>

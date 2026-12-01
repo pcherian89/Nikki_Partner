@@ -88,7 +88,7 @@ export function ActionCard({ info, tick, actions }: { info: Any; tick: number; a
       {pending ? (
         <>
           {isSend && (preview ? <SendPreview p={preview} /> : <p className="small muted">Loading the whole email…</p>)}
-          {info.consequential && <p className="small muted">This one emails other people, so Nikki asks for your password first (once every 15 minutes).</p>}
+          {info.consequential && <p className="small muted">This one emails other people, so Nikki checks it’s you first (Face ID if you set it up, or your password; once every 15 minutes).</p>}
           <div className="row gap wrap">
             <button className="btn small primary" disabled={busy} onClick={() => decide(true)}>
               {busy ? "…" : info.approveLabel ?? a.approveLabel ?? "Yes, do it"}

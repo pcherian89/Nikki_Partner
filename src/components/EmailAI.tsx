@@ -307,7 +307,7 @@ export function EmailDraftView({ draft, link, onChange }: { draft: Any; link?: s
         <div className="send-confirm" role="group" aria-label="Check before sending">
           <p className="label small">Check before sending</p>
           <SendPreview p={sending.preview ?? { ...sending.summary, reply: !!sending.summary.replyThreadId, attachments: [], replyingTo: null }} />
-          <p className="small muted">Read it through: this is exactly what goes, nothing more. It goes as soon as you tap Send now and can’t be unsent. If anything changes after this, Nikki asks you again. Nikki asks for your password if you haven’t entered it in the last 15 minutes.</p>
+          <p className="small muted">Read it through: this is exactly what goes, nothing more. It goes as soon as you tap Send now and can’t be unsent. If anything changes after this, Nikki asks you again. Nikki checks it’s you (Face ID or password) if you haven’t in the last 15 minutes.</p>
           <div className="row gap wrap">
             <button className="btn small primary" disabled={!!busy} onClick={confirmSend}>{busy === "send" ? "Sending…" : "Send now"}</button>
             <button className="btn small ghost" disabled={!!busy} onClick={() => setSending(null)}>Not now</button>
