@@ -57,7 +57,7 @@ export type Route =
   | { route: "reply"; text: string; category: Category; notice?: boolean } // a clarifying question, or an honest "I can't do that yet"
   | { route: "planner"; note?: string; category: Category }
   | { route: "pref"; kind: "important" | "ignore" | "topic"; value: string; category: Category }
-  | { route: "compose"; to: string; about: string; account?: string; category: Category }
+  | { route: "compose"; to: string; about: string; account?: string; attach?: string; category: Category }
   | { route: "calendar_change"; category: Category }
   | { route: "documents"; words: string[]; type: "" | "doc" | "sheet" | "slides" | "pdf"; question: string; since: string | null; account?: string; pick: number; category: Category };
 
@@ -72,6 +72,8 @@ const ANOTHER = /\b(another|second|alternative|different) (version|draft|option|
 const CHANGEISH = /\b(?:add|put|schedule|book|block(?: out)?|move|reschedule|push|shift|bring (?:it )?forward|cancel|find (?:me )?(?:an?|some|\d+) (?:hour|hours|minutes|time|slot))\b[\s\S]{0,80}\b(?:today|tonight|tonite|tomorrow|tomorow|tommorow|tmrw|tmr|tmrrw|2moro|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun|next week|this week|morning|afternoon|evening|\d{1,2}(?::\d{2})?\s*(?:am|pm)|at \d{1,2}|\d{1,2}(?:st|nd|rd|th)|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b|\b(?:move|reschedule|cancel|push) (?:it|that|this|the (?:meeting|call|appointment|event|dinner|lunch))\b/i;
 /** Files in Google Drive: "find the latest proposal", "summarise the Revivo budget sheet", "what's in the report?". */
 const DOCISH = /\b(docs?|documents?|files?|drive|proposals?|reports?|spread ?sheets?|sheets?|trackers?|budgets?|expenses?|pdfs?|decks?|slides|contracts?|minutes|agreements?|invoices?|plans?|notes|memo|brief)\b/i;
+/** "Give me an update on the Revivo pilot", "where are we with Avagama?": one project across email, calendar and files. */
+const UPDATEISH = /\b(?:update on|updates on|status (?:of|on)|latest on|progress on|where (?:are we|do we stand|things stand) (?:with|on)|what'?s (?:happening|going on|new) with|how(?:'s| is) .{2,40} going)\b/i;
 const FOLLOW_UP = /\b(it|that|this|those|these|them|one|first|second|third|fourth|fifth|last|latest|top|full|actual|whole|original|say|says|said|mean|about|open|show|read|summari[sz]e|explain|same|instead|again|shorter|longer|warmer|move|change)\b/i;
 
 /** True when a message should be understood before it is answered (cheap: only messages that touch these areas). */
@@ -80,6 +82,7 @@ export function needsUnderstanding(db: DB, raw: string): boolean {
   if (text.length > 400) return false;
   if (EMAILISH.test(text) || CALENDARISH.test(text) || STATUSISH.test(text) || PREFISH.test(text)) return true;
   if (DOCISH.test(text) && usableAccounts(db, "drive").length) return true;
+  if (UPDATEISH.test(text) && (usableAccounts(db, "gmail").length || usableAccounts(db, "drive").length)) return true;
   // "Add dinner tomorrow at 7", "move it to Friday", "find an hour for Revivo work": calendar changes, once you
   // allowed them for an account. (Reminders and tasks still go straight to the planner.)
   if (CHANGEISH.test(text) && !/\b(remind|reminder|task|to-?do)\b/i.test(text) && usableAccounts(db, "calendar").some((a) => a.services.includes("calendar_edit"))) return true;
@@ -100,12 +103,12 @@ const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
 export const SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["category", "action", "pick", "gmailQuery", "limit", "label", "question", "instruction", "account", "from", "to", "start", "end", "subject", "reply", "prefKind", "prefValue", "recipient", "docWords", "docType", "docPick"],
+  required: ["category", "action", "pick", "gmailQuery", "limit", "label", "question", "instruction", "account", "from", "to", "start", "end", "subject", "reply", "prefKind", "prefValue", "recipient", "docWords", "docType", "docPick", "attach"],
   properties: {
     category: { type: "string", enum: [...CATEGORIES] },
     action: {
       type: "string",
-      enum: ["briefing", "meeting_prep", "email_list", "email_triage", "email_explain", "email_open", "email_draft", "calendar", "free", "status", "calendar_add", "email_pref", "email_compose", "documents", "clarify", "unsupported", "planner"],
+      enum: ["briefing", "meeting_prep", "project_update", "email_list", "email_triage", "email_explain", "email_open", "email_draft", "calendar", "free", "status", "calendar_add", "email_pref", "email_compose", "documents", "clarify", "unsupported", "planner"],
     },
     pick: { type: "integer" },
     gmailQuery: { type: "string" },
@@ -126,6 +129,7 @@ export const SCHEMA = {
     docWords: { type: "string" },
     docType: { type: "string", enum: ["", "doc", "sheet", "slides", "pdf"] },
     docPick: { type: "integer" },
+    attach: { type: "string" },
   },
 } as const;
 
@@ -138,8 +142,10 @@ A question can be a request: "can you add this?" asks Nikki to add it (action_re
 
 Then choose "action":
 - "email_compose": write a NEW email (not a reply to an email shown or found), for the user to send themselves. Put the recipient (email address if given, else their name) in "recipient", what to say in "instruction", and the sending account in "account" ONLY if the user named one.
+- With "email_compose" or "email_draft": if the user asks to attach or include a file from their Drive ("attach the budget sheet", "with the latest proposal"), put the words to find it (names, topics; not words like file, doc, latest) in "attach"; otherwise "". Only files from Drive can be attached.
 - "briefing": the user wants an overview of their day or what matters now ("brief me", "what should I focus on today?", "anything I need to know?", "catch me up"). "from" = the day (YYYY-MM-DD; today unless they say another day).
 - "meeting_prep": the user wants to be prepared for a meeting ("prep me for the board call", "what do I need to know before my 3 PM?", "who's in my next meeting?"). Put the meeting's name or time in "subject" ("" for their next meeting) and its day in "from" only if they said one.
+- "project_update": the user wants an update on, the status of, or the latest on ONE project, client, deal or topic ("give me an update on the Revivo pilot", "where are we with Avagama?", "what's happening with the State Council proposal?"). Put its name in "subject" (a few words, without "project" or "update"). Not for the whole day ("briefing") or one meeting ("meeting_prep").
 - "email_triage": the user wants to know what needs attention in their email ("what needs my reply?", "anything important in my inbox?", "what am I waiting on?", "catch me up on email"). "gmailQuery" is the period: in:inbox newer_than:3d by default, in:inbox newer_than:1d for "today", newer_than:7d for "this week".
 - "email_list": show emails matching a Gmail search. "email_explain": read ONE email and explain it. "email_open": show ONE email word for word. "email_draft": write a reply to ONE email for the user to send themselves (put what they want to say in "instruction").
 - "calendar": what is on the calendar between "from" and "to" (YYYY-MM-DD). "free": whether the user is free on day "from" between "start" and "end" (HH:MM, 24-hour; morning 08:00-12:00, afternoon 12:00-17:00, evening 17:00-21:00, otherwise the working day 09:00-18:00).
@@ -191,7 +197,7 @@ export function toRoute(o: Record<string, unknown>, c: { today: string; text: st
   if (action === "email_compose") {
     if (!c.gmail) return { route: "reply", text: "Gmail isn't connected yet, so I can't write emails from your account. You can connect it under Accounts.", category, notice: true };
     const about = one(o.instruction, 600) || c.text.slice(0, 600);
-    return { route: "compose", to: one(o.recipient, 300), about, account: one(o.account, 120) || undefined, category: "draft_creation" };
+    return { route: "compose", to: one(o.recipient, 300), about, account: one(o.account, 120) || undefined, attach: one(o.attach, 160) || undefined, category: "draft_creation" };
   }
   if (action.startsWith("email_") && action !== "email_pref") {
     if (!c.gmail) return { route: "reply", text: "Gmail isn't connected yet, so I can't look at your email. You can connect it under Accounts.", category, notice: true };
@@ -207,7 +213,7 @@ export function toRoute(o: Record<string, unknown>, c: { today: string; text: st
     const lab = label || (pick ? "That email" : "Your latest email");
     if (action === "email_explain") return answer({ kind: "email_explain", query: q, pick: pick || undefined, question: one(o.question, 300) || c.text, label: lab, account });
     if (action === "email_open") return answer({ kind: "email_open", query: q, pick: pick || undefined, label: lab, account });
-    if (action === "email_draft") return answer({ kind: "email_draft", query: q, pick: pick || undefined, instruction: one(o.instruction, 500), label: lab, account, ...(ANOTHER.test(c.text) ? { alternative: true } : {}) });
+    if (action === "email_draft") return answer({ kind: "email_draft", query: q, pick: pick || undefined, instruction: one(o.instruction, 500), label: lab, account, ...(one(o.attach, 160) ? { attach: one(o.attach, 160) } : {}), ...(ANOTHER.test(c.text) ? { alternative: true } : {}) });
     return null;
   }
   if (action === "documents") {
@@ -218,6 +224,7 @@ export function toRoute(o: Record<string, unknown>, c: { today: string; text: st
     return { route: "documents", words: one(o.docWords, 160).split(/\s+/).filter(Boolean), type: docType, question: one(o.question, 400), since, account: one(o.account, 120) || undefined, pick: docPick, category };
   }
   if (action === "briefing") return answer({ kind: "briefing", ...(ISO.test(String(o.from)) && String(o.from) !== c.today ? { date: String(o.from) } : {}) });
+  if (action === "project_update" && one(o.subject, 120)) return answer({ kind: "project_update", subject: one(o.subject, 120) });
   if (action === "meeting_prep") return answer({ kind: "meeting_prep", subject: one(o.subject, 120), ...(ISO.test(String(o.from)) && String(o.from) !== c.today ? { date: String(o.from) } : {}) });
   if (action === "calendar") {
     const from = ISO.test(String(o.from)) ? String(o.from) : c.today;

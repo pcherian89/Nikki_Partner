@@ -4553,6 +4553,13 @@ button.g-row { background: none; border: 0; color: inherit; font: inherit; text-
   border-top: 1px solid var(--line);
 }
 
+/* Release 4: Drive files attached to a draft. */
+.draft-files { margin: 0 0 8px; }
+.draft-file-list { list-style: none; margin: 4px 0 6px; padding: 0; }
+.draft-file-list li { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 6px 0; border-top: 1px solid var(--line); }
+.draft-file-list li span { overflow-wrap: anywhere; }
+.draft-file-search { flex: 1 1 12rem; min-width: 0; }
+
 /* Save to Gmail Drafts: the per-account permission explanation. */
 .drafts-permission { margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--line, rgba(127,127,127,.25)); border-radius: 10px; }
 .drafts-permission p { margin: 0 0 8px; }

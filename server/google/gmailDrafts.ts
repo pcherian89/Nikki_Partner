@@ -5,6 +5,7 @@ import { accessToken, accountName, googleAccount, markNeedsReconnect } from "./a
 import { draftHash, draftRow, getDraft, replaceDraftText, type DraftRow, type EmailDraftRecord } from "./drafts.js";
 import { getConversation } from "./gmail.js";
 import { arr, callDraftTool, GoogleError } from "./mcp.js";
+import { loadAttachments } from "./attachments.js";
 
 /**
  * Save to Gmail Drafts. Puts a Nikki draft into the Drafts folder of the Gmail account it belongs to, so you can send
@@ -66,7 +67,12 @@ export async function saveToGmail(db: DB, id: string, opts: { onConflict?: "repl
       }
       throw e;
     });
-  const fields = { to, cc: plainAddresses(d.cc), bcc: plainAddresses(d.bcc), subject: d.subject, body: d.body };
+  const fields: Record<string, unknown> & { cc: string[]; bcc: string[] } = { to, cc: plainAddresses(d.cc), bcc: plainAddresses(d.bcc), subject: d.subject, body: d.body };
+  // Drive files are read only when they're about to be written to Gmail (checked unchanged since you attached them).
+  const withFiles = async () => {
+    const files = await loadAttachments(db, d.attachments);
+    if (files.length) fields.attachments = files;
+  };
   const record = (outcome: SaveOutcome, note?: string) => ({ outcome, draft: getDraft(db, id)!, ...(note ? { note } : {}) });
 
   if (d.gmail_draft_id) {
@@ -93,6 +99,7 @@ export async function saveToGmail(db: DB, id: string, opts: { onConflict?: "repl
       throw new UserFacingError("This draft was changed in Gmail after Nikki saved it. Saving now would replace those changes. Choose: keep Gmail's version, or replace it with Nikki's.", 409, "gmail_draft_edited");
     }
     if (!editedInGmail && d.gmail_saved_hash === draftHash(d)) return record("unchanged");
+    await withFiles();
     const r = unwrap(await tool("update_draft", { draftId: d.gmail_draft_id, ...fields }));
     store(db, d, r);
     logActivity(db, "user", "email.draft_updated_in_gmail", acc.id, { draft: id, replaced: editedInGmail });
@@ -107,6 +114,7 @@ export async function saveToGmail(db: DB, id: string, opts: { onConflict?: "repl
     replyToMessageId = c.messages.at(-1)?.id || undefined;
     if (!replyToMessageId) throw new UserFacingError("Nikki couldn't find the email this replies to, so it didn't save it to Gmail.", 409, "no_reply_target");
   }
+  await withFiles();
   const r = unwrap(await tool("create_draft", { ...fields, ...(replyToMessageId ? { replyToMessageId } : {}) }));
   if (!r.id) throw new UserFacingError("Gmail didn't confirm the draft was saved. Check Gmail's Drafts before trying again.", 502, "gmail_unconfirmed");
   store(db, d, r);

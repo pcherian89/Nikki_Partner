@@ -18,7 +18,8 @@ import { accessToken } from "./accounts.js";
 import { deleteDraft, listDrafts, restoreVersion, updateDraft } from "./drafts.js";
 import { saveToGmail, stopGmailDrafts } from "./gmailDrafts.js";
 import { stopCalendarEdit } from "./calendarWrite.js";
-import { stopDrive } from "./drive.js";
+import { fileDetails, searchDocuments, stopDrive } from "./drive.js";
+import { attachToDraft, refreshAttachments, removeAttachment } from "./attachments.js";
 import { proposeSend, sendPreview, setSending, type EmailSend } from "./emailSend.js";
 import { draftReply, EMAIL_AI_DAILY_LIMIT, emailAiCallsToday, explainEmail, forgetUnderstandCache, REWRITE_STYLES, rewriteDraft } from "./understand.js";
 import { confirmKeySaved, recoveryStatus, runRestoreCheck } from "./recovery.js";
@@ -305,6 +306,31 @@ googleRouter.post("/api/google/accounts/:id/sending", h((req, res) => {
   if (b.on) requireRecentAuth(req);
   setSending(db(), String(req.params.id), b.on);
   res.json({ ok: true });
+}));
+
+// ---------- Drive files on a draft (Release 4: read-only Drive; the file is read again when saved or sent) ----------
+
+googleRouter.get("/api/drive/search", h(async (req, res) => {
+  personalOnly(req);
+  const q = String(req.query.q ?? "").slice(0, 160);
+  const r = await searchDocuments(db(), { words: q.split(/\s+/).filter(Boolean) });
+  res.json({ hits: r.hits, missed: r.missed, searched: r.searched });
+}));
+
+googleRouter.post("/api/email-drafts/:id/attachments", h(async (req, res) => {
+  personalOnly(req);
+  const b = parse(z.object({ accountId: z.string().min(1).max(80), fileId: z.string().min(10).max(200) }).strict(), req.body);
+  res.json({ draft: attachToDraft(db(), String(req.params.id), await fileDetails(db(), b.accountId, b.fileId)) });
+}));
+
+googleRouter.post("/api/email-drafts/:id/attachments/refresh", h(async (req, res) => {
+  personalOnly(req);
+  res.json({ draft: await refreshAttachments(db(), String(req.params.id)) });
+}));
+
+googleRouter.delete("/api/email-drafts/:id/attachments/:fileId", h((req, res) => {
+  personalOnly(req);
+  res.json({ draft: removeAttachment(db(), String(req.params.id), String(req.params.fileId)) });
 }));
 
 googleRouter.delete("/api/email-drafts/:id", h((req, res) => {

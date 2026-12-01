@@ -26,6 +26,34 @@ export interface DraftVersion {
   at: string;
 }
 
+/** A Google Drive file attached to a draft. Only the reference is kept; the file is read fresh when it's used. */
+export interface DraftAttachment {
+  /** The Drive account it comes from (may differ from the sending account). */
+  accountId: string;
+  account: string;
+  fileId: string;
+  title: string;
+  /** The name it gets in the email ("Budget.xlsx"). */
+  filename: string;
+  /** Drive's type, and the type it is sent as (Google files are converted: Docs and Slides to PDF, Sheets to Excel). */
+  mimeType: string;
+  sendMime: string;
+  kind: string;
+  /** When the file last changed as you attached it: if it changes later, Nikki asks you again before sending. */
+  modifiedTime: string | null;
+  link: string | null;
+}
+export const MAX_ATTACHMENTS = 3;
+
+export function attachmentsOf(raw: string | null | undefined): DraftAttachment[] {
+  try {
+    const v = JSON.parse(raw || "[]");
+    return Array.isArray(v) ? v.filter((a) => a && typeof a.fileId === "string" && typeof a.accountId === "string").slice(0, MAX_ATTACHMENTS) : [];
+  } catch {
+    return [];
+  }
+}
+
 export interface EmailDraftRecord {
   id: string;
   kind: "reply" | "new";
@@ -54,6 +82,7 @@ export interface EmailDraftRecord {
   /** You turned on "Allow sending" for this account (Release 3): Send asks you to confirm each email. */
   sendAllowed: boolean;
   versions: DraftVersion[];
+  attachments: DraftAttachment[];
   createdAt: string;
   updatedAt: string;
 }
@@ -79,13 +108,25 @@ type Row = {
   gmail_draft_url: string | null;
   versions: string | null;
   from_email: string | null;
+  attachments?: string | null;
   created_at: string;
   updated_at: string;
 };
 
 /** A fingerprint of what would be saved to Gmail (recipients, subject, text). */
-export function draftHash(r: { to_addr: string; cc: string | null; bcc: string | null; subject: string; body: string }): string {
-  return createHash("sha256").update(JSON.stringify([r.to_addr, r.cc ?? "", r.bcc ?? "", r.subject, r.body])).digest("hex").slice(0, 32);
+export function draftHash(r: { to_addr: string; cc: string | null; bcc: string | null; subject: string; body: string; attachments?: string | null }): string {
+  // Attachments count only when there are some, so drafts without any keep the fingerprint they always had.
+  const files = attachmentsOf(r.attachments).map((a) => [a.accountId, a.fileId, a.modifiedTime ?? "", a.sendMime]);
+  return createHash("sha256").update(JSON.stringify([r.to_addr, r.cc ?? "", r.bcc ?? "", r.subject, r.body, ...(files.length ? [files] : [])])).digest("hex").slice(0, 32);
+}
+
+/** Replaces a draft's attachments (Nikki checks them in attachments.ts first). */
+export function setAttachments(db: DB, id: string, list: DraftAttachment[]): EmailDraftRecord {
+  const cur = row(db, id);
+  if (!cur) throw new UserFacingError("That draft no longer exists.", 404, "not_found");
+  if (cur.status === "done") throw new UserFacingError("This draft is marked as sent.", 409, "draft_done");
+  db.prepare("UPDATE email_drafts SET attachments = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(list.slice(0, MAX_ATTACHMENTS)), clockIso(), id);
+  return getDraft(db, id)!;
 }
 
 function versionsOf(raw: string | null): DraftVersion[] {
@@ -124,6 +165,7 @@ function toRecord(db: DB, r: Row): EmailDraftRecord {
     gmailAllowed: connected && !!acc?.services.includes("gmail_drafts"),
     sendAllowed: !!acc && acc.status === "connected" && acc.services.includes("gmail_drafts") && acc.services.includes("gmail_send"),
     versions: versionsOf(r.versions),
+    attachments: attachmentsOf(r.attachments),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };

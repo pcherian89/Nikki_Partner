@@ -310,6 +310,8 @@ const ADDED_COLUMNS: [table: string, column: string, type: string][] = [
   ["email_drafts", "gmail_saved_hash", "TEXT"],
   ["email_drafts", "gmail_saved_at", "TEXT"],
   ["email_drafts", "gmail_draft_url", "TEXT"],
+  // Release 4: Drive files attached to a draft (references only; the file is read from Drive when it's saved or sent).
+  ["email_drafts", "attachments", "TEXT NOT NULL DEFAULT '[]'"],
   ["oauth_states", "scopes", "TEXT NOT NULL DEFAULT ''"],
 ];
 export function ensureSystemColumns(db: { prepare: (sql: string) => { all: () => unknown[]; run: () => unknown } }) {

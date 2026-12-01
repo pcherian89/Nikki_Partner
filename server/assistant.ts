@@ -546,7 +546,7 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
       }
     }
     // "Which account should this come from?": your answer names one of your accounts.
-    const composing = (lastNikki?.meta as { composeProposal?: { to: string; about: string } } | undefined)?.composeProposal;
+    const composing = (lastNikki?.meta as { composeProposal?: { to: string; about: string; attach?: string } } | undefined)?.composeProposal;
     const chosen = composing && input.text.length <= 80 ? pickAccounts(usableAccounts(db, "gmail"), input.text.replace(/^(?:from|use)\s+/i, "").replace(/[.!]$/, "")) : null;
     if (composing && chosen?.length === 1 && !/^(all|both)/i.test(input.text.trim())) {
       inFlight.add(ws);

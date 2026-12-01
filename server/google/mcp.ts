@@ -22,7 +22,7 @@ export const READ_TOOLS: Record<Product, readonly string[]> = {
   gmail: ["search_threads", "get_thread", "get_message", "list_labels"],
   calendar: ["list_calendars", "list_events", "get_event", "search_events", "suggest_time"],
   // Release 4: find and read files only. Never create, copy, update, trash, share or request access.
-  drive: ["search_files", "read_file_content", "get_file_metadata", "list_recent_files"],
+  drive: ["search_files", "read_file_content", "get_file_metadata", "list_recent_files", "download_file_content"],
 };
 
 /**
@@ -44,15 +44,27 @@ export const WRITE_TOOLS: Record<Product, readonly string[]> = {
 };
 /** The only arguments each write may carry. Anything else (attachments, signatures, extra guests…) is refused. */
 const WRITE_ARGS: Record<string, ReadonlySet<string>> = {
-  send_message: new Set(["to", "cc", "bcc", "subject", "body", "replyThreadId", "draftId"]),
+  send_message: new Set(["to", "cc", "bcc", "subject", "body", "replyThreadId", "draftId", "attachments"]),
   reply: new Set(["messageId", "body", "replyAll", "to", "cc", "bcc"]),
   create_event: new Set(["calendarId", "summary", "description", "location", "startTime", "endTime", "allDay", "timeZone", "attendees", "recurrenceData", "notificationLevel", "addGoogleMeetUrl"]),
   update_event: new Set(["calendarId", "eventId", "summary", "description", "location", "startTime", "endTime", "allDay", "timeZone", "addedAttendees", "removedAttendeeEmails", "notificationLevel"]),
   delete_event: new Set(["calendarId", "eventId", "notificationLevel"]),
 };
 export const isWriteTool = (product: Product, tool: string) => WRITE_TOOLS[product].includes(tool) && !NEVER_TOOLS.includes(tool);
-/** The only arguments a draft call may carry (no attachments, no signature, nothing else). */
-const DRAFT_ARGS = new Set(["to", "cc", "bcc", "subject", "body", "replyToMessageId", "draftId", "messageFormat"]);
+/** The only arguments a draft call may carry (no signature, nothing else). Attachments only in the checked shape below. */
+const DRAFT_ARGS = new Set(["to", "cc", "bcc", "subject", "body", "replyToMessageId", "draftId", "messageFormat", "attachments"]);
+
+/** Release 4: attachments are Drive files Nikki read (attachments.ts): at most 3, each just a name, a type and base64. */
+function checkAttachments(args: Record<string, unknown>) {
+  if (!("attachments" in args)) return;
+  const list = args.attachments;
+  const ok =
+    Array.isArray(list) &&
+    list.length >= 1 &&
+    list.length <= 3 &&
+    list.every((a) => a && typeof a === "object" && Object.keys(a).sort().join() === "content,filename,mimeType" && typeof a.filename === "string" && a.filename.length <= 200 && !/[\r\n]/.test(a.filename) && typeof a.mimeType === "string" && /^[\w.+-]+\/[\w.+-]+$/.test(a.mimeType) && typeof a.content === "string" && /^[A-Za-z0-9+/]+=*$/.test(a.content));
+  if (!ok) throw new GoogleError("Nikki only attaches files it read from your Drive.", "not_allowed", 403);
+}
 
 /** Google's replies can use a single item, an object or nothing where a list is expected: always get a list. */
 export const arr = <T = any>(x: unknown): T[] => (Array.isArray(x) ? (x as T[]) : x == null || x === "" ? [] : typeof x === "object" ? (Object.values(x as object) as T[]) : [x as T]);
@@ -344,6 +356,7 @@ export async function callWriteTool(o: CallOpts): Promise<Record<string, any>> {
   const allowed = WRITE_ARGS[o.tool];
   const extra = Object.keys(o.args).filter((k) => !allowed?.has(k));
   if (extra.length) throw new GoogleError(`Nikki doesn't send "${extra[0]}" with this change.`, "not_allowed", 403);
+  checkAttachments(o.args);
   return callTool(o);
 }
 
@@ -360,6 +373,7 @@ export async function callDraftTool(o: CallOpts): Promise<Record<string, any>> {
   if (!isDraftTool(o.product, o.tool)) throw new GoogleError(`Nikki can only save drafts in Gmail; "${o.tool}" isn't allowed.`, "not_allowed", 403);
   const extra = Object.keys(o.args).filter((k) => !DRAFT_ARGS.has(k));
   if (extra.length) throw new GoogleError(`Nikki doesn't send "${extra[0]}" with a draft.`, "not_allowed", 403);
+  checkAttachments(o.args);
   return callTool(o);
 }
 

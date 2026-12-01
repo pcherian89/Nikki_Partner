@@ -4,7 +4,8 @@ import { UserFacingError } from "../errors.js";
 import { AwaitingProvider, DefiniteFailure, proposeAction, registerActionHandler, type Action } from "../system/actions.js";
 import { logActivity } from "../system/activity.js";
 import { accessToken, accountName, googleAccount, markNeedsReconnect, type GoogleAccount, type Service } from "./accounts.js";
-import { draftHash, draftRow, type DraftRow } from "./drafts.js";
+import { attachmentsOf, draftHash, draftRow, MAX_ATTACHMENTS, type DraftRow } from "./drafts.js";
+import { attachmentLine, loadAttachments } from "./attachments.js";
 import { getConversation } from "./gmail.js";
 import { plainAddresses, saveToGmail } from "./gmailDrafts.js";
 import { arr, callReadTool, callWriteTool, GoogleError } from "./mcp.js";
@@ -17,7 +18,8 @@ import { arr, callReadTool, callWriteTool, GoogleError } from "./mcp.js";
  * - Only a draft you can see, from its own account (never guessed or switched), to exactly the recipients, subject and
  *   text on the confirmation. The approval is tied to that exact content: change one letter and it must be approved
  *   again. Sending also asks for your password (once every 15 minutes), like every step that reaches other people.
- * - No attachments, no forwarding (Google's forward needs wider access), never more than 20 recipients.
+ * - Attachments only from your Drive (Release 4, attachments.ts): read fresh at sending and refused if a file changed
+ *   after you approved. No forwarding (Google's forward needs wider access). Never more than 20 recipients.
  * - Never "sent" unless Google confirms it: Nikki reads Sent mail back. If the answer was lost (a restart, no network),
  *   Nikki looks in Sent before ever trying again, so an email is never sent twice.
  */
@@ -38,6 +40,8 @@ const SendSchema = z
     body: z.string().min(1).max(10_000),
     /** A reply goes into its conversation. */
     replyThreadId: z.string().max(80).nullable(),
+    /** Drive files attached, as they were when you approved (Release 4). */
+    attachments: z.array(z.object({ fileId: z.string().max(200), filename: z.string().max(200), modifiedTime: z.string().max(40).nullable() }).strict()).max(MAX_ATTACHMENTS).optional(),
   })
   .strict();
 export type EmailSend = z.infer<typeof SendSchema>;
@@ -73,6 +77,8 @@ export function proposeSend(db: DB, draftId: string): { action: Action; summary:
   const bad = [...to, ...cc, ...bcc].find((x) => !email.safeParse(x).success);
   if (bad) throw new UserFacingError(`“${bad}” isn't a complete email address.`, 400, "bad_address");
   const p: EmailSend = { accountId: acc.id, draftId: d.id, draftHash: draftHash(d), from: acc.email ?? accountName(acc), to, cc, bcc, subject: d.subject, body: d.body, replyThreadId: d.kind !== "new" && d.thread_id ? d.thread_id : null };
+  const files = attachmentsOf(d.attachments);
+  if (files.length) p.attachments = files.map((a) => ({ fileId: a.fileId, filename: a.filename, modifiedTime: a.modifiedTime }));
   SendSchema.parse(p);
   const action = proposeAction(db, {
     kind: "google.email_send",
@@ -95,7 +101,7 @@ export interface SendPreview {
   subject: string;
   body: string;
   reply: boolean;
-  /** Nikki can't attach files yet, so this is always empty; the card says so. */
+  /** Drive files attached: name, where from, how it's sent and when it last changed. */
   attachments: string[];
   /** The latest message in the conversation from someone else (null for a new email, or if Gmail couldn't be read). */
   replyingTo: { sender: string; senderEmail: string | null; date: string | null; subject: string; body: string; attachments: string[]; earlier: number } | null;
@@ -115,7 +121,7 @@ export async function sendPreview(db: DB, p: EmailSend): Promise<SendPreview> {
     if (theirs) replyingTo = { sender: theirs.sender || theirs.senderEmail || "", senderEmail: theirs.senderEmail, date: theirs.date, subject: theirs.subject, body: theirs.body.slice(0, 8000), attachments: theirs.attachments.map((a) => a.filename), earlier: Math.max(0, msgs.length - 1) };
     else unavailable = true;
   }
-  return { from: p.from, accountLabel: acc ? accountName(acc) : p.from, to: p.to, cc: p.cc, bcc: p.bcc, subject: p.subject, body: p.body, reply: !!p.replyThreadId, attachments: [], replyingTo, conversationUnavailable: unavailable };
+  return { from: p.from, accountLabel: acc ? accountName(acc) : p.from, to: p.to, cc: p.cc, bcc: p.bcc, subject: p.subject, body: p.body, reply: !!p.replyThreadId, attachments: attachmentsOf(draftRow(db, p.draftId)?.attachments).map(attachmentLine), replyingTo, conversationUnavailable: unavailable };
 }
 
 const callRead = (db: DB, acc: GoogleAccount, tool: string, args: Record<string, unknown>) =>
@@ -178,6 +184,12 @@ async function execute(db: DB, p: EmailSend, ctx: { actionId: string }) {
     args = { draftId: fresh.gmail_draft_id };
   } else {
     args = { to: p.to, subject: p.subject, body: p.body };
+    try {
+      const files = await loadAttachments(db, d.attachments);
+      if (files.length) args.attachments = files;
+    } catch (e) {
+      throw new DefiniteFailure(`${e instanceof Error ? e.message : "The attachment couldn't be read."} Nothing was sent.`);
+    }
     if (p.cc.length) args.cc = p.cc;
     if (p.bcc.length) args.bcc = p.bcc;
     if (p.replyThreadId) {
