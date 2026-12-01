@@ -10,7 +10,8 @@ import { GoogleError, type ApprovalRequest } from "./mcp.js";
 import { UserFacingError } from "../errors.js";
 import { composeEmail, draftReply, explainEmail } from "./understand.js";
 import { sendHint } from "./emailSend.js";
-import { chooseVersion, driveAccounts, searchDocuments, sourceLine } from "./drive.js";
+import { chooseVersion, driveAccounts, failureText, searchDocuments, sourceLine } from "./drive.js";
+import { mentionsAttachment, MISSING_ATTACHMENT } from "../../shared/types.js";
 import { attachToDraft } from "./attachments.js";
 import { getDraft } from "./drafts.js";
 import { triageThreads, type Bucket } from "./triage.js";
@@ -445,7 +446,8 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
       };
     }
     const { ref, draft } = await draftReply(db, { ...target, instruction: intent.instruction, today, alternative: intent.alternative });
-    const attached = intent.attach ? await attachFound(db, draft.draftId, intent.attach, today) : "";
+    const attached0 = intent.attach ? await attachFound(db, draft.draftId, intent.attach, today) : "";
+    const attached = attached0 + missingAttachmentNote(db, draft.draftId);
     return {
       text: `Here's a draft reply to ${ref.sender || draft.to} about “${ref.subject}”.${all.length > 1 && ref.accountEmail ? ` It came to ${ref.accountEmail}, so reply from that account.` : ""}${attached} It's saved in Email → Drafts. ${sendHint(db, ref.accountId, "reply")}`,
       meta: {
@@ -475,11 +477,18 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
  * match to the draft. Says which file, from where and how fresh, and what else matched, so a wrong pick is easy to
  * spot. Never fails the draft itself.
  */
+/** "Please find attached" with nothing attached: say so plainly (the draft card and the send preview warn too). */
+function missingAttachmentNote(db: DB, draftId: string): string {
+  const d = getDraft(db, draftId);
+  return d && !(d.attachments ?? []).length && mentionsAttachment(d.body ?? "") ? ` Careful: ${MISSING_ATTACHMENT}` : "";
+}
+
 export async function attachFound(db: DB, draftId: string, words: string, today: string): Promise<string> {
   if (!driveAccounts(db).length) return " I couldn't attach a file: Nikki can't read Google Drive yet. Allow it under Context → Accounts (“Allow Drive”), then ask again.";
   try {
     const found = await searchDocuments(db, { words: words.split(/\s+/).filter(Boolean) });
-    if (!found.hits.length) return ` I couldn't find a file matching “${words}” in Drive, so nothing is attached.${found.missed.length ? ` I couldn't search ${found.missed.join(" and ")} this time.` : ""}`;
+    if (found.failures.length && found.failures.length >= found.searched.length) return ` Nothing is attached: ${failureText(found.failures, found.searched)}`;
+    if (!found.hits.length) return ` I couldn't find a file matching “${words}” in Drive, so nothing is attached.${failureText(found.failures, found.searched)}`;
     const { best: hit, others, unsure } = chooseVersion(found.hits);
     if (!hit) return " I couldn't find that file, so nothing is attached.";
     attachToDraft(db, draftId, hit);
@@ -982,7 +991,7 @@ export async function composeAnswer(db: DB, o: { to: string; about: string; acco
   const acc = picked[0];
   try {
     let d = await composeEmail(db, { accountId: acc.id, fromEmail: acc.email, to: o.to, about: o.about, today: localNow(tz).date });
-    const attached = o.attach ? await attachFound(db, d.id, o.attach, localNow(tz).date) : "";
+    const attached = (o.attach ? await attachFound(db, d.id, o.attach, localNow(tz).date) : "") + missingAttachmentNote(db, d.id);
     if (attached) d = getDraft(db, d.id) ?? d;
     return {
       text: `Here's a draft${o.to ? ` to ${o.to}` : ""}, from ${accountName(acc)}.${attached} It's saved in Email → Drafts. ${sendHint(db, acc.id, "new")}${d.to ? "" : " Add the recipient's address in Drafts."}`,

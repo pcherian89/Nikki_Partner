@@ -18,7 +18,7 @@ import { accessToken } from "./accounts.js";
 import { deleteDraft, listDrafts, restoreVersion, updateDraft } from "./drafts.js";
 import { saveToGmail, stopGmailDrafts } from "./gmailDrafts.js";
 import { stopCalendarEdit } from "./calendarWrite.js";
-import { fileDetails, searchDocuments, stopDrive } from "./drive.js";
+import { checkDrive, driveCheck, fileDetails, searchDocuments, stopDrive } from "./drive.js";
 import { attachToDraft, refreshAttachments, removeAttachment } from "./attachments.js";
 import { proposeSend, sendPreview, setSending, type EmailSend } from "./emailSend.js";
 import { draftReply, EMAIL_AI_DAILY_LIMIT, emailAiCallsToday, explainEmail, forgetUnderstandCache, REWRITE_STYLES, rewriteDraft } from "./understand.js";
@@ -61,7 +61,7 @@ function status() {
     setup: { configured: setup.configured, redirectUri: setup.redirectUri, problems: setup.problems },
     recovery: recoveryStatus(d),
     // Google's questions waiting for this account (for example before reading its calendar), answered on its card.
-    accounts: listGoogleAccounts(d).map((a) => ({ ...a, approval: a.status === "connected" ? (pendingApprovalsFor(a.id)[0] ?? null) : null })),
+    accounts: listGoogleAccounts(d).map((a) => ({ ...a, approval: a.status === "connected" ? (pendingApprovalsFor(a.id)[0] ?? null) : null, driveCheck: a.services.includes("drive") ? driveCheck(d, a.id) : null })),
     spaces: listSpaces(d).filter((s) => s.enabled && !s.confidential).map((s) => ({ id: s.id, name: s.name })),
     callsToday: callsToday(d),
     overlappingFeeds: overlappingFeeds(d, getFeeds(d)),
@@ -115,11 +115,12 @@ googleRouter.get("/oauth/google/callback", h(async (req, res) => {
     // First read in the background: calendar copy and a Gmail check. The account card shows progress.
     syncGoogleCalendar(d, r.accountId, tz()).catch(() => undefined);
     checkGmail(d, r.accountId).catch(() => undefined);
+    if (r.drive === "allowed") checkDrive(d, r.accountId).catch(() => undefined);
     const flag = r.drive === "allowed" ? "drive" : r.drive === "declined" ? "drive_declined" : r.calendarEdit === "allowed" ? "calendar_edit" : r.calendarEdit === "declined" ? "calendar_edit_declined" : r.drafts === "allowed" ? "drafts" : r.drafts === "declined" ? "drafts_declined" : "connected";
     const to = `/?view=context&google=${flag}#accounts`;
     const text =
       r.drive === "allowed"
-        ? "Nikki can now find and read your Google Drive files (Docs, Sheets, PDFs) when you ask. It can't change, share or delete anything. Taking you back to Nikki…"
+        ? "Google granted the Drive permission. Nikki is now testing a real Drive search; the account card shows whether it works. Nikki can't change, share or delete anything. Taking you back to Nikki…"
         : r.calendarEdit === "allowed"
         ? "Nikki can now add and change events in this Google Calendar. Each change waits for your tap. Taking you back to Nikki…"
         : r.drafts === "allowed"
@@ -278,6 +279,12 @@ googleRouter.post("/api/google/accounts/:id/stop-drive", h((req, res) => {
   res.json({ ok: true });
 }));
 
+/** A real test request to Google Drive for this account: "permission granted" is not the same as "working". */
+googleRouter.post("/api/google/accounts/:id/check-drive", h(async (req, res) => {
+  personalOnly(req);
+  res.json({ check: await checkDrive(db(), String(req.params.id)) });
+}));
+
 googleRouter.post("/api/google/accounts/:id/stop-calendar-edit", h((req, res) => {
   personalOnly(req);
   stopCalendarEdit(db(), String(req.params.id));
@@ -314,7 +321,7 @@ googleRouter.get("/api/drive/search", h(async (req, res) => {
   personalOnly(req);
   const q = String(req.query.q ?? "").slice(0, 160);
   const r = await searchDocuments(db(), { words: q.split(/\s+/).filter(Boolean) });
-  res.json({ hits: r.hits, missed: r.missed, searched: r.searched });
+  res.json({ hits: r.hits, missed: r.missed, failures: r.failures.map((f) => ({ account: f.account, message: f.message })), searched: r.searched });
 }));
 
 googleRouter.post("/api/email-drafts/:id/attachments", h(async (req, res) => {

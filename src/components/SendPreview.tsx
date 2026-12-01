@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { mentionsAttachment, MISSING_ATTACHMENT } from "../../shared/types";
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 /**
@@ -33,6 +34,11 @@ export function SendPreview({ p }: { p: Any }) {
         <dt>Attachments</dt>
         <dd>{p.attachments?.length ? p.attachments.join(", ") : "None"}</dd>
       </dl>
+      {!p.attachments?.length && mentionsAttachment(p.body) && (
+        <p className="small warn-text" role="alert">
+          {MISSING_ATTACHMENT}
+        </p>
+      )}
       <p className="label">The whole email</p>
       <div className="send-body" tabIndex={0} aria-label="The whole email that will be sent">
         {p.body}

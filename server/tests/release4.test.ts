@@ -67,6 +67,8 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
     google.calls.push({ tool: name, path: url.pathname, args: a });
     const meta = (f: (typeof google.files)[number]) => ({ id: f.id, title: f.title, mimeType: f.mimeType, modifiedTime: f.modifiedTime, owner: f.owner, viewUrl: f.viewUrl });
     if (name === "search_files") {
+      // As Google does: no sort order on a fullText search.
+      if (a.orderBy && /fulltext/i.test(String(a.query))) return json({ jsonrpc: "2.0", id: rpc.id, result: { isError: true, content: [{ type: "text", text: "Sorting is not supported for queries with fullText terms." }] } });
       const q = String(a.query).toLowerCase();
       const words = [...q.matchAll(/title contains '([^']+)'/g)].map((m) => m[1]);
       const sheetOnly = q.includes("google-apps.spreadsheet");

@@ -573,13 +573,26 @@ function DrivePermission({ a, st, busy, call, onAllow }: { a: Any; st: Any; busy
   const on = a.services.includes("drive");
   const [open, setOpen] = useState(false);
   if (on) {
+    const c = a.driveCheck as { ok: boolean; at: string; message: string | null } | null;
     return (
-      <p className="small muted account-meta">
-        Nikki can find and read files in this Google Drive when you ask (never change them).{" "}
-        <button className="link small" disabled={busy === `drive:${a.id}`} onClick={() => call("POST", `/api/google/accounts/${a.id}/stop-drive`, {}, "Nikki no longer reads this Drive.", `drive:${a.id}`)}>
-          Stop reading Drive
-        </button>
-      </p>
+      <div className="small account-meta">
+        <p className={c && !c.ok ? "warn-text" : "muted"}>
+          {!c
+            ? "Drive: Google granted permission, but Nikki hasn't completed a real Drive search yet."
+            : c.ok
+              ? `Drive: working. Last real search succeeded ${fmtRecent(c.at)}. Nikki finds and reads files when you ask (never changes them).`
+              : `Drive: permission granted, but Drive isn't working. Last attempt ${fmtRecent(c.at)}: ${c.message ?? "Google didn't answer."}`}
+        </p>
+        <p className="muted">
+          <button className="link small" disabled={busy === `drivecheck:${a.id}`} onClick={() => call("POST", `/api/google/accounts/${a.id}/check-drive`, {}, undefined, `drivecheck:${a.id}`)}>
+            Check Drive now
+          </button>
+          {" · "}
+          <button className="link small" disabled={busy === `drive:${a.id}`} onClick={() => call("POST", `/api/google/accounts/${a.id}/stop-drive`, {}, "Nikki no longer reads this Drive.", `drive:${a.id}`)}>
+            Stop reading Drive
+          </button>
+        </p>
+      </div>
     );
   }
   if (!open) {

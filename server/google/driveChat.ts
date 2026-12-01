@@ -1,7 +1,7 @@
 import { recentMessages, type DB } from "../db.js";
 import { UserFacingError } from "../errors.js";
 import { localNow } from "../time.js";
-import { askDocument, chooseVersion, readDocument, searchDocuments, sourceLine, type DocHit } from "./drive.js";
+import { askDocument, chooseVersion, failureText, readDocument, searchDocuments, sourceLine, type DocHit } from "./drive.js";
 import { GoogleError } from "./mcp.js";
 
 /**
@@ -48,7 +48,10 @@ export async function documentsAnswer(db: DB, r: DocRoute, timezone: string): Pr
       const found = await searchDocuments(db, { words: r.words, type: r.type, since: r.since, account: r.account });
       missed = found.missed;
       const what = r.words.join(" ") || "that";
-      const missedText = missed.length ? ` I couldn't search ${missed.join(" and ")} this time, so it may be there.` : "";
+      const failed = failureText(found.failures, found.searched);
+      // When Drive itself failed, say that, not "no match".
+      if (found.failures.length && found.failures.length >= found.searched.length) return notice(`${failed} Nothing was changed. Context → Accounts shows Drive's status; tap “Check Drive” there after fixing it.`);
+      const missedText = failed;
       if (!found.hits.length) {
         return notice(`I couldn't find a file matching “${what}” in Google Drive (${found.searched.join(" and ") || "no account"}).${missedText} Try other words, or tell me part of its title.`);
       }
