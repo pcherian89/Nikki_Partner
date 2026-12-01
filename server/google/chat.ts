@@ -13,7 +13,8 @@ import { sendHint } from "./emailSend.js";
 import { chooseVersion, driveAccounts, failureText, searchDocuments, sourceLine } from "./drive.js";
 import { mentionsAttachment, MISSING_ATTACHMENT } from "../../shared/types.js";
 import { attachToDraft } from "./attachments.js";
-import { getDraft } from "./drafts.js";
+import { getDraft, updateDraft, type EmailDraftRecord } from "./drafts.js";
+import { removeAttachment } from "./attachments.js";
 import { triageThreads, type Bucket } from "./triage.js";
 import { dayBriefingAnswer, meetingPrepAnswer, projectUpdateAnswer } from "../briefing.js";
 
@@ -32,7 +33,7 @@ export type Intent =
   | { kind: "clarify"; text: string }
   | { kind: "email"; query: string; label: string; limit: number; account?: string; triage?: boolean }
   | { kind: "email_explain"; query: string | null; question: string; label: string; pick?: number; account?: string }
-  | { kind: "email_draft"; query: string | null; instruction: string; label: string; pick?: number; account?: string; alternative?: boolean; attach?: string }
+  | { kind: "email_draft"; query: string | null; instruction: string; label: string; pick?: number; account?: string; alternative?: boolean; attach?: string; attachLink?: boolean }
   | { kind: "email_open"; query: string | null; label: string; pick?: number; account?: string }
   | { kind: "calendar"; from: string; to: string; label: string }
   | { kind: "next_event" }
@@ -446,7 +447,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
       };
     }
     const { ref, draft } = await draftReply(db, { ...target, instruction: intent.instruction, today, alternative: intent.alternative });
-    const attached0 = intent.attach ? await attachFound(db, draft.draftId, intent.attach, today) : "";
+    const attached0 = intent.attach ? await attachFound(db, draft.draftId, intent.attach, today, intent.attachLink) : "";
     const attached = attached0 + missingAttachmentNote(db, draft.draftId);
     return {
       text: `Here's a draft reply to ${ref.sender || draft.to} about “${ref.subject}”.${all.length > 1 && ref.accountEmail ? ` It came to ${ref.accountEmail}, so reply from that account.` : ""}${attached} It's saved in Email → Drafts. ${sendHint(db, ref.accountId, "reply")}`,
@@ -459,7 +460,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
           subject: ref.subject,
           sender: ref.sender,
           link: ref.link,
-          draft: attached ? { ...draft, attachments: getDraft(db, draft.draftId)?.attachments ?? [] } : draft,
+          draft: attached ? { ...draft, body: getDraft(db, draft.draftId)?.body ?? draft.body, attachments: getDraft(db, draft.draftId)?.attachments ?? [] } : draft,
           ...attachAskMeta(draft.draftId, intent.attach),
           fetchedAt: new Date().toISOString(),
           source: `Written by Nikki's AI${all.length > 1 && ref.accountEmail ? ` · reply from ${ref.accountEmail}` : ""} · not sent`,
@@ -497,7 +498,47 @@ const attachAskMeta = (draftId: string, words: string | undefined) => {
   return ask && words ? { attachAsk: ask, attachWords: words } : {};
 };
 
-export async function attachFound(db: DB, draftId: string, words: string, today: string): Promise<string> {
+/** Where a link goes in the email: before the sign-off ("Best regards, …") if there is one, else at the end. */
+export function withLink(body: string, title: string, url: string): string {
+  if (body.includes(url)) return body;
+  const text = body.replace(/\b(please )?find attached\b/i, (_m, p: string | undefined) => `${p ? (p[0] === "P" ? "Please " : "please ") : ""}find below the link to`);
+  const line = `${title}: ${url}`;
+  const lines = text.replace(/\s+$/, "").split("\n");
+  const signOff = lines.findLastIndex((l) => /^\s*(?:(?:with\s+)?(?:best|kind|warm|warmest)?\s*(?:regards|wishes)|thanks|thank you|many thanks|cheers|sincerely|yours(?: sincerely| truly)?|best)\b[,.!]?/i.test(l));
+  // No "Regards": a bare name on its own last line (after a blank line) is the signature.
+  const n = lines.length;
+  const bareName = n > 2 && !lines[n - 2].trim() && /^[\p{L}][\p{L}.' -]{0,40}$/u.test(lines[n - 1].trim()) && lines[n - 1].trim().split(/\s+/).length <= 3 ? n - 1 : -1;
+  const at = signOff > 0 ? signOff : bareName;
+  if (at > 0) return [...lines.slice(0, at), line, "", ...lines.slice(at)].join("\n").replace(/\n{3,}/g, "\n\n");
+  if (signOff > 0) return [...lines.slice(0, signOff), line, "", ...lines.slice(signOff)].join("\n").replace(/\n{3,}/g, "\n\n");
+  return `${lines.join("\n")}\n\n${line}`;
+}
+
+const LINK_NOTE = " The link opens only for people who already have access to the file; Nikki can't change sharing, so use Share in Google Drive if they need access.";
+
+/**
+ * "Copy the link into the email" after a draft: puts the Drive link of each attached file into the email text and
+ * removes the attached copy. Null when the draft has no attached Drive file with a link.
+ */
+export function linkInsteadOfFile(db: DB, draftId: string): { text: string; draft: EmailDraftRecord } | null {
+  const d = getDraft(db, draftId);
+  const files = (d?.attachments ?? []).filter((a) => a.link);
+  if (!d || !files.length) return null;
+  let body = d.body ?? "";
+  for (const f of files) body = withLink(body, f.title, f.link!);
+  updateDraft(db, draftId, { body });
+  for (const f of files) removeAttachment(db, draftId, f.fileId);
+  const names = files.map((f) => `“${f.title}”`).join(" and ");
+  return {
+    text: `Done: the email now has the link to ${names} instead of an attached copy.${LINK_NOTE} If you want the file attached as well, ask me to attach it again. The draft is below; nothing was sent.`,
+    draft: getDraft(db, draftId)!,
+  };
+}
+
+/** True when the request asks for a file's link rather than a copy ("attach the link to the dashboard"). */
+export const wantsLink = (text: string) => /\blinks?\b/i.test(text) && !/\b(?:file|copy|excel|pdf|xlsx)\s+and\s+(?:the\s+)?link\b|\blink\s+and\s+(?:the\s+)?(?:file|copy)\b/i.test(text);
+
+export async function attachFound(db: DB, draftId: string, words: string, today: string, asLink = false): Promise<string> {
   if (!driveAccounts(db).length) return " I couldn't attach a file: Nikki can't read Google Drive yet. Allow it under Context → Accounts (“Allow Drive”), then ask again.";
   try {
     const found = await searchDocuments(db, { words: words.split(/\s+/).filter(Boolean) });
@@ -510,6 +551,14 @@ export async function attachFound(db: DB, draftId: string, words: string, today:
     if (!found.hits.length) return ` I couldn't find a file matching “${words}” in Drive, so nothing is attached.${failureText(found.failures, found.searched)}`;
     const { best: hit, others, unsure } = chooseVersion(found.hits);
     if (!hit) return " I couldn't find that file, so nothing is attached.";
+    if (asLink) {
+      if (!hit.link) return ` I found “${hit.title}” but Google didn't give its link, so nothing was added.`;
+      const d = getDraft(db, draftId);
+      if (d) updateDraft(db, draftId, { body: withLink(d.body ?? "", hit.title, hit.link) });
+      const altL = others.length ? ` Other matches: ${others.slice(0, 3).map((h) => `“${h.title}”`).join(", ")}.` : "";
+      const checkL = unsure ? ` Please check it's the right version before sending: ${unsure}` : "";
+      return ` I added the link to “${hit.title}” (${sourceLine(hit, today)}) to the email text.${LINK_NOTE}${checkL}${altL}`;
+    }
     attachToDraft(db, draftId, hit);
     const alt = others.length ? ` ${unsure ? "Other matches" : "Not the right one? Other matches"}: ${others.slice(0, 3).map((h) => `“${h.title}”`).join(", ")}; you can swap it on the draft.` : "";
     const check = unsure ? ` Please check it's the right version before sending: ${unsure}` : "";
@@ -995,7 +1044,7 @@ export const isGoogleError = (e: unknown): e is GoogleError => e instanceof Goog
  * A new email (not a reply). Nikki never guesses the sending account: with more than one Gmail account and none
  * named, it asks which one first.
  */
-export async function composeAnswer(db: DB, o: { to: string; about: string; account?: string; attach?: string }, tz: string): Promise<ChatAnswer> {
+export async function composeAnswer(db: DB, o: { to: string; about: string; account?: string; attach?: string; attachLink?: boolean }, tz: string): Promise<ChatAnswer> {
   const all = usableAccounts(db, "gmail");
   if (!all.length) return notConnected(db);
   const picked = o.account ? pickAccounts(all, o.account) : all.length === 1 ? all : null;
@@ -1004,13 +1053,13 @@ export async function composeAnswer(db: DB, o: { to: string; about: string; acco
     const names = all.map((a) => accountName(a));
     return {
       text: `Which account should this email come from: ${names.join(" or ")}?`,
-      meta: { google: { kind: "reply" }, composeProposal: { to: o.to, about: o.about, ...(o.attach ? { attach: o.attach } : {}) }, quickReplies: names.slice(0, 4) },
+      meta: { google: { kind: "reply" }, composeProposal: { to: o.to, about: o.about, ...(o.attach ? { attach: o.attach } : {}), ...(o.attachLink ? { attachLink: true } : {}) }, quickReplies: names.slice(0, 4) },
     };
   }
   const acc = picked[0];
   try {
     let d = await composeEmail(db, { accountId: acc.id, fromEmail: acc.email, to: o.to, about: o.about, today: localNow(tz).date });
-    const attached = (o.attach ? await attachFound(db, d.id, o.attach, localNow(tz).date) : "") + missingAttachmentNote(db, d.id);
+    const attached = (o.attach ? await attachFound(db, d.id, o.attach, localNow(tz).date, o.attachLink) : "") + missingAttachmentNote(db, d.id);
     if (attached) d = getDraft(db, d.id) ?? d;
     return {
       text: `Here's a draft${o.to ? ` to ${o.to}` : ""}, from ${accountName(acc)}.${attached} It's saved in Email → Drafts. ${sendHint(db, acc.id, "new")}${d.to ? "" : " Add the recipient's address in Drafts."}`,

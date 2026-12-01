@@ -6,7 +6,7 @@ import { getProvider } from "./provider/index.js";
 import { getBudget, spend } from "./system/budget.js";
 import { addDays, weekdayOf } from "./time.js";
 import { usableAccounts } from "./google/accounts.js";
-import { plainAsk, shownEmails, type Intent } from "./google/chat.js";
+import { plainAsk, shownEmails, wantsLink, type Intent } from "./google/chat.js";
 
 /**
  * Understanding a chat message: one step that works out what the user MEANS before anything answers it.
@@ -57,7 +57,7 @@ export type Route =
   | { route: "reply"; text: string; category: Category; notice?: boolean } // a clarifying question, or an honest "I can't do that yet"
   | { route: "planner"; note?: string; category: Category }
   | { route: "pref"; kind: "important" | "ignore" | "topic"; value: string; category: Category }
-  | { route: "compose"; to: string; about: string; account?: string; attach?: string; category: Category }
+  | { route: "compose"; to: string; about: string; account?: string; attach?: string; attachLink?: boolean; category: Category }
   | { route: "calendar_change"; category: Category }
   | { route: "documents"; words: string[]; type: "" | "doc" | "sheet" | "slides" | "pdf"; question: string; since: string | null; account?: string; pick: number; category: Category };
 
@@ -142,7 +142,7 @@ A question can be a request: "can you add this?" asks Nikki to add it (action_re
 
 Then choose "action":
 - "email_compose": write a NEW email (not a reply to an email shown or found), for the user to send themselves. Put the recipient (email address if given, else their name) in "recipient", what to say in "instruction", and the sending account in "account" ONLY if the user named one.
-- With "email_compose" or "email_draft": if the user asks to attach or include a file from their Drive ("attach the budget sheet", "with the latest proposal"), put the words to find it (names, topics; not words like file, doc, latest) in "attach"; otherwise "". Only files from Drive can be attached.
+- With "email_compose" or "email_draft": if the user asks to attach or include a file from their Drive, or its link ("attach the budget sheet", "with the latest proposal", "add the link to the dashboard"), put the words to find it (names, topics; not words like file, doc, latest) in "attach"; otherwise "". Only files from Drive can be attached.
 - "briefing": the user wants an overview of their day or what matters now ("brief me", "what should I focus on today?", "anything I need to know?", "catch me up"). "from" = the day (YYYY-MM-DD; today unless they say another day).
 - "meeting_prep": the user wants to be prepared for a meeting ("prep me for the board call", "what do I need to know before my 3 PM?", "who's in my next meeting?"). Put the meeting's name or time in "subject" ("" for their next meeting) and its day in "from" only if they said one.
 - "project_update": the user wants an update on, the status of, or the latest on ONE project, client, deal or topic ("give me an update on the Revivo pilot", "where are we with Avagama?", "what's happening with the State Council proposal?"). Put its name in "subject" (a few words, without "project" or "update"). Not for the whole day ("briefing") or one meeting ("meeting_prep").
@@ -197,7 +197,7 @@ export function toRoute(o: Record<string, unknown>, c: { today: string; text: st
   if (action === "email_compose") {
     if (!c.gmail) return { route: "reply", text: "Gmail isn't connected yet, so I can't write emails from your account. You can connect it under Accounts.", category, notice: true };
     const about = one(o.instruction, 600) || c.text.slice(0, 600);
-    return { route: "compose", to: one(o.recipient, 300), about, account: one(o.account, 120) || undefined, attach: one(o.attach, 160) || undefined, category: "draft_creation" };
+    return { route: "compose", to: one(o.recipient, 300), about, account: one(o.account, 120) || undefined, attach: one(o.attach, 160) || undefined, ...(one(o.attach, 160) && wantsLink(c.text) ? { attachLink: true } : {}), category: "draft_creation" };
   }
   if (action.startsWith("email_") && action !== "email_pref") {
     if (!c.gmail) return { route: "reply", text: "Gmail isn't connected yet, so I can't look at your email. You can connect it under Accounts.", category, notice: true };
@@ -213,7 +213,7 @@ export function toRoute(o: Record<string, unknown>, c: { today: string; text: st
     const lab = label || (pick ? "That email" : "Your latest email");
     if (action === "email_explain") return answer({ kind: "email_explain", query: q, pick: pick || undefined, question: one(o.question, 300) || c.text, label: lab, account });
     if (action === "email_open") return answer({ kind: "email_open", query: q, pick: pick || undefined, label: lab, account });
-    if (action === "email_draft") return answer({ kind: "email_draft", query: q, pick: pick || undefined, instruction: one(o.instruction, 500), label: lab, account, ...(one(o.attach, 160) ? { attach: one(o.attach, 160) } : {}), ...(ANOTHER.test(c.text) ? { alternative: true } : {}) });
+    if (action === "email_draft") return answer({ kind: "email_draft", query: q, pick: pick || undefined, instruction: one(o.instruction, 500), label: lab, account, ...(one(o.attach, 160) ? { attach: one(o.attach, 160), ...(wantsLink(c.text) ? { attachLink: true } : {}) } : {}), ...(ANOTHER.test(c.text) ? { alternative: true } : {}) });
     return null;
   }
   if (action === "documents") {

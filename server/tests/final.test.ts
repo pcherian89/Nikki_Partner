@@ -695,6 +695,7 @@ test("'please find attached' with nothing attached is caught", async () => {
   assert.equal(mentionsAttachment("Hi,\n\nPlease find attached the Operation Meghalaya 2027 – Daily Dashboard."), true);
   assert.equal(mentionsAttachment("I've enclosed the budget."), true);
   assert.equal(mentionsAttachment("Thanks for the update, see you Friday."), false);
+  assert.equal(mentionsAttachment("Please find attached the dashboard.\n\nDashboard: https://docs.google.com/spreadsheets/d/x/edit"), false, "a Drive link counts");
 });
 
 test("Drive: Google's one-time question is shown as a card (not an error); after 'Always allow' the search runs and the account shows Drive working", async () => {
