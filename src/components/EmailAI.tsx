@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import type { AppActions } from "../App";
 
 /** Stage 1B views: what an email says (with one-tap tasks) and a reply draft you send yourself. */
@@ -85,34 +85,116 @@ export function EmailInsightView({
   );
 }
 
+const REWRITES: [string, string][] = [
+  ["shorter", "Shorter"],
+  ["warmer", "Warmer"],
+  ["formal", "More formal"],
+  ["polish", "Polish"],
+];
+
 /**
- * A reply draft you can edit, copy and send yourself from Gmail. When it's kept in Nikki's Drafts (draftId), your
- * edits are saved there as you type, so you can come back to it from Email → Drafts.
+ * A draft you can edit, rewrite, copy and send yourself from Gmail. When it's kept in Nikki's Drafts (draftId), your
+ * edits are saved there as you type, so you can come back to it from Email → Drafts. Rewrites keep the earlier text
+ * as a version you can bring back.
  */
-export function EmailDraftView({ draft, link, onChange }: { draft: Any; link?: string; onChange?: (d: Any) => void }) {
+export function EmailDraftView({ draft, link, onChange }: { draft: Any; link?: string | null; onChange?: (d: Any) => void }) {
   const [body, setBody] = useState<string>(draft.body);
+  const [subject, setSubject] = useState<string>(draft.subject ?? "");
+  const [to, setTo] = useState<string>(draft.to ?? "");
+  const [cc, setCc] = useState<string>(draft.cc ?? "");
+  const [bcc, setBcc] = useState<string>(draft.bcc ?? "");
+  const [showCc, setShowCc] = useState<boolean>(!!(draft.cc || draft.bcc));
+  const [versions, setVersions] = useState<Any[]>(draft.versions ?? []);
+  const [showVersions, setShowVersions] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [save, setSave] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [err, setErr] = useState<string | null>(null);
+  const [gmail, setGmail] = useState<{ url: string | null; saved: boolean; outOfDate: boolean }>({ url: draft.gmailDraftUrl ?? null, saved: draft.storedIn === "gmail", outOfDate: !!draft.gmailOutOfDate });
+  const [gmailNote, setGmailNote] = useState<string | null>(null);
+  const [conflict, setConflict] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   const latest = useRef(body);
+  const id = draft.draftId ?? draft.id;
+  const isNew = draft.kind === "new" || (!draft.threadId && !link && draft.kind !== "reply" && !draft.replyToSubject);
   useEffect(() => () => window.clearTimeout(timer.current), []);
-  const persist = async (text: string) => {
-    if (!draft.draftId) return;
+  const apply = (d: Any) => {
+    setBody(d.body);
+    latest.current = d.body;
+    setSubject(d.subject);
+    setVersions(d.versions ?? []);
+    onChange?.(d);
+  };
+  const persist = async (patch: Record<string, string>) => {
+    if (!id) return;
     setSave("saving");
+    setErr(null);
     try {
-      const r = await api<Any>("PATCH", `/api/email-drafts/${encodeURIComponent(draft.draftId)}`, { body: text });
-      if (latest.current === text) setSave("saved");
+      const r = await api<Any>("PATCH", `/api/email-drafts/${encodeURIComponent(id)}`, patch);
+      if (patch.body === undefined || latest.current === patch.body) setSave("saved");
       onChange?.(r.draft);
-    } catch {
+    } catch (e) {
       setSave("error");
+      setErr((e as Error).message);
     }
   };
   const edit = (text: string) => {
     setBody(text);
     latest.current = text;
-    if (!draft.draftId) return;
+    if (!id) return;
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => persist(text), 800);
+    timer.current = window.setTimeout(() => persist({ body: text }), 800);
+  };
+  const rewrite = async (style: string) => {
+    if (!id) return;
+    window.clearTimeout(timer.current);
+    setBusy(style);
+    setErr(null);
+    try {
+      if (latest.current !== draft.body) await api<Any>("PATCH", `/api/email-drafts/${encodeURIComponent(id)}`, { body: latest.current });
+      apply((await api<Any>("POST", `/api/email-drafts/${encodeURIComponent(id)}/rewrite`, { style })).draft);
+      setSave("saved");
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+  /** Save to Gmail Drafts (never sends). Saves your latest edit in Nikki first. */
+  const toGmail = async (onConflict?: "replace" | "keep_gmail") => {
+    if (!id) return;
+    window.clearTimeout(timer.current);
+    setBusy("gmail");
+    setErr(null);
+    setGmailNote(null);
+    try {
+      if (latest.current !== draft.body) await api<Any>("PATCH", `/api/email-drafts/${encodeURIComponent(id)}`, { body: latest.current });
+      const r = await api<Any>("POST", `/api/email-drafts/${encodeURIComponent(id)}/gmail`, onConflict ? { onConflict } : {});
+      setConflict(false);
+      setSave("idle");
+      if (r.outcome === "copied_from_gmail") apply(r.draft);
+      else onChange?.(r.draft);
+      setGmail({ url: r.draft.gmailDraftUrl ?? null, saved: true, outOfDate: false });
+      setGmailNote(
+        r.note ??
+          (r.outcome === "created" ? "Saved in Gmail's Drafts. Open it there to check and send it yourself." : r.outcome === "updated" ? "Updated in Gmail's Drafts." : r.outcome === "unchanged" ? "Gmail already has this version." : null),
+      );
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "gmail_draft_edited") setConflict(true);
+      if (e instanceof ApiError && e.code === "gmail_draft_gone") setGmail({ url: null, saved: false, outOfDate: false });
+      setErr((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const restore = async (index: number) => {
+    setErr(null);
+    try {
+      apply((await api<Any>("POST", `/api/email-drafts/${encodeURIComponent(id)}/restore`, { index })).draft);
+      setShowVersions(false);
+    } catch (e) {
+      setErr((e as Error).message);
+    }
   };
   const copy = async () => {
     try {
@@ -123,23 +205,89 @@ export function EmailDraftView({ draft, link, onChange }: { draft: Any; link?: s
       setCopied(false);
     }
   };
+  const field = (label: string, value: string, set: (v: string) => void, key: string, placeholder = "") => (
+    <label className="draft-field small">
+      <span className="muted">{label}</span>
+      <input value={value} placeholder={placeholder} maxLength={key === "subject" ? 300 : 4000} onChange={(e) => set(e.target.value)} onBlur={() => id && value !== (draft[key] ?? "") && persist({ [key]: value })} />
+    </label>
+  );
   return (
     <div className="email-ai">
-      <p className="small muted">
-        {draft.from && <>From: {draft.from} · </>}To: {draft.to} · {draft.subject}
-      </p>
-      <textarea className="email-draft" aria-label="Draft reply" value={body} rows={Math.min(16, Math.max(6, body.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 34)), 1)))} onChange={(e) => edit(e.target.value)} onBlur={() => draft.draftId && body !== draft.body && save !== "saved" && (window.clearTimeout(timer.current), persist(body))} />
+      {draft.from && <p className="small muted">From: {draft.from}</p>}
+      {id ? (
+        <div className="draft-fields">
+          {field("To", to, setTo, "to", "name@example.com")}
+          {showCc ? (
+            <>
+              {field("Cc", cc, setCc, "cc")}
+              {field("Bcc", bcc, setBcc, "bcc")}
+            </>
+          ) : (
+            <button className="link small" type="button" onClick={() => setShowCc(true)}>Add Cc or Bcc</button>
+          )}
+          {field("Subject", subject, setSubject, "subject")}
+        </div>
+      ) : (
+        <p className="small muted">To: {draft.to} · {draft.subject}</p>
+      )}
+      <textarea className="email-draft" aria-label="Draft" value={body} rows={Math.min(16, Math.max(6, body.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 34)), 1)))} onChange={(e) => edit(e.target.value)} onBlur={() => id && body !== draft.body && save !== "saved" && (window.clearTimeout(timer.current), persist({ body }))} />
+      {id && (
+        <div className="row gap wrap draft-rewrite" aria-label="Rewrite the draft">
+          {REWRITES.map(([style, label]) => (
+            <button key={style} className="btn small ghost" disabled={!!busy} onClick={() => rewrite(style)}>
+              {busy === style ? "Rewriting…" : label}
+            </button>
+          ))}
+          {versions.length > 0 && (
+            <button className="btn small ghost" onClick={() => setShowVersions((v) => !v)} aria-expanded={showVersions}>
+              Earlier versions ({versions.length})
+            </button>
+          )}
+        </div>
+      )}
+      {showVersions && (
+        <ul className="draft-versions">
+          {versions.map((v: Any, i: number) => (
+            <li key={`${v.at}-${i}`}>
+              <span className="small">{v.body.slice(0, 120)}{v.body.length > 120 ? "…" : ""}</span>
+              <button className="btn small" onClick={() => restore(i)}>Use this one</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {err && <p className="error small" role="alert">{err}</p>}
+      {conflict && (
+        <div className="row gap wrap">
+          <button className="btn small" disabled={!!busy} onClick={() => toGmail("keep_gmail")}>Keep Gmail's version</button>
+          <button className="btn small ghost" disabled={!!busy} onClick={() => toGmail("replace")}>Replace it with this one</button>
+        </div>
+      )}
+      {gmailNote && <p className="small" role="status">{gmailNote}</p>}
       <div className="row gap wrap">
-        <button className="btn small primary" onClick={copy}>{copied ? "Copied ✓" : "Copy the draft"}</button>
-        {link && (
+        {id && draft.gmailAllowed && (
+          <button className="btn small primary" disabled={!!busy || draft.status === "done"} onClick={() => toGmail()}>
+            {busy === "gmail" ? "Saving to Gmail…" : gmail.saved ? (gmail.outOfDate || save === "saved" ? "Update in Gmail" : "Saved in Gmail ✓") : "Save to Gmail Drafts"}
+          </button>
+        )}
+        {gmail.saved && gmail.url && (
+          <a className="btn small" href={gmail.url} target="_blank" rel="noreferrer">
+            Open the draft in Gmail
+          </a>
+        )}
+        <button className={`btn small${id && draft.gmailAllowed ? "" : " primary"}`} onClick={copy}>{copied ? "Copied ✓" : "Copy the draft"}</button>
+        {link && !gmail.saved && (
           <a className="btn small" href={link} target="_blank" rel="noreferrer">
             Open in Gmail to send
           </a>
         )}
       </div>
       <p className="small muted">
-        {draft.draftId && (save === "saving" ? "Saving… · " : save === "error" ? "Couldn’t save your edit; it’s still here to copy · " : "Kept in Email → Drafts · ")}
-        Nikki doesn't send email. In Gmail, tap Reply{draft.from ? ` (from ${draft.from})` : ""}, paste the draft, check it and send it yourself.
+        {id && (save === "saving" ? "Saving… · " : save === "error" ? "Couldn’t save your edit; it’s still here to copy · " : "Kept in Email → Drafts · ")}
+        {gmail.saved
+          ? `Nikki doesn't send email. Open the draft in Gmail${draft.from ? ` (${draft.from})` : ""}, check it and send it yourself.`
+          : draft.gmailAllowed
+            ? `Nikki doesn't send email. Save it to Gmail's Drafts${draft.from ? ` in ${draft.from}` : ""}, then check it and send it yourself there.`
+            : `Nikki doesn't send email. In Gmail, tap ${isNew ? "Compose" : "Reply"}${draft.from ? ` (from ${draft.from})` : ""}, paste the draft, check it and send it yourself.`}
       </p>
     </div>
   );

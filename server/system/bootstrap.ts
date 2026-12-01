@@ -12,7 +12,7 @@ import { pruneNotifications, sendQuietDigest } from "./notifications.js";
 import { seedSpaces } from "./spaces.js";
 import { runRestoreCheck } from "../google/recovery.js";
 import { clearEmailFromChat } from "../google/accounts.js";
-import { DRAFT_RETENTION_DAYS, purgeDrafts } from "../google/drafts.js";
+import { remindOffsiteBackup } from "./offsite.js";
 
 registerJobHandler("system.quiet_digest", async (db) => void (await sendQuietDigest(db)));
 registerJobHandler("system.scheduled_actions", async (db) => void (await runScheduledActions(db)));
@@ -20,13 +20,15 @@ registerJobHandler("system.backup", async (db) => {
   // Each nightly backup is test-restored straight away, so the recovery check always reflects the newest file.
   if (await makeBackup(db)) runRestoreCheck(db);
 });
-registerJobHandler("system.housekeeping", (db) => {
+registerJobHandler("system.housekeeping", async (db) => {
+  // Once a week, if the newest copy on your own device is more than 6 days old.
+  await remindOffsiteBackup(db).catch(() => undefined);
   pruneNotifications(db);
   pruneBackups();
   // Email headers shown in chat are kept for 30 days at most.
   clearEmailFromChat(db, (_g, createdAt) => Date.parse(createdAt) < Date.now() - 30 * 86_400_000);
-  // Reply drafts untouched for 30 days.
-  purgeDrafts(db, { olderThanDays: DRAFT_RETENTION_DAYS });
+  db.prepare("DELETE FROM email_triage WHERE created_at < ?").run(new Date(Date.now() - 30 * 86_400_000).toISOString());
+  // Drafts are your own writing and are kept until you delete them (owner decision, 30 Nov 2026).
 });
 
 /** Seeds the built-in jobs (idempotent: ids are fixed, schedules kept unless changed here). */

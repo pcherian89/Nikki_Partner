@@ -23,21 +23,26 @@ const dayLabel = (d: string, today: string) => {
   return new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).format(dt);
 };
 
+const TRIAGE_LABEL: Record<string, string> = { needs_reply: "Needs your reply", waiting: "Waiting on others", fyi: "Worth knowing", noise: "Newsletters and automated" };
+
 export function GoogleCard({ g, tz, actions }: { g: Any; tz: string; actions: AppActions }) {
   if (g.kind === "email") {
     return (
       <div className="g-card">
         {g.items?.length > 0 && (
           <ul className="g-list">
-            {g.items.map((i: Any) => (
-              <li key={i.threadId}>
+            {g.items.map((i: Any, n: number) => (
+              <li key={`${i.accountId}-${i.threadId}`}>
+                {g.triage && i.triage && i.triage.bucket !== g.items[n - 1]?.triage?.bucket && <p className="triage-head label small">{TRIAGE_LABEL[i.triage.bucket] ?? i.triage.bucket}</p>}
                 <button className={`g-row mail ${i.unread ? "unread" : ""}`} onClick={() => openEmailThread(actions, i.accountId, i.threadId)}>
                   <span className="g-main">
                     <strong>
                       {i.unread && <span className="unread-dot" aria-label="unread" />}
                       {i.sender}
+                      {i.standing === "important" && <span className="pref-star" title="A sender you marked important"> ★</span>}
                     </strong>
                     <span className="g-sub">{i.subject}</span>
+                    {i.triage?.reason && <span className="g-reason small muted">{i.triage.urgent && <span className="triage-urgent">Urgent · </span>}{i.triage.reason}</span>}
                     {i.accountName && <span className="g-acct small muted">{i.accountName}</span>}
                   </span>
                   <span className="g-when muted">{fmtMailDate(i.date, tz)}</span>
@@ -154,6 +159,34 @@ export function GoogleCard({ g, tz, actions }: { g: Any; tz: string; actions: Ap
       <div className="g-card">
         <GoogleApproval approval={g.approval} onDone={(allowed) => allowed && g.retryText && actions.send(g.retryText)} />
         <p className="g-source small muted">{g.source}</p>
+      </div>
+    );
+  }
+  if (g.kind === "briefing") {
+    // The facts the briefing was written from, so every line can be checked (collapsed by default).
+    return (
+      <div className="g-card">
+        <details className="briefing-facts">
+          <summary className="small">What this is based on</summary>
+          {(g.sections ?? []).map((s: Any) => (
+            <div key={s.id} className="briefing-section">
+              <p className="label small">{s.heading}</p>
+              {s.lines.length ? (
+                <ul className="plain-list small">
+                  {s.lines.map((l: Any, i: number) => (
+                    <li key={i}>
+                      {l.link ? <a className="link" href={l.link} target="_blank" rel="noreferrer">{l.text}</a> : l.text}
+                      <span className="muted"> · {l.source}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="small muted">Nothing.</p>
+              )}
+            </div>
+          ))}
+        </details>
+        <p className="g-source small muted">{g.source} · {ago(g.fetchedAt)}</p>
       </div>
     );
   }

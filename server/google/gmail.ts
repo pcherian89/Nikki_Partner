@@ -1,4 +1,5 @@
 import type { DB } from "../db.js";
+import { listPreferences, senderStanding } from "./preferences.js";
 import { UserFacingError } from "../errors.js";
 import { requireSpace } from "../system/spaces.js";
 import { accessToken, googleAccount, markNeedsReconnect, usableAccounts, type GoogleAccount } from "./accounts.js";
@@ -27,6 +28,8 @@ export interface EmailSummary {
   important: boolean;
   starred: boolean;
   inInbox: boolean;
+  /** From your email preferences: a sender you marked important, or one to ignore. Never changes Gmail. */
+  standing?: "important" | "ignore" | null;
   category: string | null;
   link: string;
   flagged: string[];
@@ -217,7 +220,7 @@ export async function searchEmail(db: DB, opts: { accountId?: string; query: str
   const acc = pickAccount(db, opts.accountId);
   const query = clean(opts.query, 400).trim() || "in:inbox";
   const limit = Math.max(1, Math.min(50, opts.limit ?? 15));
-  return cached(
+  const res = await cached(
     `${acc.id}|s|${query}|${limit}`,
     async () => {
       const r = await call(db, acc, "search_threads", { query, pageSize: limit });
@@ -240,6 +243,9 @@ export async function searchEmail(db: DB, opts: { accountId?: string; query: str
     },
     opts.fresh,
   );
+  // Your preferences are applied after the cache, so a change shows at once.
+  const prefs = listPreferences(db);
+  return prefs.length ? { ...res, threads: res.threads.map((t) => ({ ...t, standing: senderStanding(prefs, t.sender, t.senderEmail) })) } : res;
 }
 
 /** Opens a conversation as plain text. */

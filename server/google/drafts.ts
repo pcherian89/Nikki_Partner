@@ -1,25 +1,42 @@
+import { createHash } from "node:crypto";
 import { clockIso, newId, type DB } from "../db.js";
 import { UserFacingError } from "../errors.js";
-import { accountName, googleAccount, listGoogleAccounts } from "./accounts.js";
+import { accountName, googleAccount } from "./accounts.js";
 
 /**
- * Stage 2: Drafts. Every reply Nikki writes is kept here until you deal with it, so you never have to look through
- * old chats. One open draft per conversation: writing a new reply to the same email updates that draft instead of
- * adding another. Drafts are stored only in Nikki (nothing goes to Gmail) and Nikki never sends them.
+ * Drafts: every email Nikki writes for you is kept here until you deal with it.
  *
- * Retention: drafts are written from Google data, so they follow the same rule as other Google-derived data. They
- * are removed when you disconnect the account, and 30 days after you last touched them.
+ * - A reply to an email you already have a draft for updates that draft, and the previous text is kept as an earlier
+ *   version (so asking for a revision never makes duplicates, and nothing is silently lost). "Write another version"
+ *   makes a separate draft instead. New emails (not replies) never collide with each other.
+ * - Drafts are stored only in Nikki unless you save one to Gmail (gmailDrafts.ts, only on an account where you allowed
+ *   it). Nikki never sends them. A draft saved to Gmail keeps its Nikki copy; "Update in Gmail" saves your changes there.
+ *
+ * Retention (owner decision, 30 Nov 2026): drafts are your own writing, so they stay until you delete them. Google's
+ * policy sets no fixed time limit. Disconnecting an account keeps its drafts, marked "account disconnected", so you
+ * can copy or delete them; the account's cached email and events are still removed as before.
  */
 
 export type DraftStatus = "draft" | "done";
+export const MAX_VERSIONS = 10;
+
+export interface DraftVersion {
+  subject: string;
+  body: string;
+  at: string;
+}
 
 export interface EmailDraftRecord {
   id: string;
+  kind: "reply" | "new";
   accountId: string;
   accountEmail: string | null;
   accountName: string;
+  accountConnected: boolean;
   threadId: string | null;
   to: string;
+  cc: string;
+  bcc: string;
   subject: string;
   body: string;
   status: DraftStatus;
@@ -27,15 +44,26 @@ export interface EmailDraftRecord {
   replyToSubject: string | null;
   gmailLink: string | null;
   storedIn: "nikki" | "gmail";
+  /** Gmail's own address for the saved draft. */
+  gmailDraftUrl: string | null;
+  gmailSavedAt: string | null;
+  /** Changed in Nikki since it was last saved to Gmail. */
+  gmailOutOfDate: boolean;
+  /** You allowed Nikki to save drafts in this account's Gmail. */
+  gmailAllowed: boolean;
+  versions: DraftVersion[];
   createdAt: string;
   updatedAt: string;
 }
 
 type Row = {
   id: string;
+  kind: string | null;
   account_id: string;
   thread_id: string | null;
   to_addr: string;
+  cc: string | null;
+  bcc: string | null;
   subject: string;
   body: string;
   status: string;
@@ -43,21 +71,44 @@ type Row = {
   reply_to_subject: string | null;
   gmail_link: string | null;
   gmail_draft_id: string | null;
+  gmail_message_id: string | null;
+  gmail_saved_hash: string | null;
+  gmail_saved_at: string | null;
+  gmail_draft_url: string | null;
+  versions: string | null;
+  from_email: string | null;
   created_at: string;
   updated_at: string;
 };
 
-export const DRAFT_RETENTION_DAYS = 30;
+/** A fingerprint of what would be saved to Gmail (recipients, subject, text). */
+export function draftHash(r: { to_addr: string; cc: string | null; bcc: string | null; subject: string; body: string }): string {
+  return createHash("sha256").update(JSON.stringify([r.to_addr, r.cc ?? "", r.bcc ?? "", r.subject, r.body])).digest("hex").slice(0, 32);
+}
+
+function versionsOf(raw: string | null): DraftVersion[] {
+  try {
+    const v = JSON.parse(raw || "[]");
+    return Array.isArray(v) ? v.filter((x) => x && typeof x.body === "string").slice(0, MAX_VERSIONS) : [];
+  } catch {
+    return [];
+  }
+}
 
 function toRecord(db: DB, r: Row): EmailDraftRecord {
   const acc = googleAccount(db, r.account_id);
+  const connected = !!acc && acc.status !== "revoked";
   return {
     id: r.id,
+    kind: r.kind === "new" ? "new" : "reply",
     accountId: r.account_id,
-    accountEmail: acc?.email ?? null,
-    accountName: acc ? accountName(acc) : "Disconnected account",
+    accountEmail: acc?.email ?? r.from_email ?? null,
+    accountName: acc ? accountName(acc) : r.from_email ?? "Disconnected account",
+    accountConnected: connected,
     threadId: r.thread_id,
     to: r.to_addr,
+    cc: r.cc ?? "",
+    bcc: r.bcc ?? "",
     subject: r.subject,
     body: r.body,
     status: r.status === "done" ? "done" : "draft",
@@ -65,49 +116,95 @@ function toRecord(db: DB, r: Row): EmailDraftRecord {
     replyToSubject: r.reply_to_subject,
     gmailLink: r.gmail_link,
     storedIn: r.gmail_draft_id ? "gmail" : "nikki",
+    gmailDraftUrl: r.gmail_draft_id ? r.gmail_draft_url : null,
+    gmailSavedAt: r.gmail_draft_id ? r.gmail_saved_at : null,
+    gmailOutOfDate: !!r.gmail_draft_id && r.gmail_saved_hash !== draftHash(r),
+    gmailAllowed: connected && !!acc?.services.includes("gmail_drafts"),
+    versions: versionsOf(r.versions),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
 }
 
-/** Keeps a reply Nikki just wrote. Updates the open draft for the same conversation rather than adding a second one. */
+/** Puts the current text on the list of earlier versions (newest first, at most 10), unless it's unchanged. */
+function withPrevious(cur: Row, next: { subject: string; body: string }): string {
+  const list = versionsOf(cur.versions);
+  if (cur.body.trim() && (cur.body !== next.body || cur.subject !== next.subject)) list.unshift({ subject: cur.subject, body: cur.body, at: cur.updated_at });
+  return JSON.stringify(list.slice(0, MAX_VERSIONS));
+}
+
+export const draftRow = (db: DB, id: string) => row(db, id);
+export type DraftRow = Row;
+const row = (db: DB, id: string) => db.prepare("SELECT * FROM email_drafts WHERE id = ?").get(id) as Row | undefined;
+const fromEmail = (db: DB, accountId: string) => googleAccount(db, accountId)?.email ?? null;
+
+/**
+ * Keeps a reply Nikki just wrote. Updates the open draft for the same conversation (keeping the old text as an
+ * earlier version) rather than adding a second one, unless you asked for another version.
+ */
 export function keepDraft(
   db: DB,
-  d: { accountId: string; threadId: string; to: string; subject: string; body: string; replyToSender: string; replyToSubject: string; link: string | null },
+  d: { accountId: string; threadId: string; to: string; subject: string; body: string; replyToSender: string; replyToSubject: string; link: string | null; alternative?: boolean },
 ): EmailDraftRecord {
   const now = clockIso();
-  const open = db.prepare("SELECT id FROM email_drafts WHERE account_id = ? AND thread_id = ? AND status = 'draft' ORDER BY updated_at DESC LIMIT 1").get(d.accountId, d.threadId) as { id: string } | undefined;
+  const open = d.alternative
+    ? undefined
+    : (db.prepare("SELECT * FROM email_drafts WHERE account_id = ? AND thread_id = ? AND status = 'draft' ORDER BY updated_at DESC LIMIT 1").get(d.accountId, d.threadId) as Row | undefined);
   const id = open?.id ?? newId("drft");
   if (open) {
-    db.prepare("UPDATE email_drafts SET to_addr = ?, subject = ?, body = ?, reply_to_sender = ?, reply_to_subject = ?, gmail_link = ?, updated_at = ? WHERE id = ?").run(
-      d.to.slice(0, 320), d.subject.slice(0, 300), d.body.slice(0, 10_000), d.replyToSender.slice(0, 200), d.replyToSubject.slice(0, 300), d.link, now, id,
+    db.prepare("UPDATE email_drafts SET to_addr = ?, subject = ?, body = ?, reply_to_sender = ?, reply_to_subject = ?, gmail_link = ?, versions = ?, updated_at = ? WHERE id = ?").run(
+      d.to.slice(0, 320), d.subject.slice(0, 300), d.body.slice(0, 10_000), d.replyToSender.slice(0, 200), d.replyToSubject.slice(0, 300), d.link, withPrevious(open, d), now, id,
     );
   } else {
     db.prepare(
-      "INSERT INTO email_drafts (id, account_id, thread_id, to_addr, subject, body, status, reply_to_sender, reply_to_subject, gmail_link, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)",
-    ).run(id, d.accountId, d.threadId, d.to.slice(0, 320), d.subject.slice(0, 300), d.body.slice(0, 10_000), d.replyToSender.slice(0, 200), d.replyToSubject.slice(0, 300), d.link, now, now);
+      "INSERT INTO email_drafts (id, kind, account_id, thread_id, to_addr, subject, body, status, reply_to_sender, reply_to_subject, gmail_link, from_email, created_at, updated_at) VALUES (?, 'reply', ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)",
+    ).run(id, d.accountId, d.threadId, d.to.slice(0, 320), d.subject.slice(0, 300), d.body.slice(0, 10_000), d.replyToSender.slice(0, 200), d.replyToSubject.slice(0, 300), d.link, fromEmail(db, d.accountId), now, now);
   }
   return getDraft(db, id)!;
 }
 
+/** Keeps a new email (not a reply). Each one is its own draft. */
+export function keepNewDraft(db: DB, d: { accountId: string; to: string; cc?: string; subject: string; body: string }): EmailDraftRecord {
+  const now = clockIso();
+  const id = newId("drft");
+  db.prepare(
+    "INSERT INTO email_drafts (id, kind, account_id, thread_id, to_addr, cc, subject, body, status, from_email, created_at, updated_at) VALUES (?, 'new', ?, NULL, ?, ?, ?, ?, 'draft', ?, ?, ?)",
+  ).run(id, d.accountId, cleanAddresses(d.to), cleanAddresses(d.cc ?? ""), d.subject.slice(0, 300), d.body.slice(0, 10_000), fromEmail(db, d.accountId), now, now);
+  return getDraft(db, id)!;
+}
+
 export function getDraft(db: DB, id: string): EmailDraftRecord | null {
-  const r = db.prepare("SELECT * FROM email_drafts WHERE id = ?").get(id) as Row | undefined;
+  const r = row(db, id);
   return r ? toRecord(db, r) : null;
 }
 
-/** Drafts for connected accounts, open ones first, newest first. */
+/** All drafts, open ones first, newest first. Drafts from a disconnected account are kept and marked. */
 export function listDrafts(db: DB): EmailDraftRecord[] {
-  const ids = new Set(listGoogleAccounts(db).map((a) => a.id));
   const rows = db.prepare("SELECT * FROM email_drafts ORDER BY CASE status WHEN 'draft' THEN 0 ELSE 1 END, updated_at DESC LIMIT 200").all() as Row[];
-  return rows.filter((r) => ids.has(r.account_id)).map((r) => toRecord(db, r));
+  return rows.map((r) => toRecord(db, r));
 }
 
-export function updateDraft(db: DB, id: string, patch: { subject?: string; body?: string; status?: DraftStatus }): EmailDraftRecord {
-  const cur = getDraft(db, id);
+/** "a@x.com, b@y.com": trimmed, at most 20 addresses, no line breaks (so nothing can be smuggled into headers). */
+export function cleanAddresses(raw: string): string {
+  if (/[\r\n]/.test(raw)) throw new UserFacingError("Addresses can't contain line breaks.", 400, "bad_address");
+  const parts = raw.split(/[,;]+/).map((s) => s.trim()).filter(Boolean);
+  if (parts.length > 20) throw new UserFacingError("That's more than 20 addresses.", 400, "bad_address");
+  // "a@x.com" or "Asha Rao <a@x.com>".
+  const ok = /^(?:[^<>@\r\n]{0,80}<[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+>|[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+)$/;
+  for (const p of parts) if (p.length > 200 || !ok.test(p)) throw new UserFacingError(`“${p.slice(0, 60)}” isn't an email address.`, 400, "bad_address");
+  return parts.join(", ");
+}
+
+/** Your edits. Changing the text keeps the previous text as an earlier version only when Nikki rewrote it (see rewrite). */
+export function updateDraft(db: DB, id: string, patch: { subject?: string; body?: string; to?: string; cc?: string; bcc?: string; status?: DraftStatus }): EmailDraftRecord {
+  const cur = row(db, id);
   if (!cur) throw new UserFacingError("That draft no longer exists.", 404, "not_found");
-  db.prepare("UPDATE email_drafts SET subject = ?, body = ?, status = ?, updated_at = ? WHERE id = ?").run(
+  db.prepare("UPDATE email_drafts SET subject = ?, body = ?, to_addr = ?, cc = ?, bcc = ?, status = ?, updated_at = ? WHERE id = ?").run(
     (patch.subject ?? cur.subject).slice(0, 300),
     (patch.body ?? cur.body).slice(0, 10_000),
+    patch.to !== undefined ? cleanAddresses(patch.to) : cur.to_addr,
+    patch.cc !== undefined ? cleanAddresses(patch.cc) : (cur.cc ?? ""),
+    patch.bcc !== undefined ? cleanAddresses(patch.bcc) : (cur.bcc ?? ""),
     patch.status ?? cur.status,
     clockIso(),
     id,
@@ -115,13 +212,23 @@ export function updateDraft(db: DB, id: string, patch: { subject?: string; body?
   return getDraft(db, id)!;
 }
 
-export function deleteDraft(db: DB, id: string) {
-  if (!db.prepare("DELETE FROM email_drafts WHERE id = ?").run(id).changes) throw new UserFacingError("That draft no longer exists.", 404, "not_found");
+/** Replaces the text with a rewrite (Nikki's), keeping the current text as an earlier version. */
+export function replaceDraftText(db: DB, id: string, next: { subject: string; body: string }): EmailDraftRecord {
+  const cur = row(db, id);
+  if (!cur) throw new UserFacingError("That draft no longer exists.", 404, "not_found");
+  db.prepare("UPDATE email_drafts SET subject = ?, body = ?, versions = ?, updated_at = ? WHERE id = ?").run(next.subject.slice(0, 300), next.body.slice(0, 10_000), withPrevious(cur, next), clockIso(), id);
+  return getDraft(db, id)!;
 }
 
-/** Removes one account's drafts (on disconnect), or drafts untouched for 30 days. */
-export function purgeDrafts(db: DB, o: { accountId?: string; olderThanDays?: number }): number {
-  if (o.accountId) return db.prepare("DELETE FROM email_drafts WHERE account_id = ?").run(o.accountId).changes;
-  const cutoff = new Date(Date.now() - (o.olderThanDays ?? DRAFT_RETENTION_DAYS) * 86_400_000).toISOString();
-  return db.prepare("DELETE FROM email_drafts WHERE updated_at < ?").run(cutoff).changes;
+/** Brings back an earlier version (the current text becomes an earlier version in turn). */
+export function restoreVersion(db: DB, id: string, index: number): EmailDraftRecord {
+  const cur = row(db, id);
+  if (!cur) throw new UserFacingError("That draft no longer exists.", 404, "not_found");
+  const v = versionsOf(cur.versions).at(index);
+  if (!v || index < 0) throw new UserFacingError("That version no longer exists.", 404, "not_found");
+  return replaceDraftText(db, id, { subject: v.subject, body: v.body });
+}
+
+export function deleteDraft(db: DB, id: string) {
+  if (!db.prepare("DELETE FROM email_drafts WHERE id = ?").run(id).changes) throw new UserFacingError("That draft no longer exists.", 404, "not_found");
 }

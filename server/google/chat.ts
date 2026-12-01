@@ -8,7 +8,9 @@ import { getFeeds } from "../calendar.js";
 import { getConversation, reasonText, searchEmail, type EmailSummary } from "./gmail.js";
 import { GoogleError, type ApprovalRequest } from "./mcp.js";
 import { UserFacingError } from "../errors.js";
-import { draftReply, explainEmail } from "./understand.js";
+import { composeEmail, draftReply, explainEmail } from "./understand.js";
+import { triageThreads, type Bucket } from "./triage.js";
+import { dayBriefingAnswer, meetingPrepAnswer } from "../briefing.js";
 
 /**
  * Email and calendar questions in the existing chat, answered by the app itself (no AI, no cost):
@@ -23,13 +25,15 @@ import { draftReply, explainEmail } from "./understand.js";
 export type Intent =
   | { kind: "access" }
   | { kind: "clarify"; text: string }
-  | { kind: "email"; query: string; label: string; limit: number; account?: string }
+  | { kind: "email"; query: string; label: string; limit: number; account?: string; triage?: boolean }
   | { kind: "email_explain"; query: string | null; question: string; label: string; pick?: number; account?: string }
-  | { kind: "email_draft"; query: string | null; instruction: string; label: string; pick?: number; account?: string }
+  | { kind: "email_draft"; query: string | null; instruction: string; label: string; pick?: number; account?: string; alternative?: boolean }
   | { kind: "email_open"; query: string | null; label: string; pick?: number; account?: string }
   | { kind: "calendar"; from: string; to: string; label: string }
   | { kind: "next_event" }
-  | { kind: "free"; date: string; start: string; end: string; label: string };
+  | { kind: "free"; date: string; start: string; end: string; label: string }
+  | { kind: "briefing"; date?: string }
+  | { kind: "meeting_prep"; subject: string; date?: string };
 
 const ASK = /^(?:hey\s+nikki[,!]?\s+|nikki[,!]?\s+)?(?:please\s+)?(?:can you\s+|could you\s+|would you\s+)?(?:show|find|search|list|get|check|look|pull up|bring up|open|give me|tell me|any|what|what's|whats|which|did|have|has|do i|are there|is there|is anything|latest|recent|unread|how many|who)\b/i;
 /** Questions about something Nikki did or should do ("have you added the dinner to my calendar?") are for the planner. */
@@ -71,6 +75,11 @@ const STOP_TAIL = /\s+(?:today|yesterday|this week|last week|this month|recently
 /** Builds a Gmail search from plain words. Returns null when the text isn't an email lookup. */
 export function emailIntent(text: string, today: string): Extract<Intent, { kind: "email" | "clarify" }> | null {
   const t = text.trim();
+  // "What needs my reply?", "who am I waiting on?", "anything important in my inbox?": sorted, not just listed.
+  if (/\b(?:need|needs|needing|waiting (?:for|on)|owe)\b.*\b(?:repl(?:y|ies)|respon(?:se|d)|answer)|\bwhat am i waiting (?:on|for)\b|\bwho (?:do i|should i) (?:reply|respond|answer)\b|\b(?:anything|what'?s) (?:important|urgent)\b.*\b(?:inbox|e-?mails?|mail)\b/i.test(t)) {
+    const q = /\btoday\b/i.test(t) ? "in:inbox newer_than:1d" : /\bweek\b/i.test(t) ? "in:inbox newer_than:7d" : "in:inbox newer_than:3d";
+    return { kind: "email", query: q, label: "Your inbox", limit: 25, triage: true };
+  }
   if (!EMAIL_WORD.test(t) || (DOING.test(t) && !NOUN_ASK.test(t)) || !(ASK.test(t) || NOUN_ASK.test(t) || /\?\s*$/.test(t))) return null;
   const parts: string[] = [];
   const said: string[] = [];
@@ -419,7 +428,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
         },
       };
     }
-    const { ref, draft } = await draftReply(db, { ...target, instruction: intent.instruction, today });
+    const { ref, draft } = await draftReply(db, { ...target, instruction: intent.instruction, today, alternative: intent.alternative });
     return {
       text: `Here's a draft reply to ${ref.sender || draft.to} about “${ref.subject}”.${all.length > 1 && ref.accountEmail ? ` It came to ${ref.accountEmail}, so reply from that account.` : ""} It's saved in Email → Drafts. Nikki doesn't send email: copy it, open the conversation in Gmail, paste and send it yourself.`,
       meta: {
@@ -502,9 +511,28 @@ export function freeIntent(text: string, today: string, workStart = "09:00", wor
   return { kind: "free", date: day.from, start, end, label: `${day.label}${part}` };
 }
 
+/** "Brief me", "catch me up", "what does my day look like": the day's briefing. */
+const BRIEF = /^(?:hey\s+)?(?:nikki[,!]?\s+)?(?:please\s+)?(?:can you\s+|could you\s+)?(?:give me (?:a |my )?(?:quick )?(?:briefing|brief|rundown|summary of (?:my|the) day)|brief me|catch me up|(?:my |the )?(?:morning |daily |evening )?briefing|what does (?:my|the) day look like|what'?s my day (?:look(?:ing)? )?like|run me through (?:my|the) day|how does (?:my|the) day look)\b/i;
+/** "Prepare me for the board call", "prep for my 3 PM", "get me ready for my next meeting". */
+const PREP = /^(?:hey\s+)?(?:nikki[,!]?\s+)?(?:please\s+)?(?:can you\s+|could you\s+|help me\s+)?(?:prep(?:are)?|get me ready|brief me)\s+(?:me\s+)?(?:for|on|ahead of|before)\s+(.+?)[?.!]*$/i;
+const MEETINGISH = /\b(meeting|call|interview|session|catch.?up|board|review|1:1|one.on.one|lunch|dinner|presentation|pitch|demo|appointment|next|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/i;
+
+export function briefingIntent(text: string, today: string): Intent | null {
+  const t = text.trim();
+  const p = PREP.exec(t);
+  if (p && MEETINGISH.test(p[1])) {
+    const date = /\btomorrow\b/i.test(p[1]) ? addDays(today, 1) : /\btoday\b/i.test(p[1]) ? today : undefined;
+    return { kind: "meeting_prep", subject: /\bnext\b/i.test(p[1]) && !/\b\d/.test(p[1]) ? "" : p[1].replace(/\b(my|the|our|today'?s?|tomorrow'?s?)\b/gi, " ").replace(/\s+/g, " ").trim(), ...(date ? { date } : {}) };
+  }
+  if (BRIEF.test(t)) return { kind: "briefing", ...(/\btomorrow\b/i.test(t) ? { date: addDays(today, 1) } : {}) };
+  return null;
+}
+
 export function detectIntent(text: string, today: string, opts: { workStart?: string; workEnd?: string } = {}): Intent | null {
   if (text.length > 300) return null;
   if (ACCESS.test(text)) return { kind: "access" };
+  const brief = briefingIntent(text, today);
+  if (brief) return brief;
   const open = openIntent(text, today);
   if (open) return open;
   const understand = understandIntent(text, today);
@@ -537,10 +565,82 @@ const fmtWhen = (iso: string | null, tz: string) => {
   return new Intl.DateTimeFormat("en-GB", { timeZone: tz, day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true }).format(d);
 };
 
+const itemOf = (r: EmailSummary, all: GoogleAccount[], accounts: GoogleAccount[]) => ({
+  accountId: r.accountId,
+  accountEmail: r.accountEmail,
+  threadId: r.threadId,
+  subject: r.subject,
+  sender: r.sender,
+  senderEmail: r.senderEmail,
+  date: r.date,
+  unread: r.unread,
+  important: r.important,
+  messageCount: r.messageCount,
+  link: r.link,
+  flagged: r.flagged.length > 0,
+  ...(r.standing ? { standing: r.standing } : {}),
+  ...(all.length > 1 ? { accountName: accountName(accounts.find((a) => a.id === r.accountId) ?? { label: r.accountEmail ?? "", email: r.accountEmail }) } : {}),
+});
+
+/** "What needs my reply?": the same search, sorted into needs reply / waiting / worth knowing / noise. */
+async function triageAnswer(
+  db: DB,
+  intent: Extract<Intent, { kind: "email" }>,
+  results: EmailSummary[],
+  c: { accounts: GoogleAccount[]; all: GoogleAccount[]; errors: string[]; approvals: ApprovalRequest[]; searchUrl: string; tz: string },
+): Promise<ChatAnswer> {
+  const today = localNow(c.tz).date;
+  if (!results.length) {
+    const text = c.errors.length ? `I couldn't check Gmail just now. ${c.errors[0]}` : c.approvals.length ? "Google wants your permission before I can read one of your accounts. Answer it on the account's card under Accounts, then ask again." : "Nothing in your inbox for that period, so nothing needs your reply.";
+    return { text, meta: { google: { kind: "notice" } } };
+  }
+  const { map, aiUnavailable } = await triageThreads(db, results, { today });
+  const order: Record<Bucket, number> = { needs_reply: 0, waiting: 1, fyi: 2, noise: 3 };
+  const rows = results
+    .map((r) => ({ r, t: map.get(`${r.accountId}|${r.threadId}`)! }))
+    .sort((a, b) => order[a.t.bucket] - order[b.t.bucket] || Number(b.t.urgent) - Number(a.t.urgent) || Number(b.r.standing === "important") - Number(a.r.standing === "important") || (Date.parse(b.r.date ?? "") || 0) - (Date.parse(a.r.date ?? "") || 0));
+  // Where you wrote last, show who you're waiting on rather than your own name.
+  const mine = (r: EmailSummary) => !!r.accountEmail && r.senderEmail?.toLowerCase() === r.accountEmail.toLowerCase();
+  const toWhom = (r: EmailSummary) => (r.to[0] ?? "").replace(/<[^>]*>/, "").replace(/"/g, "").trim() || "them";
+  const items = rows.map(({ r, t }) => ({ ...itemOf(r, c.all, c.accounts), ...(mine(r) ? { sender: `You → ${toWhom(r)}` } : {}), triage: { bucket: t.bucket, urgent: t.urgent, reason: t.reason } }));
+  const count = (b: Bucket) => rows.filter((x) => x.t.bucket === b).length;
+  const line = ({ r, t }: (typeof rows)[number]) => `• ${t.urgent ? "⚠ " : ""}${r.standing === "important" ? "★ " : ""}${mine(r) ? `You → ${toWhom(r)}` : r.sender}: “${r.subject}”${t.reason ? ` (${t.reason})` : ""}${c.all.length > 1 ? ` · ${accountName(c.accounts.find((a) => a.id === r.accountId) ?? { label: r.accountEmail ?? "", email: r.accountEmail })}` : ""}`;
+  const needs = rows.filter((x) => x.t.bucket === "needs_reply");
+  const waiting = rows.filter((x) => x.t.bucket === "waiting");
+  const parts: string[] = [];
+  parts.push(needs.length ? `${needs.length} need${needs.length === 1 ? "s" : ""} your reply:\n${needs.slice(0, 6).map(line).join("\n")}${needs.length > 6 ? `\n…and ${needs.length - 6} more below.` : ""}` : "Nothing needs your reply right now.");
+  if (waiting.length) parts.push(`Waiting on others (${waiting.length}):\n${waiting.slice(0, 3).map(line).join("\n")}`);
+  const rest = [count("fyi") ? `${count("fyi")} worth knowing` : "", count("noise") ? `${count("noise")} newsletters or automated` : ""].filter(Boolean).join(", ");
+  if (rest) parts.push(`Also: ${rest} (below).`);
+  if (aiUnavailable) parts.push(`(Sorted with simple rules, not AI: ${aiUnavailable})`);
+  if (c.errors.length) parts.push(`(Couldn't reach ${c.errors.length} account${c.errors.length === 1 ? "" : "s"}.)`);
+  const where = c.accounts.length === 1 ? ` in ${accountName(c.accounts[0])}` : c.all.length > 1 ? " across your accounts" : "";
+  return {
+    text: `${intent.label}${where}. ${parts.join("\n\n")}`,
+    meta: {
+      google: {
+        kind: "email",
+        accountId: c.accounts.length === 1 ? c.accounts[0].id : undefined,
+        accountIds: c.accounts.map((a) => a.id),
+        query: intent.query,
+        label: intent.label,
+        items,
+        more: false,
+        triage: true,
+        gmailSearchUrl: c.searchUrl,
+        fetchedAt: new Date().toISOString(),
+        source: `Gmail · read-only · sorted by ${aiUnavailable ? "simple rules" : "Nikki's AI from the sender, subject and preview"} · nothing changed in Gmail`,
+      },
+    },
+  };
+}
+
 /** Answers an intent, or returns null to let the planner handle the message as before. */
 export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<ChatAnswer | null> {
   const today = localNow(tz).date;
   if (intent.kind === "access") return accessAnswer(db);
+  if (intent.kind === "briefing") return dayBriefingAnswer(db, tz, intent.date);
+  if (intent.kind === "meeting_prep") return meetingPrepAnswer(db, tz, intent.subject, intent.date);
   if (intent.kind === "email_explain" || intent.kind === "email_draft" || intent.kind === "email_open") return understandAnswer(db, intent, tz);
   if (intent.kind === "email") {
     const all = usableAccounts(db, "gmail");
@@ -571,6 +671,7 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
     }
     if (approvals.length && !results.length) return approvalAnswer(db, approvals[0]);
     results.sort((x, y) => (Date.parse(y.date ?? "") || 0) - (Date.parse(x.date ?? "") || 0));
+    if (intent.triage) return triageAnswer(db, intent, results.slice(0, intent.limit), { accounts, all, errors, approvals, searchUrl, tz });
     const items = results.slice(0, intent.limit).map((r) => ({
       accountId: r.accountId,
       accountEmail: r.accountEmail,
@@ -584,6 +685,7 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
       messageCount: r.messageCount,
       link: r.link,
       flagged: r.flagged.length > 0,
+      ...(r.standing ? { standing: r.standing } : {}),
       ...(all.length > 1 ? { accountName: accountName(accounts.find((a) => a.id === r.accountId) ?? { label: r.accountEmail ?? "", email: r.accountEmail }) } : {}),
     }));
     const where = accounts.length === 1 ? ` (${accountName(accounts[0])})` : all.length > 1 ? ` (${accounts.length === all.length ? "all your accounts" : accountList(accounts)})` : "";
@@ -593,7 +695,7 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
     if (errors.length && !items.length) text = `I couldn't search Gmail just now. ${errors[0]}`;
     else if (!items.length) text = `I didn't find any emails for that${where}. I searched Gmail for: ${intent.query}.${heldText}${!held && shapes.length ? ` (Google's reply contained: ${shapes.join(" | ")}${estimate ? `; it estimated ${estimate} match${estimate === 1 ? "" : "es"}` : ""}.)` : ""}`;
     else {
-      const top = items.slice(0, 3).map((i) => `• ${i.sender}: “${i.subject}”${i.date ? ` (${fmtWhen(i.date, tz)})` : ""}${i.accountName ? ` · ${i.accountName}` : ""}`).join("\n");
+      const top = items.slice(0, 3).map((i) => `• ${i.standing === "important" ? "★ " : ""}${i.sender}: “${i.subject}”${i.date ? ` (${fmtWhen(i.date, tz)})` : ""}${i.accountName ? ` · ${i.accountName}` : ""}`).join("\n");
       text = `${intent.label}${where}: ${items.length}${more ? "+" : ""} conversation${items.length === 1 ? "" : "s"}.\n${top}${items.length > 3 ? "\n…and more below." : ""}`;
     }
     if (items.length && held) text += `\n(${heldText.trim()})`;
@@ -759,3 +861,45 @@ function accessAnswer(db: DB): ChatAnswer {
 }
 
 export const isGoogleError = (e: unknown): e is GoogleError => e instanceof GoogleError;
+
+/**
+ * A new email (not a reply). Nikki never guesses the sending account: with more than one Gmail account and none
+ * named, it asks which one first.
+ */
+export async function composeAnswer(db: DB, o: { to: string; about: string; account?: string }, tz: string): Promise<ChatAnswer> {
+  const all = usableAccounts(db, "gmail");
+  if (!all.length) return notConnected(db);
+  const picked = o.account ? pickAccounts(all, o.account) : all.length === 1 ? all : null;
+  if (o.account && !picked) return { text: `I don't have an account called “${o.account}”. Your accounts are ${accountList(all)}.`, meta: { google: { kind: "reply" } } };
+  if (!picked || picked.length !== 1) {
+    const names = all.map((a) => accountName(a));
+    return {
+      text: `Which account should this email come from: ${names.join(" or ")}?`,
+      meta: { google: { kind: "reply" }, composeProposal: { to: o.to, about: o.about }, quickReplies: names.slice(0, 4) },
+    };
+  }
+  const acc = picked[0];
+  try {
+    const d = await composeEmail(db, { accountId: acc.id, fromEmail: acc.email, to: o.to, about: o.about, today: localNow(tz).date });
+    return {
+      text: `Here's a draft${o.to ? ` to ${o.to}` : ""}, from ${accountName(acc)}. It's saved in Email → Drafts. Nikki doesn't send email: copy it into Gmail and send it yourself.${d.to ? "" : " Add the recipient's address in Drafts."}`,
+      meta: {
+        google: {
+          kind: "email_draft",
+          accountId: acc.id,
+          accountIds: [acc.id],
+          threadId: null,
+          subject: d.subject,
+          sender: "",
+          link: null,
+          draft: { to: d.to, subject: d.subject, body: d.body, from: acc.email, draftId: d.id, gmailAllowed: d.gmailAllowed },
+          fetchedAt: new Date().toISOString(),
+          source: `Written by Nikki's AI · from ${acc.email ?? accountName(acc)} · not sent · nothing changed in Gmail`,
+        },
+      },
+    };
+  } catch (e) {
+    if (e instanceof UserFacingError) return { text: e.message, meta: { google: { kind: "reply" } } };
+    throw e;
+  }
+}

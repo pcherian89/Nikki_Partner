@@ -1,4 +1,5 @@
 import express, { type NextFunction, type Request, type Response } from "express";
+import { addPreference, listPreferences, PREF_KINDS, removePreference } from "./preferences.js";
 import { z } from "zod";
 import { getDb, getProfile, getSetting } from "../db.js";
 import { UserFacingError } from "../errors.js";
@@ -14,8 +15,9 @@ import { googleSetup } from "./config.js";
 import { checkGmail, forgetGmailCache, getConversation, searchEmail } from "./gmail.js";
 import { answerApproval, callsToday, GoogleError, pendingApproval, pendingApprovalsFor } from "./mcp.js";
 import { accessToken } from "./accounts.js";
-import { deleteDraft, DRAFT_RETENTION_DAYS, listDrafts, updateDraft } from "./drafts.js";
-import { draftReply, EMAIL_AI_DAILY_LIMIT, emailAiCallsToday, explainEmail, forgetUnderstandCache } from "./understand.js";
+import { deleteDraft, listDrafts, restoreVersion, updateDraft } from "./drafts.js";
+import { saveToGmail, stopGmailDrafts } from "./gmailDrafts.js";
+import { draftReply, EMAIL_AI_DAILY_LIMIT, emailAiCallsToday, explainEmail, forgetUnderstandCache, REWRITE_STYLES, rewriteDraft } from "./understand.js";
 import { confirmKeySaved, recoveryStatus, runRestoreCheck } from "./recovery.js";
 
 /** Stage 1A routes. Everything under /api needs sign-in; only the Google callback (/oauth/google/callback) doesn't,
@@ -59,7 +61,7 @@ function status() {
     callsToday: callsToday(d),
     overlappingFeeds: overlappingFeeds(d, getFeeds(d)),
     permissions: {
-      can: ["Search and read your Gmail", "Read your Google Calendar events and calendars"],
+      can: ["Search and read your Gmail", "Read your Google Calendar events and calendars", "Save drafts to Gmail's Drafts, only in an account where you tapped “Allow saving drafts”"],
       cannot: ["Send, reply or forward email", "Delete, archive, label, move or mark email as read", "Create, change or delete calendar events", "Let agents use this account"],
     },
   };
@@ -83,7 +85,7 @@ googleRouter.post("/api/google/recovery/check", h((_req, res) => {
 googleRouter.post("/api/google/connect", h((req, res) => {
   personalOnly(req);
   requireRecentAuth(req);
-  const body = parse(z.object({ accountId: z.string().max(60).optional(), spaceId: z.string().max(40).optional(), expectedEmail: z.string().max(120).optional(), label: z.string().max(80).optional() }), req.body);
+  const body = parse(z.object({ accountId: z.string().max(60).optional(), spaceId: z.string().max(40).optional(), expectedEmail: z.string().max(120).optional(), label: z.string().max(80).optional(), drafts: z.boolean().optional() }), req.body);
   res.json(startConnect(db(), body, sessionOf(req)?.id ?? null));
 }));
 
@@ -102,8 +104,9 @@ googleRouter.get("/oauth/google/callback", h(async (req, res) => {
     // First read in the background: calendar copy and a Gmail check. The account card shows progress.
     syncGoogleCalendar(d, r.accountId, tz()).catch(() => undefined);
     checkGmail(d, r.accountId).catch(() => undefined);
-    const to = `/?view=context&google=connected#accounts`;
-    return res.status(200).type("html").send(page("Connected", "Your Google account is connected, read-only. Taking you back to Nikki…", to));
+    const to = `/?view=context&google=${r.drafts === "allowed" ? "drafts" : r.drafts === "declined" ? "drafts_declined" : "connected"}#accounts`;
+    const text = r.drafts === "allowed" ? "Nikki can now save drafts in this Gmail. It never sends them. Taking you back to Nikki…" : "Your Google account is connected, read-only. Taking you back to Nikki…";
+    return res.status(200).type("html").send(page("Connected", text, to));
   }
   const to = `/?view=context&google=error&reason=${encodeURIComponent(r.reason)}#accounts`;
   return res.status(200).type("html").send(page("Not connected", r.message.replace(/[<>&"]/g, ""), to, 8));
@@ -196,19 +199,72 @@ googleRouter.post("/api/google/approvals/:id", h(async (req, res) => {
 
 googleRouter.get("/api/email-drafts", h((req, res) => {
   personalOnly(req);
-  res.json({ drafts: listDrafts(db()), retentionDays: DRAFT_RETENTION_DAYS });
+  res.json({ drafts: listDrafts(db()) });
 }));
 
 googleRouter.patch("/api/email-drafts/:id", h((req, res) => {
   personalOnly(req);
-  const body = parse(z.object({ subject: z.string().max(300).optional(), body: z.string().max(10_000).optional(), status: z.enum(["draft", "done"]).optional() }), req.body);
+  const body = parse(
+    z.object({
+      subject: z.string().max(300).optional(),
+      body: z.string().max(10_000).optional(),
+      to: z.string().max(4000).optional(),
+      cc: z.string().max(4000).optional(),
+      bcc: z.string().max(4000).optional(),
+      status: z.enum(["draft", "done"]).optional(),
+    }),
+    req.body,
+  );
   res.json({ draft: updateDraft(db(), String(req.params.id), body) });
+}));
+
+googleRouter.post("/api/email-drafts/:id/restore", h((req, res) => {
+  personalOnly(req);
+  const body = parse(z.object({ index: z.number().int().min(0).max(20) }), req.body);
+  res.json({ draft: restoreVersion(db(), String(req.params.id), body.index) });
+}));
+
+googleRouter.post("/api/email-drafts/:id/rewrite", h(async (req, res) => {
+  personalOnly(req);
+  const body = parse(z.object({ style: z.enum(REWRITE_STYLES), instruction: z.string().max(500).optional() }), req.body);
+  res.json({ draft: await rewriteDraft(db(), String(req.params.id), body.style, body.instruction ?? "", localNow(tz()).date) });
+}));
+
+/** Save to Gmail Drafts (never sends). onConflict only after you were told the draft was changed in Gmail. */
+googleRouter.post("/api/email-drafts/:id/gmail", h(async (req, res) => {
+  personalOnly(req);
+  const body = parse(z.object({ onConflict: z.enum(["replace", "keep_gmail"]).optional() }), req.body ?? {});
+  res.json(await saveToGmail(db(), String(req.params.id), body));
+}));
+
+/** Stops Nikki saving drafts in this account (Nikki stops at once; Google's permission is withdrawn on the next reconnect). */
+googleRouter.post("/api/google/accounts/:id/stop-drafts", h((req, res) => {
+  personalOnly(req);
+  stopGmailDrafts(db(), String(req.params.id));
+  res.json({ ok: true });
 }));
 
 googleRouter.delete("/api/email-drafts/:id", h((req, res) => {
   personalOnly(req);
   deleteDraft(db(), String(req.params.id));
   res.json({ ok: true });
+}));
+
+googleRouter.get("/api/email-preferences", h((req, res) => {
+  personalOnly(req);
+  res.json({ preferences: listPreferences(db()) });
+}));
+
+googleRouter.post("/api/email-preferences", h((req, res) => {
+  personalOnly(req);
+  const body = parse(z.object({ kind: z.enum(PREF_KINDS), value: z.string().max(120), note: z.string().max(200).optional() }), req.body);
+  res.json({ preference: addPreference(db(), body.kind, body.value, body.note), preferences: listPreferences(db()) });
+}));
+
+googleRouter.delete("/api/email-preferences/:id", h((req, res) => {
+  personalOnly(req);
+  removePreference(db(), String(req.params.id));
+  res.json({ preferences: listPreferences(db()) });
 }));
 
 // ---------- email (read-only) ----------

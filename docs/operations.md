@@ -57,11 +57,36 @@ your inbox.
 | Nightly encrypted backup | Whole personal database, encrypted (AES-256-GCM) | `/data/backups/nikki-YYYY-MM-DD.db.enc` | 14 days |
 | Railway volume backups | The whole volume | Railway | per Railway schedule |
 | Your export | Planning data as a file | Context → Data → Export | as long as you keep it |
+| **Your off-server copy** | A downloaded nightly backup, still encrypted | iCloud Drive or your Mac | as long as you keep it |
 
 Nightly backups run at 02:30 India time and need the encryption key. **Back up now** and **download (encrypted)**
 are in Context → Security and devices (download asks for your password again).
 
-### Restoring an encrypted backup
+### The copy on your own device (weekly)
+
+The nightly backups live on the same Railway volume as Nikki. The copy that protects you if that volume is lost is
+the one you download. Once a week (Nikki reminds you if the newest copy is over 6 days old):
+
+1. Context → Safety → Backups → **download (encrypted)** on the newest file. Keep it in iCloud Drive or on your Mac.
+2. Optional, recommended monthly: **Check a backup file** and choose that file. Nikki opens it in a temporary folder,
+   runs SQLite's integrity check, tells you what it holds (tasks, chat messages, drafts, memory notes) and deletes the
+   temporary copy. Nothing is changed.
+
+### Recovery procedure (if the server's data is lost or wrong)
+
+You need two things: a backup file from your device, and the encryption key from your password manager.
+
+1. If Nikki's service is gone, redeploy it from GitHub on Railway with the same `NIKKI_ENCRYPTION_KEY` (and the other
+   variables). A new, empty Nikki starts.
+2. Sign in, open Context → Safety → Backups → **Restore from a backup file…**, choose the file, type RESTORE and
+   confirm. Nikki checks the file first and refuses a damaged one. The data it replaces is kept on the server as
+   `nikki.db.before-restore-<time>`, so a restore can be undone the same way (Rolling back data, below).
+3. Sign in again. Google accounts come back as they were at the backup's time; if one shows "Sign in again", tap it.
+
+Tested on every release: `server/tests/offsite-backup.test.ts` restores a real backup both ways (the script below and
+the in-app restore) and confirms the data comes back.
+
+### Restoring an encrypted backup by hand
 
 On a computer with this repository and Node installed:
 

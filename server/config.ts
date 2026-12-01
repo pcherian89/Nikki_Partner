@@ -20,6 +20,8 @@ const storageWarning =
 export const config = {
   apiKey: (process.env.ANTHROPIC_API_KEY || "").trim(),
   model: (process.env.ANTHROPIC_MODEL || "").trim() || DEFAULT_MODEL,
+  /** The model that works out what each chat message means. Same as the planner unless UNDERSTAND_MODEL says otherwise. */
+  understandModel: (process.env.UNDERSTAND_MODEL || "").trim() || (process.env.ANTHROPIC_MODEL || "").trim() || DEFAULT_MODEL,
   databasePath,
   storageWarning,
   movedIntoVolume: volume && !insideVolume(requested) ? requested : null,

@@ -22,7 +22,7 @@ const QUICK: [string, string][] = [
 ];
 
 let pending: { accountId: string; threadId: string } | null = null;
-let pendingTab: "mail" | "drafts" = "mail";
+let pendingTab: "mail" | "drafts" | "senders" = "mail";
 /** Lets a chat card open Email → Drafts. */
 export function openDrafts(actions: AppActions) {
   pendingTab = "drafts";
@@ -45,7 +45,7 @@ export function fmtMailDate(iso: string | null | undefined, tz: string) {
 
 export function EmailView({ state, actions }: { state: AppState; actions: AppActions }) {
   const tz = state.timezone;
-  const [tab, setTab] = useState<"mail" | "drafts">(pendingTab);
+  const [tab, setTab] = useState<"mail" | "drafts" | "senders">(pendingTab);
   const [draftCount, setDraftCount] = useState(0);
   const [query, setQuery] = useState("in:inbox");
   const [text, setText] = useState("");
@@ -116,8 +116,13 @@ export function EmailView({ state, actions }: { state: AppState; actions: AppAct
           Drafts
           {draftCount > 0 && <span className="tab-count">{draftCount}</span>}
         </button>
+        <button role="tab" aria-selected={tab === "senders"} className={`tab ${tab === "senders" ? "active" : ""}`} onClick={() => setTab("senders")}>
+          Senders
+        </button>
       </div>
-      {tab === "drafts" ? (
+      {tab === "senders" ? (
+        <SendersPanel />
+      ) : tab === "drafts" ? (
         <DraftsList tz={tz} actions={actions} onCount={setDraftCount} onOpen={(o) => setOpen(o)} />
       ) : (
       <>
@@ -168,6 +173,7 @@ export function EmailView({ state, actions }: { state: AppState; actions: AppAct
                         <span className="mail-from">
                           {t.unread && <span className="unread-dot" aria-label="unread" />}
                           {t.sender}
+                          {t.standing === "important" && <span className="pref-star" title="A sender you marked important"> ★</span>}
                           {t.messageCount > 1 && <span className="muted"> ({t.messageCount})</span>}
                         </span>
                         <span className="mail-date muted">{fmtMailDate(t.date, tz)}</span>
@@ -192,10 +198,9 @@ export function EmailView({ state, actions }: { state: AppState; actions: AppAct
   );
 }
 
-/** Email → Drafts: every reply Nikki wrote, kept until you've sent it yourself or deleted it. */
+/** Email → Drafts: every email Nikki wrote, kept until you delete it. */
 function DraftsList({ tz, actions, onCount, onOpen }: { tz: string; actions: AppActions; onCount: (n: number) => void; onOpen: (o: { accountId: string; threadId: string }) => void }) {
   const [list, setList] = useState<Any[] | null>(null);
-  const [days, setDays] = useState(30);
   const [err, setErr] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [showDone, setShowDone] = useState(false);
@@ -203,7 +208,6 @@ function DraftsList({ tz, actions, onCount, onOpen }: { tz: string; actions: App
     try {
       const r = await api<Any>("GET", "/api/email-drafts");
       setList(r.drafts);
-      setDays(r.retentionDays);
       onCount(r.drafts.filter((d: Any) => d.status === "draft").length);
       setErr(null);
     } catch (e) {
@@ -242,16 +246,20 @@ function DraftsList({ tz, actions, onCount, onOpen }: { tz: string; actions: App
   return (
     <div className="card drafts-card">
       <p className="small muted">
-        Replies Nikki wrote for you, kept in Nikki (not in Gmail). Nikki never sends them: copy one into Gmail and send it yourself, then mark it as sent. Drafts are removed {days} days after you last touched them, or when you disconnect the account.
+        Emails Nikki wrote for you, kept in Nikki until you delete them. Nikki never sends them: save one to Gmail’s Drafts (in an account where you allowed it) or copy it, then send it yourself and mark it as sent. Asking for a new version keeps the earlier one, so nothing is lost.
       </p>
-      {!shown.length && <p className="empty-note small">{open.length || done.length ? "No open drafts." : "No drafts yet. Ask Nikki in chat, e.g. “Reply to Asha’s email saying I’ll confirm on Monday”."}</p>}
+      {!shown.length && <p className="empty-note small">{open.length || done.length ? "No open drafts." : "No drafts yet. Ask Nikki in chat, e.g. “Reply to Asha’s email saying I’ll confirm on Monday” or “Write an email to the accountant asking for the November statement”."}</p>}
       <ul className="draft-list">
         {shown.map((d) => (
           <li key={d.id} className={`draft-item ${d.status}`}>
             <button className="draft-row" aria-expanded={openId === d.id} onClick={() => setOpenId(openId === d.id ? null : d.id)}>
               <span className="draft-main">
                 <strong>{d.subject || "(no subject)"}</strong>
-                <span className="small muted">To {d.to} · from {d.accountName}{d.accountName !== d.accountEmail && d.accountEmail ? ` (${d.accountEmail})` : ""}</span>
+                <span className="small muted">
+                  {d.kind === "new" ? "New email" : "Reply"} to {d.to || "(no recipient yet)"} · from {d.accountName}
+                  {d.accountName !== d.accountEmail && d.accountEmail ? ` (${d.accountEmail})` : ""}
+                  {!d.accountConnected && " · account disconnected"}
+                </span>
               </span>
               <span className="draft-meta small muted">
                 <span className={`tag ${d.status === "done" ? "subtle" : ""}`}>{d.status === "done" ? "Sent by you" : "Draft"}</span>
@@ -383,6 +391,77 @@ function Conversation({ open, tz, actions, onBack }: { open: { accountId: string
             </article>
           ))}
         </div>
+      )}
+    </div>
+  );
+}
+
+const PREF_LABEL: Record<string, string> = { important: "Important", ignore: "Ignore", topic: "Watch for" };
+
+/**
+ * Email → Senders: who matters, who to ignore, and topics to watch. Nikki uses these to rank and point things out;
+ * they never change anything in Gmail. You can also say it in chat ("treat emails from Asha as important").
+ */
+function SendersPanel() {
+  const [prefs, setPrefs] = useState<Any[] | null>(null);
+  const [kind, setKind] = useState("important");
+  const [value, setValue] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    api<Any>("GET", "/api/email-preferences").then((r) => setPrefs(r.preferences)).catch((e) => setErr((e as Error).message));
+  }, []);
+  const add = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!value.trim()) return;
+    setErr(null);
+    try {
+      const r = await api<Any>("POST", "/api/email-preferences", { kind, value });
+      setPrefs(r.preferences);
+      setValue("");
+    } catch (e2) {
+      setErr((e2 as Error).message);
+    }
+  };
+  const remove = async (id: string) => {
+    try {
+      setPrefs((await api<Any>("DELETE", `/api/email-preferences/${id}`)).preferences);
+    } catch (e2) {
+      setErr((e2 as Error).message);
+    }
+  };
+  return (
+    <div className="card senders">
+      <p className="small muted">
+        Tell Nikki which senders matter. Important senders get a ★ and come first in briefings; ignored ones are left out of them. Nothing changes in Gmail. You can also say it in chat, like “treat emails from Asha as important”.
+      </p>
+      <form className="pref-add" onSubmit={add}>
+        <select aria-label="Kind" value={kind} onChange={(e) => setKind(e.target.value)}>
+          <option value="important">Important sender</option>
+          <option value="ignore">Ignore sender</option>
+          <option value="topic">Watch for a topic</option>
+        </select>
+        <input aria-label="Name, email or @domain" placeholder={kind === "topic" ? "e.g. booking enquiry" : "Name, email or @domain"} value={value} onChange={(e) => setValue(e.target.value)} maxLength={80} />
+        <button className="btn small primary" type="submit" disabled={!value.trim()}>
+          Add
+        </button>
+      </form>
+      {err && <p className="error small" role="alert">{err}</p>}
+      {prefs === null ? (
+        <p className="small muted">Loading…</p>
+      ) : prefs.length === 0 ? (
+        <p className="empty-note small">Nothing set yet.</p>
+      ) : (
+        <ul className="pref-list">
+          {prefs.map((p) => (
+            <li key={p.id}>
+              <span className={`tag ${p.kind === "important" ? "" : "subtle"}`}>{PREF_LABEL[p.kind] ?? p.kind}</span>
+              <span className="pref-value">{p.value}</span>
+              <button className="btn small ghost" onClick={() => remove(p.id)} aria-label={`Remove ${p.value}`}>
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );

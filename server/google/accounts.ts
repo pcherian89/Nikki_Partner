@@ -6,7 +6,7 @@ import { deleteSecret, getSecret, putSecret, SecretUnavailableError } from "../s
 import { logActivity } from "../system/activity.js";
 import { notify } from "../system/notifications.js";
 import { getAccount, requireSpace, type ConnectedAccount } from "../system/spaces.js";
-import { endpoints, GOOGLE_SCOPES, googleSetup, SCOPE_CALENDAR_READ, SCOPE_GMAIL_READ } from "./config.js";
+import { endpoints, GOOGLE_SCOPES, googleSetup, SCOPE_CALENDAR_READ, SCOPE_GMAIL_COMPOSE, SCOPE_GMAIL_READ } from "./config.js";
 import { forgetMcpSessions, googleFetch, GoogleError } from "./mcp.js";
 import { recoveryStatus } from "./recovery.js";
 
@@ -21,7 +21,8 @@ import { recoveryStatus } from "./recovery.js";
  * (calendar events and email results in chat). The user's own Nikki records stay.
  */
 
-export type Service = "gmail" | "calendar";
+/** "gmail_drafts": you allowed Nikki to save drafts in this Gmail (never to send). */
+export type Service = "gmail" | "calendar" | "gmail_drafts";
 
 export interface GoogleAccount extends ConnectedAccount {
   email: string | null;
@@ -215,7 +216,7 @@ const STATE_TTL_MS = 10 * 60_000;
  */
 export function startConnect(
   db: DB,
-  input: { accountId?: string; spaceId?: string; expectedEmail?: string; label?: string },
+  input: { accountId?: string; spaceId?: string; expectedEmail?: string; label?: string; drafts?: boolean },
   sessionId: string | null,
 ): { url: string; accountId: string } | { url: null; accountId: string; needsSetup: true } {
   const rec = recoveryStatus(db);
@@ -259,14 +260,18 @@ export function startConnect(
     if (e instanceof SecretUnavailableError) throw new UserFacingError(e.message, 409, "no_encryption_key");
     throw e;
   }
-  db.prepare("INSERT INTO oauth_states (state_hash, account_id, session_id, verifier, created_at) VALUES (?, ?, ?, ?, ?)").run(hash(state), accountId, sessionId, sealedVerifier, clockIso());
-
   const acc = googleAccount(db, accountId)!;
+  // Drafts permission only when you ask for it now, or this account already has it (a reconnect keeps what you allowed).
+  const wantDrafts = input.drafts ?? acc.services.includes("gmail_drafts");
+  if (input.drafts && acc.status !== "connected") throw new UserFacingError("Connect this account first, then allow drafts.", 409, "not_connected");
+  const scopes: string[] = [...GOOGLE_SCOPES, ...(wantDrafts ? [SCOPE_GMAIL_COMPOSE] : [])];
+  db.prepare("INSERT INTO oauth_states (state_hash, account_id, session_id, verifier, created_at, scopes) VALUES (?, ?, ?, ?, ?, ?)").run(hash(state), accountId, sessionId, sealedVerifier, clockIso(), scopes.join(" "));
+
   const params = new URLSearchParams({
     client_id: setup.clientId,
     redirect_uri: setup.redirectUri,
     response_type: "code",
-    scope: GOOGLE_SCOPES.join(" "),
+    scope: scopes.join(" "),
     access_type: "offline",
     prompt: "consent select_account",
     include_granted_scopes: "false",
@@ -275,7 +280,7 @@ export function startConnect(
     code_challenge_method: "S256",
   });
   if (acc.email) params.set("login_hint", acc.email);
-  logActivity(db, "user", "account.connect_started", accountId, {}, acc.spaceId);
+  logActivity(db, "user", wantDrafts ? "account.drafts_permission_started" : "account.connect_started", accountId, {}, acc.spaceId);
   return { url: `${endpoints().authorize}?${params}`, accountId };
 }
 
@@ -296,7 +301,7 @@ async function revokeAtGoogle(token: string) {
   }
 }
 
-export type CallbackResult = { ok: true; accountId: string } | { ok: false; reason: string; message: string; accountId?: string };
+export type CallbackResult = { ok: true; accountId: string; drafts?: "allowed" | "declined" } | { ok: false; reason: string; message: string; accountId?: string };
 
 function sessionStillValid(db: DB, sessionId: string | null) {
   if (!sessionId) return true; // local mode (no password)
@@ -309,7 +314,7 @@ function sessionStillValid(db: DB, sessionId: string | null) {
 export async function finishConnect(db: DB, q: { code?: string; state?: string; error?: string }): Promise<CallbackResult> {
   if (!q.state) return { ok: false, reason: "no_state", message: "The sign-in link was incomplete. Start again from Nikki." };
   const h = hash(q.state);
-  const row = db.prepare("SELECT * FROM oauth_states WHERE state_hash = ?").get(h) as { account_id: string; session_id: string | null; created_at: string; used_at: string | null } | undefined;
+  const row = db.prepare("SELECT * FROM oauth_states WHERE state_hash = ?").get(h) as { account_id: string; session_id: string | null; created_at: string; used_at: string | null; scopes: string | null } | undefined;
   if (!row) return { ok: false, reason: "unknown_state", message: "That sign-in wasn't started from this Nikki. Start again from Nikki." };
   // Single use: mark it used before anything else.
   const claimed = db.prepare("UPDATE oauth_states SET used_at = ? WHERE state_hash = ? AND used_at IS NULL").run(clockIso(), h).changes === 1;
@@ -374,9 +379,12 @@ export async function finishConnect(db: DB, q: { code?: string; state?: string; 
   const services: Service[] = [];
   if (granted.includes(SCOPE_GMAIL_READ)) services.push("gmail");
   if (granted.includes(SCOPE_CALENDAR_READ)) services.push("calendar");
+  const asked = (row.scopes || GOOGLE_SCOPES.join(" ")).split(/\s+/).filter(Boolean);
+  if (granted.includes(SCOPE_GMAIL_COMPOSE) && asked.includes(SCOPE_GMAIL_COMPOSE) && services.includes("gmail")) services.push("gmail_drafts");
   if (!services.length) return reject("no_scopes", "Neither Gmail nor Calendar was allowed on Google's screen, so there was nothing to connect. Start again and tick both boxes.");
   if (!refresh) return reject("no_refresh", "Google didn't give Nikki lasting access. Start again; if it keeps happening, remove Nikki under myaccount.google.com → Security → Third-party connections, then reconnect.");
-  const unexpected = granted.filter((s) => !(GOOGLE_SCOPES as readonly string[]).includes(s) && !/^https:\/\/www\.googleapis\.com\/auth\/userinfo\.(email|profile)$/.test(s));
+  // Drafts permission you gave before but didn't ask for this time is tolerated and left unused (Nikki won't save drafts).
+  const unexpected = granted.filter((s) => !asked.includes(s) && s !== SCOPE_GMAIL_COMPOSE && !/^https:\/\/www\.googleapis\.com\/auth\/userinfo\.(email|profile)$/.test(s));
   if (unexpected.length) return reject("extra_scopes", "Google granted more access than Nikki asked for, so Nikki cancelled it to be safe. Start again.");
 
   try {
@@ -392,7 +400,8 @@ export async function finishConnect(db: DB, q: { code?: string; state?: string; 
   ).run(`account:${accountId}`, JSON.stringify(granted), email, String(claims.name ?? "").slice(0, 80) || null, sub, JSON.stringify(services), now, now, accountId);
   tokens.set(accountId, { token: access, exp: currentInstant().getTime() + Math.max(60, Number(tok.expires_in ?? 3600) - 60) * 1000 });
   logActivity(db, "user", acc.status === "needs_reconnect" || prevSub ? "account.reconnected" : "account.connected", accountId, { count: services.length }, acc.spaceId);
-  return { ok: true, accountId };
+  if (asked.includes(SCOPE_GMAIL_COMPOSE)) logActivity(db, "user", services.includes("gmail_drafts") ? "account.drafts_allowed" : "account.drafts_declined", accountId, {}, acc.spaceId);
+  return { ok: true, accountId, ...(asked.includes(SCOPE_GMAIL_COMPOSE) ? { drafts: services.includes("gmail_drafts") ? ("allowed" as const) : ("declined" as const) } : {}) };
 }
 
 // ---------- access tokens ----------
@@ -490,7 +499,8 @@ export function purgeGoogleData(db: DB, accountId: string, rebuild: (dates: stri
   const dates = (db.prepare("SELECT DISTINCT date FROM meetings WHERE feed_id LIKE ?").all(`google:${accountId}:%`) as { date: string }[]).map((r) => r.date);
   const removedEvents = db.prepare("DELETE FROM meetings WHERE feed_id LIKE ?").run(`google:${accountId}:%`).changes;
   db.prepare("DELETE FROM google_events WHERE account_id = ?").run(accountId);
-  db.prepare("DELETE FROM email_drafts WHERE account_id = ?").run(accountId); // replies written from this account's mail
+  db.prepare("DELETE FROM email_triage WHERE account_id = ?").run(accountId);
+  // Drafts are kept: they're your own writing. They show as "account disconnected" until you copy or delete them.
   // A result that mixed several accounts is removed whole, so nothing from this account stays in chat.
   const clearedMessages = clearEmailFromChat(db, (g) => g.accountId === accountId || (g.accountIds ?? []).includes(accountId) || (g as { items?: { accountId?: string }[] }).items?.some((i) => i.accountId === accountId) === true);
   if (dates.length) rebuild(dates);
@@ -505,9 +515,9 @@ export function clearEmailFromChat(db: DB, match: (g: { accountId?: string; acco
   for (const r of rows) {
     const meta = parse<Record<string, any>>(r.meta, {});
     const g = meta.google;
-    if (!g || !["email", "email_explain", "email_draft", "email_open"].includes(g.kind) || !match(g, r.created_at)) continue;
+    if (!g || !["email", "email_explain", "email_draft", "email_open", "briefing"].includes(g.kind) || !match(g, r.created_at)) continue;
     delete meta.google;
-    upd.run(JSON.stringify(meta), "Email results were removed (account disconnected or older than 30 days).", r.id);
+    upd.run(JSON.stringify(meta), g.kind === "briefing" ? "This briefing was removed (it included email details, and an account was disconnected or it is older than 30 days)." : "Email results were removed (account disconnected or older than 30 days).", r.id);
     n++;
   }
   return n;

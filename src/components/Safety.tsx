@@ -1,5 +1,5 @@
 import { FormEvent, ReactNode, useCallback, useEffect, useState } from "react";
-import { api, ApiError } from "../api";
+import { api, ApiError, apiUpload } from "../api";
 import type { AppActions } from "../App";
 
 /**
@@ -153,7 +153,8 @@ export function SafetySections({ actions }: { actions: AppActions }) {
 
   const call = async (method: string, url: string, body?: unknown, okText?: string) => {
     try {
-      const r = await run(() => api<Any>(method, url, body), ov?.security?.twoFactor);
+      const up = body as { upload?: File; confirm?: string } | undefined;
+      const r = await run(() => (up?.upload ? apiUpload<Any>(url, up.upload, up.upload.name, up.confirm ? { "x-confirm": up.confirm } : {}) : api<Any>(method, url, body)), ov?.security?.twoFactor);
       if (r?.security) setOv(r);
       else await load();
       if (okText) actions.toast({ text: okText });
@@ -530,6 +531,7 @@ function SecurityCard({ ov, call }: { ov: Any; call: Call }) {
             Back up now
           </button>
         )}
+        {s.vault.ready && <OffsiteBackup ov={ov} call={call} />}
       </More>
 
       <More title="Activity log">
@@ -1034,5 +1036,73 @@ function ApprovalCard({ a, focused, act }: { a: Any; focused: boolean; act: Act 
         </form>
       )}
     </article>
+  );
+}
+
+/**
+ * The copy on your own device: when you last saved one, a check that it really restores, and (rarely needed) a
+ * restore from it. Checking changes nothing; restoring keeps your current data beside it.
+ */
+function OffsiteBackup({ ov, call }: { ov: Any; call: Call }) {
+  const [report, setReport] = useState<Any>(null);
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const [confirmText, setConfirmText] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [busy, setBusy] = useState(false);
+  const last = ov.offsite?.lastDownloadAt;
+  const check = ov.offsite?.lastCheck;
+  const old = !last || Date.now() - Date.parse(last) > 6 * 86_400_000;
+  const verify = async (f: File) => {
+    setBusy(true);
+    const r = await call("POST", "/api/system/backups/verify", { upload: f });
+    setBusy(false);
+    if (r?.report) setReport(r.report);
+  };
+  return (
+    <div className="offsite">
+      <h3 className="h4">The copy on your own device</h3>
+      <p className={`small ${old ? "warn-text" : "muted"}`}>
+        {last ? `Last downloaded ${fmtRecent(last)}.` : "No backup downloaded yet."} This copy is what protects your data if the server’s storage is ever lost. Download one each week and keep it in iCloud Drive or on your Mac. Your encryption key (in your password manager) is needed to open it.
+      </p>
+      <p className="small muted">{check ? `Last checked ${fmtRecent(check.at)} (${check.file}).` : "Not checked yet."} Checking a file proves it can be restored; nothing is changed.</p>
+      <label className="btn small ghost file-pick">
+        {busy ? "Checking…" : "Check a backup file"}
+        <input type="file" accept=".enc,application/octet-stream" hidden disabled={busy} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) verify(f); }} />
+      </label>
+      {report && (
+        <p className={`small ${report.ok ? "" : "warn-text"}`} role="status">
+          {report.ok ? `✓ ${report.detail} It holds ${report.counts.tasks} tasks, ${report.counts.messages} chat messages, ${report.counts.drafts} email drafts and ${report.counts.notes} memory notes${report.newestRecordAt ? `, up to ${fmtRecent(report.newestRecordAt)}` : ""}.` : report.detail}
+        </p>
+      )}
+      {!restoreOpen ? (
+        <p className="small muted">
+          <button className="link small" onClick={() => setRestoreOpen(true)}>Restore from a backup file…</button>
+        </p>
+      ) : (
+        <div className="restore-box small">
+          <p><strong>Restore replaces all of Nikki’s current data with the backup.</strong> Use it only if something has gone wrong. Your current data is kept on the server beside it, so this can be undone. You may be asked to sign in again afterwards.</p>
+          <input type="file" accept=".enc,application/octet-stream" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+          <label className="row gap">
+            <span>Type RESTORE to confirm</span>
+            <input value={confirmText} onChange={(e) => setConfirmText(e.target.value)} autoCapitalize="characters" />
+          </label>
+          <div className="row gap wrap">
+            <button
+              className="btn small danger"
+              disabled={!file || confirmText !== "RESTORE" || busy}
+              onClick={async () => {
+                setBusy(true);
+                const r = await call("POST", "/api/system/backups/restore", { upload: file, confirm: "RESTORE" });
+                setBusy(false);
+                if (r?.keptAs) location.reload();
+              }}
+            >
+              {busy ? "Restoring…" : "Restore now"}
+            </button>
+            <button className="btn small ghost" onClick={() => { setRestoreOpen(false); setConfirmText(""); setFile(null); }}>Cancel</button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

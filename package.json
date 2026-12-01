@@ -14,7 +14,8 @@
     "start": "cross-env NODE_ENV=production tsx server/index.ts",
     "test": "tsx --test server/tests/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "check:live": "tsx scripts/live-check.ts"
+    "check:live": "tsx scripts/live-check.ts",
+    "eval:understand": "tsx scripts/eval-understand.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.131.0",

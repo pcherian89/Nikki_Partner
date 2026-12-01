@@ -217,6 +217,28 @@ CREATE TABLE IF NOT EXISTS email_drafts (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS email_drafts_account ON email_drafts(account_id);
+-- Release 1: what you told Nikki about your email ("emails from Asha are important", "ignore newsletters").
+CREATE TABLE IF NOT EXISTS email_preferences (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  value TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  UNIQUE(kind, value)
+);
+-- Release 1: how Nikki sorted an email (needs reply, waiting, FYI, noise). Short reason only, no email content.
+-- Keyed by conversation and its latest message date, so a new reply is sorted again. Kept 30 days; removed on disconnect.
+CREATE TABLE IF NOT EXISTS email_triage (
+  key TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  bucket TEXT NOT NULL,
+  urgent INTEGER NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL DEFAULT '',
+  by_ai INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS email_triage_account ON email_triage(account_id);
 -- Phase 1A: how many requests Nikki made to Google each day (no content).
 CREATE TABLE IF NOT EXISTS provider_calls (
   day TEXT NOT NULL,
@@ -247,6 +269,18 @@ const ADDED_COLUMNS: [table: string, column: string, type: string][] = [
   ["connected_accounts", "sync_status", "TEXT"],
   ["connected_accounts", "last_sync_at", "TEXT"],
   ["connected_accounts", "connected_at", "TEXT"],
+  // Release 1: the draft workspace (new emails, CC and BCC, earlier versions, the sending address kept with the draft).
+  ["email_drafts", "kind", "TEXT NOT NULL DEFAULT 'reply'"],
+  ["email_drafts", "cc", "TEXT NOT NULL DEFAULT ''"],
+  ["email_drafts", "bcc", "TEXT NOT NULL DEFAULT ''"],
+  ["email_drafts", "versions", "TEXT NOT NULL DEFAULT '[]'"],
+  ["email_drafts", "from_email", "TEXT"],
+  // Release 1: Save to Gmail (only with your per-account permission). What Nikki last wrote there, to spot edits made in Gmail.
+  ["email_drafts", "gmail_message_id", "TEXT"],
+  ["email_drafts", "gmail_saved_hash", "TEXT"],
+  ["email_drafts", "gmail_saved_at", "TEXT"],
+  ["email_drafts", "gmail_draft_url", "TEXT"],
+  ["oauth_states", "scopes", "TEXT NOT NULL DEFAULT ''"],
 ];
 export function ensureSystemColumns(db: { prepare: (sql: string) => { all: () => unknown[]; run: () => unknown } }) {
   for (const [table, column, type] of ADDED_COLUMNS) {
