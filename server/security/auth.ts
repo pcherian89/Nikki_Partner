@@ -120,14 +120,14 @@ const perIp = new Map<string, { count: number; until: number }>();
 let globalFails: number[] = [];
 let lockedUntil = 0;
 
-function checkRate(ip: string) {
+export function checkRate(ip: string) {
   const now = nowMs();
   if (now < lockedUntil) throw new UserFacingError("Sign-in is locked for a few minutes after too many wrong attempts.", 429, "locked");
   const r = perIp.get(ip);
   if (r && r.count >= 5 && now < r.until) throw new UserFacingError("Too many attempts. Wait a few minutes and try again.", 429, "rate_limited");
 }
 
-function recordFail(ip: string) {
+export function recordFail(ip: string) {
   const now = nowMs();
   const r = perIp.get(ip);
   perIp.set(ip, { count: (r && now < r.until ? r.count : 0) + 1, until: now + 5 * 60_000 });
