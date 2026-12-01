@@ -125,7 +125,12 @@ function fakeAi() {
         prompts.push(`${req.system}\n${req.messages[0].content}`);
         return { text: JSON.stringify({ briefing: "Revivo pilot: on track, one milestone overdue." }), model: "claude-opus-5-5", usage };
       }
-      if (req.workflow === "email_compose") return { text: JSON.stringify({ subject: "Revivo proposal for review", body: "Hi,\n\nThe proposal is attached.\n\nPothen" }), model: "claude-opus-5-5", usage };
+      if (req.workflow === "email_compose") {
+        const u = String(req.messages[0].content);
+        const link = u.match(/\nLink: (\S+)/)?.[1];
+        if (link) prompts.push(u);
+        return { text: JSON.stringify({ subject: "Revivo proposal for review", body: link ? `Hi,\n\nHere is the link to the proposal for your review:\n${link}\n\nPothen` : "Hi,\n\nThe proposal is attached.\n\nPothen" }), model: "claude-opus-5-5", usage };
+      }
       return { text: "{}", model: "claude-opus-5-5", usage };
     },
   } as any);
@@ -375,10 +380,11 @@ test("'…and add the link to the proposal': the Drive link goes into the email 
   reading = { category: "draft_creation", action: "email_compose", recipient: "pothen@revivo.example", instruction: "send the proposal for review", attach: "Revivo proposal" };
   await api("POST", "/api/messages", { text: "draft an email to pothen@revivo.example with the link to the latest Revivo proposal" });
   let m = last();
-  assert.match(m.text, /I added the link to “Revivo proposal v2” \(Google Doc in pothen\.test@gmail\.com, last changed 30 Nov[^)]*\) to the email text\. The link opens only for people who already have access/);
+  assert.match(m.text, /It includes the link to “Revivo proposal v2” \(Google Doc in pothen\.test@gmail\.com, last changed 30 Nov[^)]*\)\. The link opens only for people who already have access/);
+  assert.match(prompts.at(-1)!, /Include the link to this Google Drive file[\s\S]*Do not say the file is attached\.\nFile name: Revivo proposal v2\nLink: https:\/\/docs\.google\.com\/document\/d\/doc-proposal-v2-0001\/edit/, "the file is found first, so the email is written around the link");
   let d = getDraft(db(), (m.meta as any).google.draft.draftId)!;
   assert.equal(d.attachments.length, 0, "no copy attached");
-  assert.equal(d.body, "Hi,\n\nThe proposal is attached.\n\nRevivo proposal v2: https://docs.google.com/document/d/doc-proposal-v2-0001/edit\n\nPothen", "link before the signature");
+  assert.equal(d.body, "Hi,\n\nHere is the link to the proposal for your review:\nhttps://docs.google.com/document/d/doc-proposal-v2-0001/edit\n\nPothen", "the link sits where the drafter put it, not added twice");
   assert.equal((m.meta as any).google.draft.body, d.body, "the card shows the text with the link");
   assert.doesNotMatch(m.text, /nothing is attached yet/, "a link counts: no missing-attachment warning");
   // Attached a copy first, then asked for the link instead.
