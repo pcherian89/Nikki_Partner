@@ -16,11 +16,13 @@ import { DAILY_CALL_LIMIT, endpoints } from "./config.js";
  *   change instructions, settings or permissions.
  */
 
-export type Product = "gmail" | "calendar";
+export type Product = "gmail" | "calendar" | "drive";
 
 export const READ_TOOLS: Record<Product, readonly string[]> = {
   gmail: ["search_threads", "get_thread", "get_message", "list_labels"],
   calendar: ["list_calendars", "list_events", "get_event", "search_events", "suggest_time"],
+  // Release 4: find and read files only. Never create, copy, update, trash, share or request access.
+  drive: ["search_files", "read_file_content", "get_file_metadata", "list_recent_files"],
 };
 
 /**
@@ -28,7 +30,7 @@ export const READ_TOOLS: Record<Product, readonly string[]> = {
  * only for an account where you allowed drafts. Sending, replying and forwarding are never callable.
  */
 export const DRAFT_TOOLS = ["create_draft", "update_draft", "get_draft"] as const;
-export const NEVER_TOOLS = ["send_draft", "forward", "trash_message", "trash_thread", "delete_draft", "untrash_message", "untrash_thread", "create_filter", "label_message", "label_thread", "unlabel_message", "unlabel_thread", "update_message_labels", "mark_message_spam", "mark_thread_spam"];
+export const NEVER_TOOLS = ["create_file", "copy_file", "update_file", "trash_file", "upload_file_revision", "request_access", "send_draft", "forward", "trash_message", "trash_thread", "delete_draft", "untrash_message", "untrash_thread", "create_filter", "label_message", "label_thread", "unlabel_message", "unlabel_thread", "update_message_labels", "mark_message_spam", "mark_thread_spam"];
 
 /**
  * Release 3: the only tools that change something outside Nikki besides drafts. Each one is callable only through
@@ -38,6 +40,7 @@ export const NEVER_TOOLS = ["send_draft", "forward", "trash_message", "trash_thr
 export const WRITE_TOOLS: Record<Product, readonly string[]> = {
   gmail: ["send_message", "reply"],
   calendar: ["create_event", "update_event", "delete_event"],
+  drive: [],
 };
 /** The only arguments each write may carry. Anything else (attachments, signatures, extra guests…) is refused. */
 const WRITE_ARGS: Record<string, ReadonlySet<string>> = {
@@ -214,7 +217,7 @@ function countCall(db: DB, product: Product, failed = false) {
   const day = localNow("Asia/Kolkata").date;
   const row = db.prepare("SELECT count FROM provider_calls WHERE day = ? AND product = ?").get(day, product) as { count: number } | undefined;
   if (!failed && (row?.count ?? 0) >= DAILY_CALL_LIMIT) {
-    throw new GoogleError(`Nikki has reached its own daily limit for ${product === "gmail" ? "Gmail" : "Calendar"} (${DAILY_CALL_LIMIT} requests). It resets at midnight.`, "limit", 429);
+    throw new GoogleError(`Nikki has reached its own daily limit for ${productName(product)} (${DAILY_CALL_LIMIT} requests). It resets at midnight.`, "limit", 429);
   }
   db.prepare(
     `INSERT INTO provider_calls (day, product, count, errors, updated_at) VALUES (?, ?, ?, ?, ?)
@@ -225,7 +228,7 @@ function countCall(db: DB, product: Product, failed = false) {
 export function callsToday(db: DB) {
   const day = localNow("Asia/Kolkata").date;
   const rows = db.prepare("SELECT product, count, errors FROM provider_calls WHERE day = ?").all(day) as { product: Product; count: number; errors: number }[];
-  return { day, limit: DAILY_CALL_LIMIT, gmail: rows.find((r) => r.product === "gmail")?.count ?? 0, calendar: rows.find((r) => r.product === "calendar")?.count ?? 0 };
+  return { day, limit: DAILY_CALL_LIMIT, gmail: rows.find((r) => r.product === "gmail")?.count ?? 0, calendar: rows.find((r) => r.product === "calendar")?.count ?? 0, drive: rows.find((r) => r.product === "drive")?.count ?? 0 };
 }
 
 /** Reads a JSON or Server-Sent-Events reply and returns the JSON-RPC message with our id. */
@@ -276,8 +279,12 @@ interface CallOpts {
   token: (force: boolean) => Promise<string>;
 }
 
+const urlFor = (o: Pick<CallOpts, "product" | "tool">) =>
+  o.product === "gmail" ? endpoints().gmailMcp : o.product === "drive" ? endpoints().driveMcp : isWriteTool(o.product, o.tool) ? endpoints().calendarMcpFull : endpoints().calendarMcp;
+const productName = (p: Product) => (p === "gmail" ? "Gmail" : p === "drive" ? "Google Drive" : "Google Calendar");
+
 async function post(o: CallOpts, body: Record<string, unknown>, accessToken: string): Promise<Response> {
-  const url = o.product === "gmail" ? endpoints().gmailMcp : isWriteTool(o.product, o.tool) ? endpoints().calendarMcpFull : endpoints().calendarMcp;
+  const url = urlFor(o);
   const headers: Record<string, string> = {
     authorization: `Bearer ${accessToken}`,
     "content-type": "application/json",
@@ -300,7 +307,7 @@ async function post(o: CallOpts, body: Record<string, unknown>, accessToken: str
 
 /** Older servers want an initialize handshake first; do it once and remember the session id. */
 async function initialize(o: CallOpts, accessToken: string) {
-  const url = o.product === "gmail" ? endpoints().gmailMcp : isWriteTool(o.product, o.tool) ? endpoints().calendarMcpFull : endpoints().calendarMcp;
+  const url = urlFor(o);
   const id = randomUUID();
   const res = await post(o, { jsonrpc: "2.0", id, method: "initialize", params: { protocolVersion: versionFor(o.product), capabilities: {}, clientInfo: { name: "Nikki", version: "1.0" } } }, accessToken);
   const sid = res.headers.get("mcp-session-id");
@@ -320,7 +327,7 @@ const needsHandshake = (status: number, msg: Record<string, any> | null) =>
  */
 export async function callReadTool(o: CallOpts, answer?: { requestState: string; inputResponses: Record<string, unknown> }): Promise<Record<string, any>> {
   if (!isAllowedTool(o.product, o.tool)) {
-    throw new GoogleError(`Nikki can only read ${o.product === "gmail" ? "Gmail" : "Google Calendar"} at this stage; "${o.tool}" isn't allowed.`, "not_allowed", 403);
+    throw new GoogleError(`Nikki can only read ${productName(o.product)}; "${o.tool}" isn't allowed.`, "not_allowed", 403);
   }
   return callTool(o, answer);
 }

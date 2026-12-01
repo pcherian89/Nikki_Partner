@@ -59,6 +59,7 @@ import { applyProposal, HANDLING, understandHandling, type Proposal as HandlingP
 import { calendarChangeAnswer } from "./google/calendarChat.js";
 import { editableAccounts, pastTense, rememberAccount } from "./google/calendarWrite.js";
 import { proposeSend } from "./google/emailSend.js";
+import { documentsAnswer } from "./google/driveChat.js";
 
 /** "send it", "ok send it now", "please send the reply". */
 const SEND_IT = /^\s*(?:ok(?:ay)?,?\s*|yes,?\s*|great,?\s*)?(?:please\s+)?send (?:it|this|that|the (?:draft|reply|email|mail))(?: now| please| for me)*[.!]?\s*$/i;
@@ -586,6 +587,16 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
           const r = await calendarChangeAnswer(db, input.text, input.timezone);
           addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
           const message = addMessage(db, { role: "assistant", text: r.text, meta: { kind: input.kind, ...r.meta } as ChatMessage["meta"] });
+          return { message, proposal: null };
+        } finally {
+          inFlight.delete(ws);
+        }
+      } else if (route?.route === "documents") {
+        inFlight.add(ws);
+        try {
+          const r = await documentsAnswer(db, route, input.timezone);
+          addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+          const message = addMessage(db, { role: "assistant", text: r.text, meta: { kind: input.kind, ...r.meta, understood: route.category } as ChatMessage["meta"] });
           return { message, proposal: null };
         } finally {
           inFlight.delete(ws);

@@ -35,6 +35,14 @@ export const SCOPE_GMAIL_COMPOSE = "https://www.googleapis.com/auth/gmail.compos
  */
 export const SCOPE_CALENDAR_EVENTS = "https://www.googleapis.com/auth/calendar.events";
 
+/**
+ * Release 4: read Google Drive, Docs and Sheets, asked for per account and only when you choose it. drive.readonly is
+ * the narrowest scope that lets Google's Drive MCP server search your files and read their contents (Docs, Sheets,
+ * PDFs, Word and Excel files). It cannot change, share, move or delete anything; Nikki also only calls read tools.
+ * (drive.file would only see files Nikki itself created, so it can't find your existing documents.)
+ */
+export const SCOPE_DRIVE_READ = "https://www.googleapis.com/auth/drive.readonly";
+
 /** Google's endpoints. Overridable only in tests (GOOGLE_TEST_BASE) so tests never reach Google. */
 // Never on a hosted deployment (Railway or PUBLIC_DEPLOYMENT), whatever else is set: production only talks to Google.
 const hostedDeployment = () => process.env.PUBLIC_DEPLOYMENT === "true" || !!process.env.RAILWAY_ENVIRONMENT;
@@ -54,6 +62,9 @@ export const endpoints = () => {
     // Changing events goes to the main endpoint: it supports Google's approval questions, and it is the only one with
     // delete_event. Reads stay on v1self as before.
     calendarMcpFull: t ? `${t}/calendar/mcp/v1` : "https://calendarmcp.googleapis.com/mcp/v1",
+    // Drive (Release 4): the self-mode toolset, which has every read tool Nikki uses and leaves out request_access,
+    // upload_file_revision and list_shared_drives. Writes are never called (mcp.ts lists only read tools for Drive).
+    driveMcp: t ? `${t}/drive/mcp/v1self` : "https://drivemcp.googleapis.com/mcp/v1self",
   };
 };
 

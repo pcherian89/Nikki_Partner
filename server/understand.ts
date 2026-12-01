@@ -1,3 +1,4 @@
+import { shownDocs } from "./google/driveChat.js";
 import type { DB } from "./db.js";
 import { recentMessages } from "./db.js";
 import { config } from "./config.js";
@@ -57,7 +58,8 @@ export type Route =
   | { route: "planner"; note?: string; category: Category }
   | { route: "pref"; kind: "important" | "ignore" | "topic"; value: string; category: Category }
   | { route: "compose"; to: string; about: string; account?: string; category: Category }
-  | { route: "calendar_change"; category: Category };
+  | { route: "calendar_change"; category: Category }
+  | { route: "documents"; words: string[]; type: "" | "doc" | "sheet" | "slides" | "pdf"; question: string; since: string | null; account?: string; pick: number; category: Category };
 
 const EMAILISH = /\b(e-?mails?|mails?|inbox|gmail|messages?|newsletters?|repl(?:y|ied|ies)|respond(?:ed)?|wrote|written|sent me|unread|senders?|subject|attachments?|drafts?|forward|cc|bcc)\b/i;
 const CALENDARISH = /\b(calendar|diary|schedule[ds]?|meetings?|events?|appointments?|agenda|invites?|invitations?|busy|booked|free|available|availability|what(?:'s| is)? on|whats on)\b/i;
@@ -68,6 +70,8 @@ const PREFISH = /\b(prioriti[sz]e|deprioriti[sz]e|ignore|(?:is|are) (?:important
 /** "Write another version", "give me an alternative": a second draft instead of revising the first. */
 const ANOTHER = /\b(another|second|alternative|different) (version|draft|option|reply)\b|\balternative\b/i;
 const CHANGEISH = /\b(?:add|put|schedule|book|block(?: out)?|move|reschedule|push|shift|bring (?:it )?forward|cancel|find (?:me )?(?:an?|some|\d+) (?:hour|hours|minutes|time|slot))\b[\s\S]{0,80}\b(?:today|tonight|tonite|tomorrow|tomorow|tommorow|tmrw|tmr|tmrrw|2moro|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun|next week|this week|morning|afternoon|evening|\d{1,2}(?::\d{2})?\s*(?:am|pm)|at \d{1,2}|\d{1,2}(?:st|nd|rd|th)|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b|\b(?:move|reschedule|cancel|push) (?:it|that|this|the (?:meeting|call|appointment|event|dinner|lunch))\b/i;
+/** Files in Google Drive: "find the latest proposal", "summarise the Revivo budget sheet", "what's in the report?". */
+const DOCISH = /\b(docs?|documents?|files?|drive|proposals?|reports?|spread ?sheets?|sheets?|trackers?|budgets?|expenses?|pdfs?|decks?|slides|contracts?|minutes|agreements?|invoices?|plans?|notes|memo|brief)\b/i;
 const FOLLOW_UP = /\b(it|that|this|those|these|them|one|first|second|third|fourth|fifth|last|latest|top|full|actual|whole|original|say|says|said|mean|about|open|show|read|summari[sz]e|explain|same|instead|again|shorter|longer|warmer|move|change)\b/i;
 
 /** True when a message should be understood before it is answered (cheap: only messages that touch these areas). */
@@ -75,6 +79,7 @@ export function needsUnderstanding(db: DB, raw: string): boolean {
   const text = plainAsk(raw);
   if (text.length > 400) return false;
   if (EMAILISH.test(text) || CALENDARISH.test(text) || STATUSISH.test(text) || PREFISH.test(text)) return true;
+  if (DOCISH.test(text) && usableAccounts(db, "drive").length) return true;
   // "Add dinner tomorrow at 7", "move it to Friday", "find an hour for Revivo work": calendar changes, once you
   // allowed them for an account. (Reminders and tasks still go straight to the planner.)
   if (CHANGEISH.test(text) && !/\b(remind|reminder|task|to-?do)\b/i.test(text) && usableAccounts(db, "calendar").some((a) => a.services.includes("calendar_edit"))) return true;
@@ -95,12 +100,12 @@ const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
 export const SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["category", "action", "pick", "gmailQuery", "limit", "label", "question", "instruction", "account", "from", "to", "start", "end", "subject", "reply", "prefKind", "prefValue", "recipient"],
+  required: ["category", "action", "pick", "gmailQuery", "limit", "label", "question", "instruction", "account", "from", "to", "start", "end", "subject", "reply", "prefKind", "prefValue", "recipient", "docWords", "docType", "docPick"],
   properties: {
     category: { type: "string", enum: [...CATEGORIES] },
     action: {
       type: "string",
-      enum: ["briefing", "meeting_prep", "email_list", "email_triage", "email_explain", "email_open", "email_draft", "calendar", "free", "status", "calendar_add", "email_pref", "email_compose", "clarify", "unsupported", "planner"],
+      enum: ["briefing", "meeting_prep", "email_list", "email_triage", "email_explain", "email_open", "email_draft", "calendar", "free", "status", "calendar_add", "email_pref", "email_compose", "documents", "clarify", "unsupported", "planner"],
     },
     pick: { type: "integer" },
     gmailQuery: { type: "string" },
@@ -118,12 +123,15 @@ export const SCHEMA = {
     prefKind: { type: "string", enum: ["", "important", "ignore", "topic"] },
     prefValue: { type: "string" },
     recipient: { type: "string" },
+    docWords: { type: "string" },
+    docType: { type: "string", enum: ["", "doc", "sheet", "slides", "pdf"] },
+    docPick: { type: "integer" },
   },
 } as const;
 
-export function systemPrompt(today: string, names: string[], gmail: boolean, calendar: boolean): string {
+export function systemPrompt(today: string, names: string[], gmail: boolean, calendar: boolean, drive = false): string {
   return `You read ONE chat message to Nikki, a personal assistant, and decide what the user means. You never act; the app does.
-Today is ${today} (${weekdayOf(today)}). Gmail: ${gmail ? "connected" : "not connected"}. Google Calendar: ${calendar ? "connected" : "not connected"}.
+Today is ${today} (${weekdayOf(today)}). Gmail: ${gmail ? "connected" : "not connected"}. Google Calendar: ${calendar ? "connected" : "not connected"}. Google Drive (Docs, Sheets, PDFs): ${drive ? "connected, read-only" : "not connected"}.
 
 First choose "category", what kind of message it is: information (asks for facts), search, explanation, analysis, summary, briefing, action_request (asks Nikki to DO something), action_status (asks WHETHER something was done: "did you add it?", "have you set the reminder?", "is it in my calendar?"), follow_up, correction, clarification, draft_creation, draft_change, planning, scheduling, preference_change, memory, delegation, cancellation, unsupported.
 A question can be a request: "can you add this?" asks Nikki to add it (action_request), not whether it is possible.
@@ -138,6 +146,7 @@ Then choose "action":
 - "status": the user asks whether Nikki did something (added, saved, set, booked, reminded, drafted, sent). Put WHAT it is about in "subject", resolved from the recent chat when they say "it"/"this"/"that" (e.g. "dinner invite from Nivedita"), a few plain words.
 - "calendar_add": the user wants an event, meeting or appointment added to, changed in, moved in or cancelled from their calendar, or a free slot found and booked ("add dinner tomorrow at 7", "put the call on Friday", "move that meeting to Friday", "cancel the appointment we discussed", "find an hour for Revivo work tomorrow", "block 2 hours on Thursday for the proposal"). Not for "remind me…" or "add a task…" (those are "planner").
 - "email_pref": the user tells Nikki how to treat email from now on: a sender that matters ("prioritise emails from Asha", "the bank is important"): prefKind "important"; a sender to ignore ("ignore newsletters from Medium"): "ignore"; a topic to watch for ("alert me about booking enquiries"): "topic". Put the sender's name, email address or @domain, or the topic, in "prefValue" (a few words).
+- "documents": the user wants to find, open, read, summarise, compare or ask about a FILE (a document, proposal, report, spreadsheet, tracker, budget, PDF, deck, contract, minutes) in Google Drive ("find the latest proposal", "summarise the Revivo budget sheet", "what commitments are in the board report?", "review the Avagama expense tracker", "find the document we discussed last week"). Put the words to search for (names, organisations, topics; NOT words like doc, file, sheet, latest) in "docWords"; the kind in "docType" ("doc", "sheet", "slides", "pdf" or "" if any); what they want to know or have done in "question" ("" if they only want to find it); a start day in "from" (YYYY-MM-DD) only for "this week", "last week", "recent" and similar. If they point at a file Nikki just listed ("the second one", "open it"), set "docPick" to its number in SHOWN FILES and repeat the request in "question". Only an email attachment is "email_explain", not "documents".
 - "clarify": the message is about email or the calendar but too unclear to act on, and guessing could do the wrong thing. Put ONE short question in "reply".
 - "unsupported": they ask Nikki to send, forward, delete, archive or label email, or to change something outside Nikki that it cannot change. Put a short plain reason in "reply".
 - "planner": anything else (tasks, plans, reminders, goals, projects, memory, preferences, general questions). Nikki's planner handles it.
@@ -159,18 +168,19 @@ export async function understandMessage(db: DB, text: string, today: string): Pr
   const recent = recentMessages(db, 6)
     .map((m) => `${m.role === "user" ? "User" : "Nikki"}: ${one(m.text, 220)}`)
     .join("\n");
-  const user = `SHOWN (the emails Nikki showed last, in order):\n${shown.length ? shown.map((e, i) => `${i + 1}. ${one(e.sender, 80)}: ${one(e.subject, 120)}`).join("\n") : "(none)"}\n\nRecent chat:\n${recent || "(none)"}\n\nMessage: ${one(text, 400)}`;
+  const docs = shownDocs(db);
+  const user = `SHOWN (the emails Nikki showed last, in order):\n${shown.length ? shown.map((e, i) => `${i + 1}. ${one(e.sender, 80)}: ${one(e.subject, 120)}`).join("\n") : "(none)"}\n\nSHOWN FILES (the files Nikki listed last):\n${docs.length ? docs.map((d, i) => `${i + 1}. ${one(d.title, 120)} (${d.kind}, ${d.account})`).join("\n") : "(none)"}\n\nRecent chat:\n${recent || "(none)"}\n\nMessage: ${one(text, 400)}`;
   try {
-    const r = await p.generate({ system: systemPrompt(today, names, gmail.length > 0, cal.length > 0), messages: [{ role: "user", content: user }], schema: SCHEMA as unknown as Record<string, unknown>, workflow: WORKFLOW, model: config.understandModel });
+    const r = await p.generate({ system: systemPrompt(today, names, gmail.length > 0, cal.length > 0, usableAccounts(db, "drive").length > 0), messages: [{ role: "user", content: user }], schema: SCHEMA as unknown as Record<string, unknown>, workflow: WORKFLOW, model: config.understandModel });
     const o = JSON.parse(r.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, "")) as Record<string, unknown>;
-    return toRoute(o, { today, text, shownCount: shown.length, multiAccount: gmail.length > 1, gmail: gmail.length > 0, calendarEdit: cal.some((a) => a.services.includes("calendar_edit")) });
+    return toRoute(o, { today, text, shownCount: shown.length, multiAccount: gmail.length > 1, gmail: gmail.length > 0, calendarEdit: cal.some((a) => a.services.includes("calendar_edit")), drive: usableAccounts(db, "drive").length > 0, shownDocs: docs.length });
   } catch (e) {
     return null;
   }
 }
 
 /** Turns the AI's answer into something the app can do, checking every field (the AI's output is never trusted as is). */
-export function toRoute(o: Record<string, unknown>, c: { today: string; text: string; shownCount: number; multiAccount: boolean; gmail: boolean; calendarEdit?: boolean }): Route | null {
+export function toRoute(o: Record<string, unknown>, c: { today: string; text: string; shownCount: number; multiAccount: boolean; gmail: boolean; calendarEdit?: boolean; drive?: boolean; shownDocs?: number }): Route | null {
   const category = (CATEGORIES as readonly string[]).includes(String(o.category)) ? (o.category as Category) : "information";
   const action = String(o.action);
   const label = one(o.label, 80);
@@ -199,6 +209,13 @@ export function toRoute(o: Record<string, unknown>, c: { today: string; text: st
     if (action === "email_open") return answer({ kind: "email_open", query: q, pick: pick || undefined, label: lab, account });
     if (action === "email_draft") return answer({ kind: "email_draft", query: q, pick: pick || undefined, instruction: one(o.instruction, 500), label: lab, account, ...(ANOTHER.test(c.text) ? { alternative: true } : {}) });
     return null;
+  }
+  if (action === "documents") {
+    if (!c.drive) return { route: "reply", text: "I can't read Google Drive yet. You can allow it per account under Context → Accounts (“Allow Drive”); Nikki can then find and read your files, but never change them.", category, notice: true };
+    const docType = ["doc", "sheet", "slides", "pdf"].includes(String(o.docType)) ? (o.docType as "doc" | "sheet" | "slides" | "pdf") : "";
+    const docPick = Number.isInteger(o.docPick) && (o.docPick as number) > 0 && (o.docPick as number) <= (c.shownDocs ?? 0) ? (o.docPick as number) : 0;
+    const since = ISO.test(String(o.from)) && String(o.from) <= c.today ? String(o.from) : null;
+    return { route: "documents", words: one(o.docWords, 160).split(/\s+/).filter(Boolean), type: docType, question: one(o.question, 400), since, account: one(o.account, 120) || undefined, pick: docPick, category };
   }
   if (action === "briefing") return answer({ kind: "briefing", ...(ISO.test(String(o.from)) && String(o.from) !== c.today ? { date: String(o.from) } : {}) });
   if (action === "meeting_prep") return answer({ kind: "meeting_prep", subject: one(o.subject, 120), ...(ISO.test(String(o.from)) && String(o.from) !== c.today ? { date: String(o.from) } : {}) });
