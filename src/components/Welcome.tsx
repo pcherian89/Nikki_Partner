@@ -5,7 +5,7 @@ import { fmtDate, fmtRange, fmtTime, toMin } from "../util";
 import { planProgress, ProgressRing } from "./Today";
 import { NikkiFigure } from "./Avatar";
 import { MicButton } from "./Voice";
-import { HomeStand } from "./Handling";
+import { AwayCard, HomeStand } from "./Handling";
 
 export const EXAMPLE_DUMP =
   "I have five hours today, except 2–4 when I have a meeting. I need to finish a proposal, review beta feedback, apply for jobs, and explore a business idea.";
@@ -45,6 +45,7 @@ export function Welcome({ state, actions, sendError }: { state: AppState; action
         <p className="eyebrow">{fmtDate(state.today)}</p>
         <h1 className="h1">{greeting}</h1>
         {returning && !demo && <HomeStand actions={actions} />}
+        {returning && !demo && state.connected?.gmail && <AwayCard actions={actions} />}
         {returning && demo && <DailyBrief state={state} actions={actions} summary={summary} />}
         {!returning && <p className="lead">Tell me what's on your plate today, and how much time you have.</p>}
       </div>

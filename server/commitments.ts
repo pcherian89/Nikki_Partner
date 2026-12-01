@@ -1,4 +1,4 @@
-import { clockIso, newId, type DB } from "./db.js";
+import { clockIso, getTask, newId, updateTask, type DB } from "./db.js";
 import { UserFacingError } from "./errors.js";
 import { addDays, weekdayOf } from "./time.js";
 import { logActivity } from "./system/activity.js";
@@ -23,14 +23,16 @@ export interface Commitment {
   link: string | null;
   createdAt: string;
   doneAt: string | null;
+  /** The task this promise belongs to (one responsibility): finishing the task closes it, a new deadline moves it. */
+  taskId: string | null;
 }
 
-type Row = { id: string; direction: Direction; what: string; who: string; due: string | null; status: Commitment["status"]; source: Commitment["source"]; link: string | null; created_at: string; done_at: string | null };
-const toC = (r: Row): Commitment => ({ id: r.id, direction: r.direction, what: r.what, who: r.who, due: r.due, status: r.status, source: r.source, link: r.link, createdAt: r.created_at, doneAt: r.done_at });
+type Row = { id: string; direction: Direction; what: string; who: string; due: string | null; status: Commitment["status"]; source: Commitment["source"]; link: string | null; created_at: string; done_at: string | null; task_id?: string | null };
+const toC = (r: Row): Commitment => ({ id: r.id, direction: r.direction, what: r.what, who: r.who, due: r.due, status: r.status, source: r.source, link: r.link, createdAt: r.created_at, doneAt: r.done_at, taskId: r.task_id ?? null });
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
 
-export function addCommitment(db: DB, c: { direction: Direction; what: string; who?: string; due?: string | null; source?: Commitment["source"]; link?: string | null }): Commitment {
+export function addCommitment(db: DB, c: { direction: Direction; what: string; who?: string; due?: string | null; source?: Commitment["source"]; link?: string | null; taskId?: string | null }): Commitment {
   const what = c.what.replace(/\s+/g, " ").trim().slice(0, 200);
   if (!what) throw new UserFacingError("Say what the commitment is.", 400, "commitment_empty");
   if (c.direction !== "mine" && c.direction !== "theirs") throw new UserFacingError("A commitment is either yours or someone else's.", 400, "commitment_direction");
@@ -39,11 +41,12 @@ export function addCommitment(db: DB, c: { direction: Direction; what: string; w
   const same = findSameCommitment(db, c.direction, what, c.who ?? "");
   if (same) {
     if (due && due !== same.due) editCommitment(db, same.id, { due });
+    if (c.taskId && !same.taskId) linkCommitmentToTask(db, same.id, c.taskId);
     return getCommitment(db, same.id)!;
   }
   const id = newId("cmt");
   const now = clockIso();
-  db.prepare("INSERT INTO commitments (id, direction, what, who, due, status, source, link, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)").run(
+  db.prepare("INSERT INTO commitments (id, direction, what, who, due, status, source, link, created_at, updated_at, task_id) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)").run(
     id,
     c.direction,
     what,
@@ -53,6 +56,7 @@ export function addCommitment(db: DB, c: { direction: Direction; what: string; w
     c.link ?? null,
     now,
     now,
+    c.taskId ?? null,
   );
   logActivity(db, "user", "commitment.added", id, { direction: c.direction });
   return getCommitment(db, id)!;
@@ -65,6 +69,10 @@ export function findSameCommitment(db: DB, direction: Direction, what: string, w
   const w = norm(what);
   const p = norm(who);
   return listCommitments(db).find((x) => x.status === "open" && x.direction === direction && norm(x.who) === p && norm(x.what) === w) ?? null;
+}
+
+export function linkCommitmentToTask(db: DB, id: string, taskId: string | null) {
+  db.prepare("UPDATE commitments SET task_id = ?, updated_at = ? WHERE id = ?").run(taskId, clockIso(), id);
 }
 
 export const getCommitment = (db: DB, id: string) => {
@@ -85,6 +93,12 @@ export function setCommitmentStatus(db: DB, id: string, status: "open" | "done" 
   const c = getCommitment(db, id);
   if (!c) throw new UserFacingError("That commitment no longer exists.", 404, "commitment_missing");
   db.prepare("UPDATE commitments SET status = ?, done_at = ?, updated_at = ? WHERE id = ?").run(status, status === "open" ? null : clockIso(), clockIso(), id);
+  // One responsibility: keeping your promise finishes its task too (and so its reminders), and the reverse.
+  if (c.direction === "mine" && c.taskId) {
+    const t = getTask(db, c.taskId);
+    if (t && status === "done" && t.status !== "done") updateTask(db, t.id, { status: "done" });
+    if (t && status === "open" && t.status === "done") updateTask(db, t.id, { status: "open" });
+  }
   logActivity(db, "user", `commitment.${status}`, id, {});
   return getCommitment(db, id)!;
 }

@@ -1,6 +1,7 @@
 import { z } from "zod";
-import type { AppState, OverrunPreview, Plan, PlanBlock, PlanDraft, Profile, Task, Workspace } from "../shared/types.js";
+import type { AppState, TaskLinks, OverrunPreview, Plan, PlanBlock, PlanDraft, Profile, Task, Workspace } from "../shared/types.js";
 import { CONTEXT_FIELDS } from "../shared/types.js";
+import { accountName, listGoogleAccounts } from "./google/accounts.js";
 import { UserFacingError } from "./assistant.js";
 import { config } from "./config.js";
 import {
@@ -145,11 +146,27 @@ export function buildState(db: DB, ws: Workspace, headerTz: string | undefined, 
     reminders: activeReminders(db, tz),
     notifications: pushStatus(db, viewer.clientId),
     taskMeta,
+    taskLinks: taskLinks(db),
     days: computeDays(tasks, facts),
     carryovers: computeCarryovers(db, tasks, facts),
     suggestion: suggestNext(tasks, facts, taskMeta),
     hasAnyData: messages.length > 0 || tasks.length > 0 || !!profile.updatedAt || feedInfo(db).length > 0,
   };
+}
+
+/** For each open task: the promise it carries and the email it came from (one responsibility, shown on the task). */
+function taskLinks(db: DB): Record<string, TaskLinks> {
+  const out: Record<string, TaskLinks> = {};
+  try {
+    for (const c of db.prepare("SELECT task_id, who FROM commitments WHERE task_id IS NOT NULL AND direction = 'mine' AND status = 'open'").all() as { task_id: string; who: string }[]) (out[c.task_id] ??= {}).promisedTo = c.who || "someone";
+    const accs = new Map(listGoogleAccounts(db).map((a) => [a.id, accountName(a)]));
+    for (const f of db.prepare("SELECT task_id, sender, subject, account_id, link, kind FROM inbox_findings WHERE task_id IS NOT NULL AND status IN ('new','kept','done') ORDER BY created_at").all() as { task_id: string; sender: string; subject: string; account_id: string; link: string | null; kind: string }[]) {
+      (out[f.task_id] ??= {}).fromEmail ??= { sender: f.sender, subject: f.subject, account: accs.get(f.account_id) ?? "a disconnected account", link: f.link, kind: f.kind };
+    }
+  } catch (e) {
+    if (!/no such (table|column)/.test((e as Error).message)) throw e;
+  }
+  return out;
 }
 
 // ---------- plan drafts edited by the user ----------

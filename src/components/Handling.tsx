@@ -98,6 +98,138 @@ export function HomeStand({ actions }: { actions: AppActions }) {
   );
 }
 
+// ---------- Home: while you were away (inbox reviews) ----------
+
+const FINDING_LABEL: Record<string, string> = { request: "Request", action: "To do", decision: "Decision", my_promise: "Your promise", their_promise: "Waiting for", deadline_change: "Date changed", delivered: "Arrived", meeting_change: "Meeting", development: "Update" };
+
+/**
+ * What Nikki organised from your email since you last looked, each item with its source, and one tap to keep it,
+ * finish it, dismiss it or say it isn't important. Dismissed items never come back from the same email.
+ */
+export function AwayCard({ actions }: { actions: AppActions }) {
+  const [s, setS] = useState<Any | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [offer, setOffer] = useState<{ sender: string } | null>(null);
+  const load = useCallback(() => api<Any>("GET", "/api/inbox").then(setS).catch(() => setS(null)), []);
+  useEffect(() => {
+    load();
+  }, [load]);
+  const act = async (id: string, action: string) => {
+    try {
+      const r = await api<Any>("POST", `/api/inbox/findings/${id}`, { action });
+      setS(r);
+      if (r.offer) setOffer(r.offer);
+      void actions.mutate("GET", "/api/state");
+    } catch (e) {
+      actions.toast({ text: (e as Error).message, tone: "error" });
+    }
+  };
+  if (!s) return null;
+  const fresh = s.findings.filter((f: Any) => f.status === "new");
+  if (!fresh.length && !s.last && !s.review) return null;
+  const at = s.last ? new Date(s.last.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : null;
+  return (
+    <section className="stand away" aria-label="While you were away">
+      <p className="eyebrow">While you were away</p>
+      {s.last && <p className="small">{s.last.summary}</p>}
+      {fresh.length > 0 && (
+        <ul className="plain-list away-list">
+          {fresh.slice(0, 6).map((f: Any) => (
+            <li key={f.id} className={`away-item ${f.important ? "important" : ""}`}>
+              <p>
+                <span className="tag subtle">{FINDING_LABEL[f.kind] ?? "Update"}</span> {f.headline}
+                {f.changeNote && <span className="muted small"> · {f.changeNote}</span>}
+              </p>
+              <p className="tiny muted">
+                {f.link ? (
+                  <a href={f.link} target="_blank" rel="noreferrer">
+                    “{f.subject}”
+                  </a>
+                ) : (
+                  `“${f.subject}”`
+                )}{" "}
+                · {f.sender} · {f.account}
+                {f.confidence !== "high" ? ` · ${f.confidence === "low" ? "not sure, please check" : "fairly sure"}` : ""}
+              </p>
+              <div className="row gap wrap">
+                <button className="btn small ghost" onClick={() => act(f.id, "keep")} aria-label={`Keep: ${f.headline}`}>
+                  Keep
+                </button>
+                {(f.taskId || f.commitmentId) && (
+                  <button className="btn small ghost" onClick={() => act(f.id, "done")} aria-label={`Done: ${f.headline}`}>
+                    Done
+                  </button>
+                )}
+                <button className="btn small ghost" onClick={() => act(f.id, "dismiss")} aria-label={`Dismiss: ${f.headline}`}>
+                  Dismiss
+                </button>
+                <button className="btn small ghost" onClick={() => act(f.id, "not_important")} aria-label={`Not important: ${f.headline}`}>
+                  Not important
+                </button>
+              </div>
+            </li>
+          ))}
+          {fresh.length > 6 && <li className="muted small">and {fresh.length - 6} more on Today</li>}
+        </ul>
+      )}
+      {offer && (
+        <div className="row gap wrap center-y">
+          <span className="small">You've marked several from {offer.sender} as not important. Ignore them from now on?</span>
+          <button
+            className="btn small"
+            onClick={async () => {
+              setS(await api<Any>("POST", "/api/inbox/ignore", { sender: offer.sender }));
+              setOffer(null);
+              actions.toast({ text: `Ignoring ${offer.sender}. You can undo this in Email → Senders.` });
+            }}
+          >
+            Ignore them
+          </button>
+          <button className="btn small ghost" onClick={() => setOffer(null)}>
+            No
+          </button>
+        </div>
+      )}
+      <div className="row gap wrap stand-actions">
+        <button
+          className="btn small"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              const r = await api<Any>("POST", "/api/inbox/review-now");
+              setS(r);
+              actions.toast({ text: r.result });
+              void actions.mutate("GET", "/api/state");
+            } catch (e) {
+              actions.toast({ text: (e as Error).message, tone: "error" });
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          {busy ? "Checking…" : "Check email now"}
+        </button>
+        {s.filtered > 0 && (
+          <button
+            className="btn small ghost"
+            onClick={() => {
+              actions.openChat();
+              actions.send("show me what you filtered out");
+            }}
+          >
+            {s.filtered} set aside as noise
+          </button>
+        )}
+      </div>
+      <p className="tiny muted">
+        {s.review ? `${s.review.plain}${s.review.status === "paused" ? " (paused)" : ""}.` : "Inbox reviews are off. Ask Nikki “review my emails at 7, 1 and 6” to turn them on."}
+        {at ? ` Last review ${at}.` : ""} Gmail is read only; nothing there is changed.
+      </p>
+    </section>
+  );
+}
+
 // ---------- Today: commitments both ways ----------
 
 export function CommitmentsCard({ actions }: { actions: AppActions }) {
@@ -113,7 +245,9 @@ export function CommitmentsCard({ actions }: { actions: AppActions }) {
   };
   if (!data) return null;
   const open = data.commitments.filter((c: Any) => c.status === "open");
-  const mine = open.filter((c: Any) => c.direction === "mine");
+  // A promise that belongs to a task is shown on that task (one responsibility), not again here.
+  const mine = open.filter((c: Any) => c.direction === "mine" && !c.taskId);
+  const onTasks = open.filter((c: Any) => c.direction === "mine" && c.taskId).length;
   const theirs = open.filter((c: Any) => c.direction === "theirs");
   const row = (c: Any) => (
     <li key={c.id} className="commit-row">
@@ -148,9 +282,10 @@ export function CommitmentsCard({ actions }: { actions: AppActions }) {
           <ul className="plain-list">{mine.map(row)}</ul>
         </>
       )}
+      {onTasks > 0 && <p className="tiny muted">{onTasks === 1 ? "1 promise is" : `${onTasks} promises are`} shown on {onTasks === 1 ? "its task" : "their tasks"} (“Promised to…”): finishing the task keeps the promise.</p>}
       {theirs.length > 0 && (
         <>
-          <p className="label small">What others owe you</p>
+          <p className="label small">Waiting for (what others owe you)</p>
           <ul className="plain-list">{theirs.map(row)}</ul>
         </>
       )}
@@ -199,7 +334,7 @@ function ago(iso: string): string {
   return new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 }
 
-const KIND_LABEL: Record<string, string> = { briefing: "Scheduled briefing", follow_up: "Follow-up", meeting_prep: "Meeting prep" };
+const KIND_LABEL: Record<string, string> = { briefing: "Scheduled briefing", follow_up: "Follow-up", meeting_prep: "Meeting prep", inbox_review: "Inbox review" };
 
 export function HandlingList({ actions, stopped }: { actions: AppActions; stopped: boolean }) {
   const { data, setData } = useHandling();

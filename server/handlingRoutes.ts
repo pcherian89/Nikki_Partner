@@ -4,8 +4,11 @@ import { getDb, getProfile, getSetting } from "./db.js";
 import { UserFacingError } from "./errors.js";
 import { localNow } from "./time.js";
 import { resolveTimezone } from "./planOps.js";
-import { changeResponsibility, describe, listResponsibilities, needsAttention, removeRule, usesLine } from "./handling.js";
-import { addCommitment, deleteCommitment, editCommitment, listCommitments, setCommitmentStatus } from "./commitments.js";
+import { changeResponsibility, reviewHeadline, describe, listResponsibilities, needsAttention, removeRule, usesLine } from "./handling.js";
+import { addCommitment, deleteCommitment, editCommitment, getCommitment, listCommitments, setCommitmentStatus } from "./commitments.js";
+import { getTask, updateTask } from "./db.js";
+import { activeReminders, reanchorForTask } from "./reminders.js";
+import { actOnFinding, filteredRecently, ignoreSender, listFindings, reviewInbox, reviewSummary, sinceSummary } from "./inbox.js";
 import { whereThingsStand } from "./briefing.js";
 import { getPrefs } from "./system/notifications.js";
 import { controls } from "./system/controls.js";
@@ -55,7 +58,15 @@ handlingRouter.post("/api/commitments", h((req, res) => {
 handlingRouter.patch("/api/commitments/:id", h((req, res) => {
   const b = parse(z.object({ status: z.enum(["open", "done", "dropped"]).optional(), what: z.string().max(200).optional(), who: z.string().max(80).optional(), due: Day }), req.body);
   const id = String(req.params.id);
-  if (b.what !== undefined || b.who !== undefined || b.due !== undefined) editCommitment(db(), id, b);
+  if (b.what !== undefined || b.who !== undefined || b.due !== undefined) {
+    const before = getCommitment(db(), id);
+    const c = editCommitment(db(), id, b);
+    // One responsibility: a new date on your promise is a new deadline on its task (and its reminders follow).
+    if (before && c.direction === "mine" && c.taskId && c.due && c.due !== before.due && getTask(db(), c.taskId)) {
+      updateTask(db(), c.taskId, { deadline: c.due });
+      reanchorForTask(db(), c.taskId, tz());
+    }
+  }
   if (b.status) setCommitmentStatus(db(), id, b.status);
   res.json(handlingState());
 }));
@@ -66,4 +77,56 @@ handlingRouter.delete("/api/commitments/:id", h((req, res) => {
 
 handlingRouter.get("/api/home/stand", h(async (req, res) => {
   res.json(await whereThingsStand(db(), tz(), { fresh: req.query.fresh === "1" }));
+}));
+
+// ---------- inbox reviews (final release) ----------
+
+function inboxState() {
+  const d = db();
+  const since = new Date(Date.now() - 3 * 864e5).toISOString();
+  const { last } = sinceSummary(d, since);
+  const review = listResponsibilities(d).find((r) => r.kind === "inbox_review") ?? null;
+  return {
+    findings: listFindings(d, { status: ["new", "kept", "done"], since, limit: 40 }).map((f) => ({ ...f, headline: reviewHeadline(f) })),
+    last: last ? { ...last, summary: reviewSummary(last) } : null,
+    filtered: filteredRecently(d, 2).length,
+    review: review ? { id: review.id, status: review.status, plain: describe(review.kind, review.config, review.until, localNow(tz()).date) } : null,
+  };
+}
+
+handlingRouter.get("/api/inbox", h((_req, res) => res.json(inboxState())));
+handlingRouter.get("/api/inbox/filtered", h((_req, res) => res.json({ items: filteredRecently(db(), 2) })));
+handlingRouter.post("/api/inbox/findings/:id", h((req, res) => {
+  const b = parse(z.object({ action: z.enum(["keep", "done", "dismiss", "not_important"]) }), req.body);
+  const r = actOnFinding(db(), String(req.params.id), b.action);
+  res.json({ ...inboxState(), offer: r.offer ?? null });
+}));
+handlingRouter.post("/api/inbox/ignore", h((req, res) => {
+  const b = parse(z.object({ sender: z.string().min(2).max(120) }), req.body);
+  ignoreSender(db(), b.sender);
+  res.json(inboxState());
+}));
+let reviewing = false;
+handlingRouter.post("/api/inbox/review-now", h(async (_req, res) => {
+  if (reviewing) throw new UserFacingError("A review is already running.", 409, "busy");
+  reviewing = true;
+  try {
+    const r = await reviewInbox(db(), tz());
+    res.json({ ...inboxState(), result: reviewSummary(r) });
+  } finally {
+    reviewing = false;
+  }
+}));
+
+/** Everything attached to one task: your promise, reminders, follow-ups and the email it came from. */
+handlingRouter.get("/api/tasks/:id/linked", h((req, res) => {
+  const d = db();
+  const id = String(req.params.id);
+  if (!getTask(d, id)) throw new UserFacingError("Task not found.", 404, "not_found");
+  res.json({
+    commitments: listCommitments(d, { includeClosed: true }).filter((c) => c.taskId === id),
+    reminders: activeReminders(d, tz()).filter((r) => r.taskId === id || (r.anchor?.kind === "task_deadline" && r.anchor.id === id)),
+    followUps: listResponsibilities(d).filter((r) => r.kind === "follow_up" && (r.config as { taskId?: string }).taskId === id).map((r) => ({ id: r.id, title: r.title, status: r.status })),
+    emails: listFindings(d, { status: ["new", "kept", "done"], limit: 200 }).filter((f) => f.taskId === id).map((f) => ({ id: f.id, subject: f.subject, sender: f.sender, account: f.account, link: f.link, kind: f.kind, evidence: f.evidence })),
+  });
 }));

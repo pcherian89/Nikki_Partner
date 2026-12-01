@@ -221,7 +221,37 @@ export function TaskMetaChips({ task, state, plan }: { task: Task; state: AppSta
         </span>
       )}
       {checks.length > 0 && <span className="tag warn">+{fmtDuration(checks.reduce((a, s) => a + s.minutes, 0))} to check</span>}
+      <TaskLinkChips task={task} state={state} />
     </span>
+  );
+}
+
+/**
+ * One responsibility: what's attached to this task, on the task itself (your promise, its reminders, the email it
+ * came from), so the same thing never shows up as three separate items to manage.
+ */
+function TaskLinkChips({ task, state }: { task: Task; state: AppState }) {
+  const l = state.taskLinks?.[task.id];
+  const rem = state.reminders.filter((r) => r.taskId === task.id || (r.anchor?.kind === "task_deadline" && r.anchor.id === task.id));
+  if (!l && !rem.length) return null;
+  return (
+    <>
+      {l?.promisedTo && <span className="tag subtle">Promised to {l.promisedTo}</span>}
+      {rem.slice(0, 1).map((r) => (
+        <span key={r.id} className="muted small" title={r.title}>
+          Reminder {r.localDate === state.today ? "today" : fmtDate(r.localDate, false)} {fmtTime(r.localTime)}
+          {rem.length > 1 ? ` +${rem.length - 1}` : ""}
+        </span>
+      ))}
+      {l?.fromEmail &&
+        (l.fromEmail.link ? (
+          <a className="tag subtle" href={l.fromEmail.link} target="_blank" rel="noreferrer" title={`“${l.fromEmail.subject}” from ${l.fromEmail.sender} (${l.fromEmail.account})`} onClick={(e) => e.stopPropagation()}>
+            {l.fromEmail.kind === "request" ? "Asked by email" : "From email"}
+          </a>
+        ) : (
+          <span className="tag subtle" title={`“${l.fromEmail.subject}” from ${l.fromEmail.sender}`}>From email</span>
+        ))}
+    </>
   );
 }
 
