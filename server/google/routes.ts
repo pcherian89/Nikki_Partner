@@ -17,8 +17,11 @@ import { answerApproval, callsToday, GoogleError, pendingApproval, pendingApprov
 import { accessToken } from "./accounts.js";
 import { deleteDraft, listDrafts, restoreVersion, updateDraft } from "./drafts.js";
 import { saveToGmail, stopGmailDrafts } from "./gmailDrafts.js";
+import { stopCalendarEdit } from "./calendarWrite.js";
+import { proposeSend, setSending } from "./emailSend.js";
 import { draftReply, EMAIL_AI_DAILY_LIMIT, emailAiCallsToday, explainEmail, forgetUnderstandCache, REWRITE_STYLES, rewriteDraft } from "./understand.js";
 import { confirmKeySaved, recoveryStatus, runRestoreCheck } from "./recovery.js";
+import { actionForApproval, failWaiting, finishWaiting } from "../system/actions.js";
 
 /** Stage 1A routes. Everything under /api needs sign-in; only the Google callback (/oauth/google/callback) doesn't,
  *  and it is protected by a single-use, 10-minute state tied to the signed-in device that started it. */
@@ -61,8 +64,14 @@ function status() {
     callsToday: callsToday(d),
     overlappingFeeds: overlappingFeeds(d, getFeeds(d)),
     permissions: {
-      can: ["Search and read your Gmail", "Read your Google Calendar events and calendars", "Save drafts to Gmail's Drafts, only in an account where you tapped “Allow saving drafts”"],
-      cannot: ["Send, reply or forward email", "Delete, archive, label, move or mark email as read", "Create, change or delete calendar events", "Let agents use this account"],
+      can: [
+        "Search and read your Gmail",
+        "Read your Google Calendar events and calendars",
+        "Save drafts to Gmail's Drafts, only in an account where you tapped “Allow saving drafts”",
+        "Send or reply to an email you approved, one email per tap, from an account where you allowed drafts",
+        "Add, move, change or cancel a calendar event you approved, one change per tap, where you allowed calendar changes",
+      ],
+      cannot: ["Send anything without your tap on that exact email", "Forward email", "Delete, archive, label, move or mark email as read", "Change a calendar event without your tap on that exact change", "Let agents or background work send email or change your calendar"],
     },
   };
 }
@@ -85,7 +94,7 @@ googleRouter.post("/api/google/recovery/check", h((_req, res) => {
 googleRouter.post("/api/google/connect", h((req, res) => {
   personalOnly(req);
   requireRecentAuth(req);
-  const body = parse(z.object({ accountId: z.string().max(60).optional(), spaceId: z.string().max(40).optional(), expectedEmail: z.string().max(120).optional(), label: z.string().max(80).optional(), drafts: z.boolean().optional() }), req.body);
+  const body = parse(z.object({ accountId: z.string().max(60).optional(), spaceId: z.string().max(40).optional(), expectedEmail: z.string().max(120).optional(), label: z.string().max(80).optional(), drafts: z.boolean().optional(), calendarEdit: z.boolean().optional() }), req.body);
   res.json(startConnect(db(), body, sessionOf(req)?.id ?? null));
 }));
 
@@ -104,8 +113,14 @@ googleRouter.get("/oauth/google/callback", h(async (req, res) => {
     // First read in the background: calendar copy and a Gmail check. The account card shows progress.
     syncGoogleCalendar(d, r.accountId, tz()).catch(() => undefined);
     checkGmail(d, r.accountId).catch(() => undefined);
-    const to = `/?view=context&google=${r.drafts === "allowed" ? "drafts" : r.drafts === "declined" ? "drafts_declined" : "connected"}#accounts`;
-    const text = r.drafts === "allowed" ? "Nikki can now save drafts in this Gmail. It never sends them. Taking you back to Nikki…" : "Your Google account is connected, read-only. Taking you back to Nikki…";
+    const flag = r.calendarEdit === "allowed" ? "calendar_edit" : r.calendarEdit === "declined" ? "calendar_edit_declined" : r.drafts === "allowed" ? "drafts" : r.drafts === "declined" ? "drafts_declined" : "connected";
+    const to = `/?view=context&google=${flag}#accounts`;
+    const text =
+      r.calendarEdit === "allowed"
+        ? "Nikki can now add and change events in this Google Calendar. Each change waits for your tap. Taking you back to Nikki…"
+        : r.drafts === "allowed"
+          ? "Nikki can now save drafts in this Gmail, and send an email only when you tap Send on it. Taking you back to Nikki…"
+          : "Your Google account is connected, read-only. Taking you back to Nikki…";
     return res.status(200).type("html").send(page("Connected", text, to));
   }
   const to = `/?view=context&google=error&reason=${encodeURIComponent(r.reason)}#accounts`;
@@ -190,9 +205,18 @@ googleRouter.post("/api/google/approvals/:id", h(async (req, res) => {
   const d = db();
   const acc = googleAccount(d, ap.accountId);
   if (!acc || acc.status !== "connected") throw new UserFacingError("That account isn't connected.", 409, "not_connected");
-  const r = await answerApproval({ db: d, id, choice: body.choice, token: (force) => accessToken(d, ap.accountId, force) });
+  // A change you already approved in Nikki that Google asked about too (Release 3): your answer finishes it.
+  const waiting = actionForApproval(d, id);
+  let r: Awaited<ReturnType<typeof answerApproval>>;
+  try {
+    r = await answerApproval({ db: d, id, choice: body.choice, token: (force) => accessToken(d, ap.accountId, force) });
+  } catch (e) {
+    if (waiting) await failWaiting(d, waiting.id, e instanceof Error ? e.message : "Google refused.");
+    throw e;
+  }
   logActivity(d, "user", r.allowed ? "google.approval_allowed" : "google.approval_declined", ap.accountId, { tool: ap.tool, choice: body.choice }, acc.spaceId);
-  res.json({ ok: true, allowed: r.allowed });
+  const action = waiting ? await finishWaiting(d, waiting.id, r.allowed ? { allowed: true, result: r.value ?? null } : { allowed: false }) : null;
+  res.json({ ok: true, allowed: r.allowed, ...(action ? { action } : {}) });
 }));
 
 // ---------- drafts (kept in Nikki; never sent by Nikki) ----------
@@ -241,6 +265,28 @@ googleRouter.post("/api/email-drafts/:id/gmail", h(async (req, res) => {
 googleRouter.post("/api/google/accounts/:id/stop-drafts", h((req, res) => {
   personalOnly(req);
   stopGmailDrafts(db(), String(req.params.id));
+  res.json({ ok: true });
+}));
+
+googleRouter.post("/api/google/accounts/:id/stop-calendar-edit", h((req, res) => {
+  personalOnly(req);
+  stopCalendarEdit(db(), String(req.params.id));
+  res.json({ ok: true });
+}));
+
+// Release 3: sending. Step 1 shows exactly what would be sent (one action, nothing sent yet). Step 2 is your tap on
+// "Send now", which goes through the normal approval (/api/system/actions/:id/approve), with a password check.
+googleRouter.post("/api/email-drafts/:id/send", h((req, res) => {
+  personalOnly(req);
+  const r = proposeSend(db(), String(req.params.id));
+  res.json({ action: { id: r.action.id, paramsHash: r.action.paramsHash, status: r.action.status, title: r.action.title }, summary: { ...r.summary, accountLabel: r.accountLabel } });
+}));
+
+googleRouter.post("/api/google/accounts/:id/sending", h((req, res) => {
+  personalOnly(req);
+  const b = parse(z.object({ on: z.boolean() }), req.body);
+  if (b.on) requireRecentAuth(req);
+  setSending(db(), String(req.params.id), b.on);
   res.json({ ok: true });
 }));
 

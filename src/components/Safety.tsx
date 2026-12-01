@@ -1,3 +1,4 @@
+import { GoogleApproval } from "./GoogleCards";
 import { FormEvent, ReactNode, useCallback, useEffect, useState } from "react";
 import { api, ApiError, apiUpload } from "../api";
 import type { AppActions } from "../App";
@@ -803,7 +804,7 @@ export function Inbox({ actions, onChange }: { actions: AppActions; onChange: ()
 
   const now = Date.now();
   const snoozed = (a: Any) => a.status === "pending" && a.snoozedUntil && new Date(a.snoozedUntil).getTime() > now;
-  const waiting = acts.filter((a) => (a.status === "pending" && !snoozed(a)) || a.status === "uncertain");
+  const waiting = acts.filter((a) => (a.status === "pending" && !snoozed(a)) || a.status === "uncertain" || a.status === "waiting");
   const later = acts.filter(snoozed);
   const scheduled = acts.filter((a) => a.status === "scheduled" || a.status === "approved");
   const history = acts.filter((a) => DONE[a.status]);
@@ -985,6 +986,16 @@ function ApprovalCard({ a, focused, act }: { a: Any; focused: boolean; act: Act 
     if (r) setEditing(false);
   };
 
+  if (a.status === "waiting" && a.result?.approval) {
+    return (
+      <article className={`card approval-card ${focused ? "focused" : ""}`}>
+        <div className="approval-eyebrow">{a.noun} · Google wants your OK</div>
+        <h2 className="approval-title">{p.title ?? a.title}</h2>
+        <GoogleApproval approval={a.result.approval} forAction onDone={() => act("GET", `/api/system/actions/${a.id}`)} />
+      </article>
+    );
+  }
+
   if (a.status === "uncertain") {
     return (
       <article className={`card approval-card ${focused ? "focused" : ""}`}>
@@ -1031,9 +1042,11 @@ function ApprovalCard({ a, focused, act }: { a: Any; focused: boolean; act: Act 
             <button className="btn small primary" onClick={() => act("POST", `/api/system/actions/${a.id}/approve`, { paramsHash: a.paramsHash }, `${a.approveLabel}: done.`)}>
               {a.approveLabel}
             </button>
-            <button className="btn small ghost" onClick={startEdit}>
-              Edit
-            </button>
+            {!String(a.kind).startsWith("google.") && (
+              <button className="btn small ghost" onClick={startEdit}>
+                Edit
+              </button>
+            )}
             <span className="later-wrap">
               <button className="btn small ghost" aria-expanded={laterOpen} onClick={() => setLaterOpen(!laterOpen)}>
                 Later

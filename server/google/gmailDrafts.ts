@@ -129,7 +129,7 @@ function store(db: DB, d: DraftRow, r: Record<string, any>) {
 export function stopGmailDrafts(db: DB, accountId: string) {
   const acc = googleAccount(db, accountId);
   if (!acc) throw new UserFacingError("That account doesn't exist.", 404, "not_found");
-  const services = acc.services.filter((s) => s !== "gmail_drafts");
+  const services = acc.services.filter((s) => s !== "gmail_drafts" && s !== "gmail_send"); // sending needs the drafts permission
   db.prepare("UPDATE connected_accounts SET services = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(services), clockIso(), accountId);
   logActivity(db, "user", "account.drafts_permission_stopped", accountId, {}, acc.spaceId);
 }

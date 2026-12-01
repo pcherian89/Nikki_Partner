@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api";
 import type { AppActions } from "../App";
+import { GoogleApproval } from "./GoogleCards";
+import { outcomeText } from "./ActionCard";
+import { useStepUp } from "./Safety";
 
 /** Stage 1B views: what an email says (with one-tap tasks) and a reply draft you send yourself. */
 
@@ -115,6 +118,10 @@ export function EmailDraftView({ draft, link, onChange }: { draft: Any; link?: s
   const [conflict, setConflict] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   const latest = useRef(body);
+  // Release 3: sending, only where you allowed it. First a confirmation with exactly what goes, then your tap.
+  const [sending, setSending] = useState<{ action: Any; summary: Any } | null>(null);
+  const [sent, setSent] = useState<Any | null>(null);
+  const { run, modal } = useStepUp();
   const id = draft.draftId ?? draft.id;
   const isNew = draft.kind === "new" || (!draft.threadId && !link && draft.kind !== "reply" && !draft.replyToSubject);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -183,6 +190,37 @@ export function EmailDraftView({ draft, link, onChange }: { draft: Any; link?: s
       if (e instanceof ApiError && e.code === "gmail_draft_edited") setConflict(true);
       if (e instanceof ApiError && e.code === "gmail_draft_gone") setGmail({ url: null, saved: false, outOfDate: false });
       setErr((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const prepareSend = async () => {
+    if (!id) return;
+    window.clearTimeout(timer.current);
+    setBusy("send");
+    setErr(null);
+    setSent(null);
+    try {
+      // Your latest edits are saved first, so what you confirm is exactly what's sent.
+      await api<Any>("PATCH", `/api/email-drafts/${encodeURIComponent(id)}`, { body: latest.current, subject, to, cc, bcc });
+      setSending(await api<Any>("POST", `/api/email-drafts/${encodeURIComponent(id)}/send`, {}));
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const confirmSend = async () => {
+    if (!sending) return;
+    setBusy("send");
+    setErr(null);
+    try {
+      const r = await run(() => api<{ action: Any }>("POST", `/api/system/actions/${encodeURIComponent(sending.action.id)}/approve`, { paramsHash: sending.action.paramsHash }));
+      setSent(r.action);
+      setSending(null);
+      if (r.action.status === "succeeded") onChange?.({ ...draft, status: "done", sentNote: r.action.result?.verified ? "Sent. Nikki checked: it’s in your Sent mail." : "Sent, but Nikki couldn’t see it in Sent mail yet. Please check Gmail." });
+    } catch (e) {
+      if ((e as ApiError).code !== "cancelled") setErr((e as Error).message);
     } finally {
       setBusy(null);
     }
@@ -263,9 +301,41 @@ export function EmailDraftView({ draft, link, onChange }: { draft: Any; link?: s
         </div>
       )}
       {gmailNote && <p className="small" role="status">{gmailNote}</p>}
+      {modal}
+      {sending && (
+        <div className="send-confirm" role="group" aria-label="Check before sending">
+          <p className="label small">Check before sending</p>
+          <dl className="send-facts small">
+            <dt>From</dt>
+            <dd>{sending.summary.from}{sending.summary.accountLabel && sending.summary.accountLabel !== sending.summary.from ? ` (${sending.summary.accountLabel})` : ""}</dd>
+            <dt>To</dt>
+            <dd>{sending.summary.to.join(", ")}</dd>
+            {sending.summary.cc.length > 0 && (<><dt>Cc</dt><dd>{sending.summary.cc.join(", ")}</dd></>)}
+            {sending.summary.bcc.length > 0 && (<><dt>Bcc</dt><dd>{sending.summary.bcc.join(", ")}</dd></>)}
+            <dt>Subject</dt>
+            <dd>{sending.summary.subject || "(no subject)"}</dd>
+            <dt>Email</dt>
+            <dd>{sending.summary.replyThreadId ? "A reply in the same conversation" : "A new email"} · {sending.summary.body.split(/\s+/).filter(Boolean).length} words · no attachments</dd>
+          </dl>
+          <p className="small muted">It goes as soon as you tap Send now and can’t be unsent. Nikki asks for your password if you haven’t entered it in the last 15 minutes.</p>
+          <div className="row gap wrap">
+            <button className="btn small primary" disabled={!!busy} onClick={confirmSend}>{busy === "send" ? "Sending…" : "Send now"}</button>
+            <button className="btn small ghost" disabled={!!busy} onClick={() => setSending(null)}>Not now</button>
+          </div>
+        </div>
+      )}
+      {sent && (
+        <div role="status">
+          <p className={`small ${sent.status === "failed" ? "error-text" : ""}`}>{sent.status === "succeeded" ? (sent.result?.verified ? "Sent. Nikki checked: it’s in your Sent mail." : `Sent, but Nikki couldn’t see it in Sent mail yet. ${sent.result?.note ?? ""}`) : outcomeText(sent)}</p>
+          {sent.status === "waiting" && sent.result?.approval && (
+            <GoogleApproval approval={sent.result.approval} forAction onDone={async () => setSent((await api<{ action: Any }>("GET", `/api/system/actions/${encodeURIComponent(sent.id)}`)).action)} />
+          )}
+        </div>
+      )}
+      {sent?.status !== "succeeded" && (
       <div className="row gap wrap">
         {id && draft.gmailAllowed && (
-          <button className="btn small primary" disabled={!!busy || draft.status === "done"} onClick={() => toGmail()}>
+          <button className={`btn small${draft.sendAllowed ? "" : " primary"}`} disabled={!!busy || draft.status === "done"} onClick={() => toGmail()}>
             {busy === "gmail" ? "Saving to Gmail…" : gmail.saved ? (gmail.outOfDate || save === "saved" ? "Update in Gmail" : "Saved in Gmail ✓") : "Save to Gmail Drafts"}
           </button>
         )}
@@ -274,6 +344,11 @@ export function EmailDraftView({ draft, link, onChange }: { draft: Any; link?: s
             Open the draft in Gmail
           </a>
         )}
+        {id && draft.sendAllowed && !sending && draft.status !== "done" && sent?.status !== "succeeded" && (
+          <button className="btn small primary" disabled={!!busy} onClick={prepareSend}>
+            {busy === "send" ? "Checking…" : "Send…"}
+          </button>
+        )}
         <button className={`btn small${id && draft.gmailAllowed ? "" : " primary"}`} onClick={copy}>{copied ? "Copied ✓" : "Copy the draft"}</button>
         {link && !gmail.saved && (
           <a className="btn small" href={link} target="_blank" rel="noreferrer">
@@ -281,9 +356,12 @@ export function EmailDraftView({ draft, link, onChange }: { draft: Any; link?: s
           </a>
         )}
       </div>
+      )}
       <p className="small muted">
         {id && (save === "saving" ? "Saving… · " : save === "error" ? "Couldn’t save your edit; it’s still here to copy · " : "Kept in Email → Drafts · ")}
-        {gmail.saved
+        {draft.sendAllowed
+          ? `Send it from here (Nikki shows you exactly what goes first), save it to Gmail's Drafts, or copy it.`
+          : gmail.saved
           ? `Nikki doesn't send email. Open the draft in Gmail${draft.from ? ` (${draft.from})` : ""}, check it and send it yourself.`
           : draft.gmailAllowed
             ? `Nikki doesn't send email. Save it to Gmail's Drafts${draft.from ? ` in ${draft.from}` : ""}, then check it and send it yourself there.`

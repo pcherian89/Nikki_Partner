@@ -157,7 +157,11 @@ export function GoogleCard({ g, tz, actions }: { g: Any; tz: string; actions: Ap
   if (g.kind === "approval" && g.approval) {
     return (
       <div className="g-card">
-        <GoogleApproval approval={g.approval} onDone={(allowed) => allowed && g.retryText && actions.send(g.retryText)} />
+        <GoogleApproval
+          approval={g.approval}
+          forAction={!!g.actionId}
+          onDone={(allowed) => (g.actionId ? actions.mutate("GET", "/api/state") : allowed && g.retryText && actions.send(g.retryText))}
+        />
         <p className="g-source small muted">{g.source}</p>
       </div>
     );
@@ -206,7 +210,7 @@ export function GoogleCard({ g, tz, actions }: { g: Any; tz: string; actions: Ap
  * Google's own permission question, with Google's own choices. Only your tap answers Google; Nikki never answers for
  * you. Whatever you choose, Nikki stays read-only (no sending, deleting, labelling or marking as read).
  */
-export function GoogleApproval({ approval, onDone }: { approval: Any; onDone: (allowed: boolean) => void }) {
+export function GoogleApproval({ approval, onDone, forAction = false }: { approval: Any; onDone: (allowed: boolean) => void; forAction?: boolean }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -214,8 +218,18 @@ export function GoogleApproval({ approval, onDone }: { approval: Any; onDone: (a
     setBusy(value);
     setErr(null);
     try {
-      const r = await api<{ ok: boolean; allowed: boolean }>("POST", `/api/google/approvals/${encodeURIComponent(approval.id)}`, { choice: value });
-      setDone(r.allowed ? `You chose “${label}”. Reading your ${approval.product === "calendar" ? "calendar" : "email"} now…` : `You chose “${label}”. Nothing was read.`);
+      const r = await api<{ ok: boolean; allowed: boolean; action?: Any }>("POST", `/api/google/approvals/${encodeURIComponent(approval.id)}`, { choice: value });
+      setDone(
+        forAction
+          ? r.allowed
+            ? r.action?.status === "succeeded"
+              ? `You chose “${label}”. ${r.action.result?.verified ? "Done, and checked in Google." : "Google says it’s done; Nikki couldn’t read it back to confirm."}`
+              : `You chose “${label}”. ${r.action?.status === "failed" ? `It didn’t work: ${r.action.error ?? "Google refused"}.` : "Nikki is checking it in Google."}`
+            : `You chose “${label}”. Nothing was changed.`
+          : r.allowed
+            ? `You chose “${label}”. Reading your ${approval.product === "calendar" ? "calendar" : "email"} now…`
+            : `You chose “${label}”. Nothing was read.`,
+      );
       onDone(r.allowed);
     } catch (e) {
       setErr(e instanceof ApiError && e.status === 410 ? "This question has expired. Ask again and Google will ask once more." : (e as Error).message);
@@ -241,7 +255,11 @@ export function GoogleApproval({ approval, onDone }: { approval: Any; onDone: (a
         </div>
       )}
       {err && <p className="small error-text">{err}</p>}
-      <p className="small muted">Your choice goes straight to Google. Either way Nikki can only read: it can’t send, delete, label or mark email as read.</p>
+      <p className="small muted">
+        {forAction
+          ? "Your choice goes straight to Google. It covers only this one change, which you’ve already seen."
+          : "Your choice goes straight to Google. Either way Nikki can only read here: it can’t delete, label or mark email as read."}
+      </p>
     </div>
   );
 }

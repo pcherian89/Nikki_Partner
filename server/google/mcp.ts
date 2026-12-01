@@ -28,7 +28,26 @@ export const READ_TOOLS: Record<Product, readonly string[]> = {
  * only for an account where you allowed drafts. Sending, replying and forwarding are never callable.
  */
 export const DRAFT_TOOLS = ["create_draft", "update_draft", "get_draft"] as const;
-export const NEVER_TOOLS = ["send_message", "send_draft", "reply", "forward", "trash_message", "trash_thread", "delete_draft"];
+export const NEVER_TOOLS = ["send_draft", "forward", "trash_message", "trash_thread", "delete_draft", "untrash_message", "untrash_thread", "create_filter", "label_message", "label_thread", "unlabel_message", "unlabel_thread", "update_message_labels", "mark_message_spam", "mark_thread_spam"];
+
+/**
+ * Release 3: the only tools that change something outside Nikki besides drafts. Each one is callable only through
+ * callWriteTool, which only an approved action (actions.ts: your tap on that exact change) ever calls. Never from
+ * chat directly, never from background work or agents.
+ */
+export const WRITE_TOOLS: Record<Product, readonly string[]> = {
+  gmail: ["send_message", "reply"],
+  calendar: ["create_event", "update_event", "delete_event"],
+};
+/** The only arguments each write may carry. Anything else (attachments, signatures, extra guests…) is refused. */
+const WRITE_ARGS: Record<string, ReadonlySet<string>> = {
+  send_message: new Set(["to", "cc", "bcc", "subject", "body", "replyThreadId", "draftId"]),
+  reply: new Set(["messageId", "body", "replyAll", "to", "cc", "bcc"]),
+  create_event: new Set(["calendarId", "summary", "description", "location", "startTime", "endTime", "allDay", "timeZone", "attendees", "recurrenceData", "notificationLevel", "addGoogleMeetUrl"]),
+  update_event: new Set(["calendarId", "eventId", "summary", "description", "location", "startTime", "endTime", "allDay", "timeZone", "addedAttendees", "removedAttendeeEmails", "notificationLevel"]),
+  delete_event: new Set(["calendarId", "eventId", "notificationLevel"]),
+};
+export const isWriteTool = (product: Product, tool: string) => WRITE_TOOLS[product].includes(tool) && !NEVER_TOOLS.includes(tool);
 /** The only arguments a draft call may carry (no attachments, no signature, nothing else). */
 const DRAFT_ARGS = new Set(["to", "cc", "bcc", "subject", "body", "replyToMessageId", "draftId", "messageFormat"]);
 
@@ -154,7 +173,7 @@ export function pendingApprovalsFor(accountId: string): ApprovalRequest[] {
  * Sends the person's own choice back to Google and replays the same read. Only a choice Google offered is accepted.
  * On success the result is kept for a few minutes so the original question can be answered straight away.
  */
-export async function answerApproval(o: { db: DB; id: string; choice: string; token: (force: boolean) => Promise<string> }): Promise<{ allowed: boolean }> {
+export async function answerApproval(o: { db: DB; id: string; choice: string; token: (force: boolean) => Promise<string> }): Promise<{ allowed: boolean; value?: Record<string, any> }> {
   sweep();
   const p = pending.get(o.id);
   if (!p) throw new GoogleError("This approval has expired. Ask your question again.", "approval_needed", 410);
@@ -170,8 +189,11 @@ export async function answerApproval(o: { db: DB; id: string; choice: string; to
     return { allowed: false };
   }
   const value = await call;
+  // A change (send, add event…) has now happened: its result goes straight back to the waiting action, never to a
+  // later identical call (which must not be answered from here).
+  if (isWriteTool(p.product, p.tool)) return { allowed: true, value };
   approvedResults.set(resultKey(p.accountId, p.product, p.tool, p.args), { at: Date.now(), value });
-  return { allowed: true };
+  return { allowed: true, value };
 }
 
 /** Tests only. */
@@ -255,7 +277,7 @@ interface CallOpts {
 }
 
 async function post(o: CallOpts, body: Record<string, unknown>, accessToken: string): Promise<Response> {
-  const url = o.product === "gmail" ? endpoints().gmailMcp : endpoints().calendarMcp;
+  const url = o.product === "gmail" ? endpoints().gmailMcp : isWriteTool(o.product, o.tool) ? endpoints().calendarMcpFull : endpoints().calendarMcp;
   const headers: Record<string, string> = {
     authorization: `Bearer ${accessToken}`,
     "content-type": "application/json",
@@ -267,7 +289,7 @@ async function post(o: CallOpts, body: Record<string, unknown>, accessToken: str
   if (typeof body.method === "string") headers["mcp-method"] = body.method;
   const name = (body.params as { name?: unknown } | undefined)?.name;
   if (typeof name === "string") headers["mcp-name"] = /^[\x21-\x7e]+$/.test(name) ? name : `=?base64?${Buffer.from(name).toString("base64")}?=`;
-  const sid = sessions.get(`${o.accountId}:${o.product}`);
+  const sid = sessions.get(`${o.accountId}:${o.product}:${url}`);
   if (sid) headers["mcp-session-id"] = sid;
   try {
     return await googleFetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
@@ -278,6 +300,7 @@ async function post(o: CallOpts, body: Record<string, unknown>, accessToken: str
 
 /** Older servers want an initialize handshake first; do it once and remember the session id. */
 async function initialize(o: CallOpts, accessToken: string) {
+  const url = o.product === "gmail" ? endpoints().gmailMcp : isWriteTool(o.product, o.tool) ? endpoints().calendarMcpFull : endpoints().calendarMcp;
   const id = randomUUID();
   const res = await post(o, { jsonrpc: "2.0", id, method: "initialize", params: { protocolVersion: versionFor(o.product), capabilities: {}, clientInfo: { name: "Nikki", version: "1.0" } } }, accessToken);
   const sid = res.headers.get("mcp-session-id");
@@ -285,7 +308,7 @@ async function initialize(o: CallOpts, accessToken: string) {
   // The server answers with the version it will speak; use it from now on if Nikki knows it.
   const v = reply?.result?.protocolVersion;
   if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)) agreed.set(o.product, v);
-  if (sid) sessions.set(`${o.accountId}:${o.product}`, sid);
+  if (sid) sessions.set(`${o.accountId}:${o.product}:${url}`, sid);
   await post(o, { jsonrpc: "2.0", method: "notifications/initialized" }, accessToken).catch(() => null);
 }
 
@@ -308,6 +331,24 @@ export const isDraftTool = (product: Product, tool: string) => product === "gmai
  * Creates, updates or reads back a Gmail draft. The caller (drafts.ts) checks that you allowed drafts on this account.
  * Refuses any other tool and any argument outside DRAFT_ARGS before a request is made.
  */
+/** Calls one write tool for an approved action. Checked here again: the tool, and every argument. */
+export async function callWriteTool(o: CallOpts): Promise<Record<string, any>> {
+  if (!isWriteTool(o.product, o.tool)) throw new GoogleError(`"${o.tool}" isn't allowed.`, "not_allowed", 403);
+  const allowed = WRITE_ARGS[o.tool];
+  const extra = Object.keys(o.args).filter((k) => !allowed?.has(k));
+  if (extra.length) throw new GoogleError(`Nikki doesn't send "${extra[0]}" with this change.`, "not_allowed", 403);
+  return callTool(o);
+}
+
+/** The result of a change you allowed on Google's question (the change happened then). Taken once. */
+export function takeApprovedResult(accountId: string, product: Product, tool: string, args: Record<string, unknown>) {
+  sweep();
+  const k = resultKey(accountId, product, tool, args);
+  const hit = approvedResults.get(k);
+  if (hit) approvedResults.delete(k);
+  return hit?.value ?? null;
+}
+
 export async function callDraftTool(o: CallOpts): Promise<Record<string, any>> {
   if (!isDraftTool(o.product, o.tool)) throw new GoogleError(`Nikki can only save drafts in Gmail; "${o.tool}" isn't allowed.`, "not_allowed", 403);
   const extra = Object.keys(o.args).filter((k) => !DRAFT_ARGS.has(k));
@@ -316,9 +357,10 @@ export async function callDraftTool(o: CallOpts): Promise<Record<string, any>> {
 }
 
 async function callTool(o: CallOpts, answer?: { requestState: string; inputResponses: Record<string, unknown> }): Promise<Record<string, any>> {
-  if (!isAllowedTool(o.product, o.tool) && !isDraftTool(o.product, o.tool)) throw new GoogleError(`"${o.tool}" isn't allowed.`, "not_allowed", 403);
-  // A read you just approved: answer from that result instead of asking Google again.
-  if (!answer) {
+  if (!isAllowedTool(o.product, o.tool) && !isDraftTool(o.product, o.tool) && !isWriteTool(o.product, o.tool)) throw new GoogleError(`"${o.tool}" isn't allowed.`, "not_allowed", 403);
+  // A read you just approved: answer from that result instead of asking Google again. (Never for a change: a change
+  // you approved on Google's question has already happened, and is picked up by takeApprovedResult.)
+  if (!answer && !isWriteTool(o.product, o.tool)) {
     sweep();
     const k = resultKey(o.accountId, o.product, o.tool, o.args);
     const hit = approvedResults.get(k);
@@ -358,7 +400,7 @@ async function callTool(o: CallOpts, answer?: { requestState: string; inputRespo
     const v = nextVersion(o.product, msg?.error);
     if (!v) break;
     agreed.set(o.product, v);
-    sessions.delete(`${o.accountId}:${o.product}`);
+    for (const k of [...sessions.keys()]) if (k.startsWith(`${o.accountId}:${o.product}:`)) sessions.delete(k);
     body.params = params();
     ({ res, msg } = await attempt());
   }
@@ -397,7 +439,12 @@ async function callTool(o: CallOpts, answer?: { requestState: string; inputRespo
     sweep();
     pending.set(ap.id, ap);
     const { args: _a, requestState: _r, key: _k, prior: _p, at: _t, ...shown } = ap;
-    throw new GoogleError(isDraftTool(o.product, o.tool) && o.tool !== "get_draft" ? "Google wants your permission before Nikki can save this draft." : "Google wants your permission before Nikki can read this.", "approval_needed", 409, shown);
+    const what = isWriteTool(o.product, o.tool)
+      ? { send_message: "send this email", reply: "send this reply", create_event: "add this event", update_event: "change this event", delete_event: "cancel this event" }[o.tool]
+      : isDraftTool(o.product, o.tool) && o.tool !== "get_draft"
+        ? "save this draft"
+        : "read this";
+    throw new GoogleError(`Google wants your permission before Nikki can ${what}.`, "approval_needed", 409, shown);
   }
   if (result.isError) {
     countCall(o.db, o.product, true);

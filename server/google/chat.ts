@@ -9,6 +9,7 @@ import { getConversation, reasonText, searchEmail, type EmailSummary } from "./g
 import { GoogleError, type ApprovalRequest } from "./mcp.js";
 import { UserFacingError } from "../errors.js";
 import { composeEmail, draftReply, explainEmail } from "./understand.js";
+import { sendHint } from "./emailSend.js";
 import { triageThreads, type Bucket } from "./triage.js";
 import { dayBriefingAnswer, meetingPrepAnswer } from "../briefing.js";
 
@@ -431,7 +432,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
     }
     const { ref, draft } = await draftReply(db, { ...target, instruction: intent.instruction, today, alternative: intent.alternative });
     return {
-      text: `Here's a draft reply to ${ref.sender || draft.to} about “${ref.subject}”.${all.length > 1 && ref.accountEmail ? ` It came to ${ref.accountEmail}, so reply from that account.` : ""} It's saved in Email → Drafts. Nikki doesn't send email: copy it, open the conversation in Gmail, paste and send it yourself.`,
+      text: `Here's a draft reply to ${ref.sender || draft.to} about “${ref.subject}”.${all.length > 1 && ref.accountEmail ? ` It came to ${ref.accountEmail}, so reply from that account.` : ""} It's saved in Email → Drafts. ${sendHint(db, ref.accountId, "reply")}`,
       meta: {
         google: {
           kind: "email_draft",
@@ -443,7 +444,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
           link: ref.link,
           draft,
           fetchedAt: new Date().toISOString(),
-          source: `Written by Nikki's AI${all.length > 1 && ref.accountEmail ? ` · reply from ${ref.accountEmail}` : ""} · not sent · nothing changed in Gmail`,
+          source: `Written by Nikki's AI${all.length > 1 && ref.accountEmail ? ` · reply from ${ref.accountEmail}` : ""} · not sent`,
         },
       },
     };
@@ -944,7 +945,7 @@ export async function composeAnswer(db: DB, o: { to: string; about: string; acco
   try {
     const d = await composeEmail(db, { accountId: acc.id, fromEmail: acc.email, to: o.to, about: o.about, today: localNow(tz).date });
     return {
-      text: `Here's a draft${o.to ? ` to ${o.to}` : ""}, from ${accountName(acc)}. It's saved in Email → Drafts. Nikki doesn't send email: copy it into Gmail and send it yourself.${d.to ? "" : " Add the recipient's address in Drafts."}`,
+      text: `Here's a draft${o.to ? ` to ${o.to}` : ""}, from ${accountName(acc)}. It's saved in Email → Drafts. ${sendHint(db, acc.id, "new")}${d.to ? "" : " Add the recipient's address in Drafts."}`,
       meta: {
         google: {
           kind: "email_draft",
@@ -954,9 +955,9 @@ export async function composeAnswer(db: DB, o: { to: string; about: string; acco
           subject: d.subject,
           sender: "",
           link: null,
-          draft: { to: d.to, subject: d.subject, body: d.body, from: acc.email, draftId: d.id, gmailAllowed: d.gmailAllowed },
+          draft: { to: d.to, subject: d.subject, body: d.body, from: acc.email, draftId: d.id, gmailAllowed: d.gmailAllowed, sendAllowed: d.sendAllowed },
           fetchedAt: new Date().toISOString(),
-          source: `Written by Nikki's AI · from ${acc.email ?? accountName(acc)} · not sent · nothing changed in Gmail`,
+          source: `Written by Nikki's AI · from ${acc.email ?? accountName(acc)} · not sent`,
         },
       },
     };

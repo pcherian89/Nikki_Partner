@@ -24,7 +24,7 @@ import { levelRank, requireSpace, type Level } from "./spaces.js";
  *   approval present, matching and unexpired.
  */
 
-export type ActionStatus = "pending" | "approved" | "scheduled" | "executing" | "succeeded" | "failed" | "uncertain" | "rejected" | "expired" | "cancelled";
+export type ActionStatus = "pending" | "approved" | "scheduled" | "executing" | "waiting" | "succeeded" | "failed" | "uncertain" | "rejected" | "expired" | "cancelled";
 
 export interface ActionHandler<P = Record<string, unknown>> {
   kind: string;
@@ -41,12 +41,27 @@ export interface ActionHandler<P = Record<string, unknown>> {
   consequence?: string;
   schema: z.ZodType<P>;
   execute: (db: DB, params: P, ctx: { actionId: string; idempotencyKey: string; spaceId: string }) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  /** Optional: checks and completes an action after you allowed it on Google's own question. */
+  afterProviderApproval?: (db: DB, params: P, providerResult: Record<string, unknown> | null) => Promise<Record<string, unknown>>;
   /** Optional: ask the provider whether an interrupted external action actually happened. */
   reconcile?: (db: DB, action: Action) => Promise<"succeeded" | "failed" | "unknown">;
 }
 
 /** Thrown by a handler when the provider confirmed the action did not happen (safe to mark failed). */
 export class DefiniteFailure extends Error {}
+
+/**
+ * Thrown by a handler when the provider (Google) asks you a question before it acts. Nothing has happened yet. The
+ * action waits ("waiting") with Google's question; your answer to that question finishes it (finishWaiting).
+ */
+export class AwaitingProvider extends Error {
+  constructor(
+    message: string,
+    public approval: Record<string, unknown>,
+  ) {
+    super(message);
+  }
+}
 
 const handlers = new Map<string, ActionHandler<any>>();
 export function registerActionHandler<P>(h: ActionHandler<P>) {
@@ -257,11 +272,11 @@ export function snoozeAction(db: DB, id: string, until: string) {
   return getAction(db, id)!;
 }
 
-/** Waiting for the user right now: pending (not put off) or uncertain. Used for the badge and the "To review" count. */
+/** Waiting for the user right now: pending (not put off), uncertain, or waiting on Google's question. Used for the badge and the "To review" count. */
 export function waitingCount(db: DB) {
   expireStale(db);
   const now = clockIso();
-  return (db.prepare("SELECT COUNT(*) AS n FROM actions WHERE (status = 'pending' AND (snoozed_until IS NULL OR snoozed_until <= ?)) OR status = 'uncertain'").get(now) as { n: number }).n;
+  return (db.prepare("SELECT COUNT(*) AS n FROM actions WHERE (status = 'pending' AND (snoozed_until IS NULL OR snoozed_until <= ?)) OR status IN ('uncertain', 'waiting')").get(now) as { n: number }).n;
 }
 
 /**
@@ -342,6 +357,11 @@ export async function executeAction(db: DB, id: string): Promise<Action> {
     logActivity(db, "system", "action.succeeded", id, { kind: a.kind }, a.spaceId);
   } catch (e) {
     const msg = ((e as Error)?.message ?? String(e)).slice(0, 300);
+    if (e instanceof AwaitingProvider) {
+      db.prepare("UPDATE actions SET status = 'waiting', result = ?, error = ?, updated_at = ? WHERE id = ?").run(JSON.stringify({ approval: e.approval }), msg, clockIso(), id);
+      logActivity(db, "system", "action.waiting_provider", id, { kind: a.kind }, a.spaceId);
+      return getAction(db, id)!;
+    }
     const status: ActionStatus = !h.external || e instanceof DefiniteFailure || e instanceof UserFacingError ? "failed" : "uncertain";
     db.prepare("UPDATE actions SET status = ?, error = ?, updated_at = ? WHERE id = ?").run(status, msg, clockIso(), id);
     logActivity(db, "system", `action.${status}`, id, { kind: a.kind }, a.spaceId);
@@ -352,8 +372,48 @@ export async function executeAction(db: DB, id: string): Promise<Action> {
   return getAction(db, id)!;
 }
 
+/**
+ * Finishes an action that waited for Google's question. `outcome` comes from your answer: "allowed" with Google's
+ * result (the change happened then), or "declined" (nothing happened). Only a waiting action can be finished.
+ */
+export async function finishWaiting(db: DB, id: string, outcome: { allowed: true; result: Record<string, unknown> | null } | { allowed: false }): Promise<Action> {
+  const a = mustGet(db, id);
+  if (a.status !== "waiting") return a;
+  const h = handlers.get(a.kind);
+  if (!outcome.allowed) {
+    db.prepare("UPDATE actions SET status = 'rejected', error = ?, updated_at = ? WHERE id = ? AND status = 'waiting'").run("You said no on Google's question, so nothing changed.", clockIso(), id);
+    logActivity(db, "user", "action.provider_declined", id, { kind: a.kind }, a.spaceId);
+    return getAction(db, id)!;
+  }
+  try {
+    const result = h?.afterProviderApproval ? await h.afterProviderApproval(db, a.params, outcome.result) : (outcome.result ?? {});
+    db.prepare("UPDATE actions SET status = 'succeeded', result = ?, error = NULL, updated_at = ? WHERE id = ? AND status = 'waiting'").run(JSON.stringify(result ?? {}), clockIso(), id);
+    logActivity(db, "system", "action.succeeded", id, { kind: a.kind, afterGoogleQuestion: true }, a.spaceId);
+  } catch (e) {
+    const msg = ((e as Error)?.message ?? String(e)).slice(0, 300);
+    const status: ActionStatus = e instanceof DefiniteFailure ? "failed" : "uncertain";
+    db.prepare("UPDATE actions SET status = ?, error = ?, updated_at = ? WHERE id = ?").run(status, msg, clockIso(), id);
+    if (status === "uncertain") await notify(db, { category: "approval", priority: "high", title: "Check an action", body: `Nikki couldn't confirm whether "${a.title}" happened. It won't retry; please check and mark it.`, sensitive: true, link: `/?view=inbox&action=${id}` });
+  }
+  return getAction(db, id)!;
+}
+
+/** Google answered your OK with an error: the change did not happen. */
+export async function failWaiting(db: DB, id: string, why: string) {
+  db.prepare("UPDATE actions SET status = 'failed', error = ?, updated_at = ? WHERE id = ? AND status = 'waiting'").run(`Google didn't do it: ${why}`.slice(0, 300), clockIso(), id);
+}
+
+/** The waiting action that Google's question `approvalId` belongs to, if any. */
+export function actionForApproval(db: DB, approvalId: string): Action | null {
+  const r = db.prepare("SELECT * FROM actions WHERE status = 'waiting' AND result LIKE ?").get(`%"id":"${approvalId.replace(/[^a-zA-Z0-9-]/g, "")}"%`) as Row | undefined;
+  return r ? toAction(r) : null;
+}
+
 /** On start: an action left "executing" by a stopped process is reconciled if possible, otherwise marked uncertain. */
 export async function recoverActions(db: DB) {
+  // Google's questions live in memory only, so after a restart a waiting action can't be answered any more. If you
+  // answered just before the restart, the change may have happened: reconciled like an interrupted action.
+  db.prepare("UPDATE actions SET status = 'executing' WHERE status = 'waiting'").run();
   const stuck = (db.prepare("SELECT * FROM actions WHERE status = 'executing'").all() as Row[]).map(toAction);
   for (const a of stuck) {
     const h = handlers.get(a.kind);

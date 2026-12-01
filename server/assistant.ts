@@ -56,8 +56,15 @@ import type { Viewer } from "./timer.js";
 export { UserFacingError } from "./errors.js";
 import { answerIntent, briefingIntent, composeAnswer, detectIntent, pickAccounts, plainAsk } from "./google/chat.js";
 import { applyProposal, HANDLING, understandHandling, type Proposal as HandlingProposal } from "./handling.js";
+import { calendarChangeAnswer } from "./google/calendarChat.js";
+import { editableAccounts, pastTense, rememberAccount } from "./google/calendarWrite.js";
+import { proposeSend } from "./google/emailSend.js";
+
+/** "send it", "ok send it now", "please send the reply". */
+const SEND_IT = /^\s*(?:ok(?:ay)?,?\s*|yes,?\s*|great,?\s*)?(?:please\s+)?send (?:it|this|that|the (?:draft|reply|email|mail))(?: now| please| for me)*[.!]?\s*$/i;
+import { approveAction, executeAction, getAction, rejectAction } from "./system/actions.js";
 import { usableAccounts } from "./google/accounts.js";
-import { needsUnderstanding, understandMessage } from "./understand.js";
+import { mixedCalendarNote, needsUnderstanding, understandMessage } from "./understand.js";
 import { statusAnswer } from "./actionStatus.js";
 import { addPreference, prefQuestion, prefSentence, type PrefKind } from "./google/preferences.js";
 
@@ -410,7 +417,7 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
   if (inFlight.has(ws)) throw new UserFacingError("Nikki is still working on your previous message.", 409, "busy");
   // Email and calendar look-ups ("show my latest emails", "what's on tomorrow?") are answered by the app itself, with
   // no AI and no cost. Anything else goes to the planner exactly as before. Personal workspace only.
-  let plannerNote: string | undefined;
+  let plannerNote: string | undefined = mixedCalendarNote(db, input.text);
   if (ws === "personal" && input.kind === "chat") {
     const profile = getProfile(db);
     const today = localNow(input.timezone).date;
@@ -436,6 +443,71 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
       addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
       const message = addMessage(db, { role: "assistant", text, meta: { kind: input.kind, understood: "preference_change" } as ChatMessage["meta"] });
       return { message, proposal: null };
+    }
+    // "Send it" right after a draft: shows exactly what would be sent, and waits for your tap on "Send now" (with your
+    // password). Typing alone never sends.
+    const lastDraft = (lastNikki?.meta as { google?: { kind?: string; draft?: { draftId?: string } } } | undefined)?.google;
+    if (lastDraft?.kind === "email_draft" && lastDraft.draft?.draftId && SEND_IT.test(input.text)) {
+      let text: string;
+      let meta: Record<string, unknown> = { kind: input.kind, understood: "action_request" };
+      try {
+        const p = proposeSend(db, lastDraft.draft.draftId);
+        const s = p.summary;
+        text = `Ready to send “${s.subject || "(no subject)"}” to ${s.to.join(", ")}${s.cc.length ? `, cc ${s.cc.join(", ")}` : ""} from ${s.from}. It goes when you tap “Send now” below${p.action.status === "pending" ? "" : ` (${p.action.status})`}; it can't be unsent.`;
+        meta = { ...meta, calendarAction: { id: p.action.id, paramsHash: p.action.paramsHash, status: p.action.status, approveLabel: "Send now", consequential: true } };
+      } catch (e) {
+        text = e instanceof UserFacingError ? e.message : "I couldn't get that ready to send. Nothing was sent.";
+      }
+      addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+      const message = addMessage(db, { role: "assistant", text, meta: meta as ChatMessage["meta"] });
+      return { message, proposal: null };
+    }
+    // A calendar change Nikki showed ("Add “Dinner” … Shall I go ahead?"): your yes approves exactly that change.
+    const calOffer = (lastNikki?.meta as { calendarAction?: { id: string; paramsHash: string; consequential?: boolean; approveLabel?: string } } | undefined)?.calendarAction;
+    const NO = /^\s*(no|nope|don'?t|not now|leave it)\b/i;
+    if (calOffer && (CONFIRM_WORDS.test(input.text) || /^\s*yes,? (?:add|change|cancel|move) it\s*$/i.test(input.text) || NO.test(input.text))) {
+      const yes = !NO.test(input.text);
+      let text: string;
+      let meta: Record<string, unknown> = { kind: input.kind, understood: "action_request" };
+      const a = getAction(db, calOffer.id);
+      if (!a) text = "That change is no longer there. Ask me again.";
+      else if (!yes) {
+        if (a.status === "pending") rejectAction(db, a.id);
+        text = a.kind === "google.email_send" ? "OK, I haven't sent it. The draft is still in Email → Drafts." : "OK, I've left your calendar as it is.";
+      } else if (calOffer.consequential) text = `This one reaches other people, so please tap “${calOffer.approveLabel ?? "Yes"}” on the card above (it may ask for your password).`;
+      else {
+        try {
+          let done = a.status === "pending" ? approveAction(db, a.id, calOffer.paramsHash, null) : a;
+          if (done.status === "approved") done = await executeAction(db, done.id);
+          const r = (done.result ?? {}) as { verified?: boolean; note?: string; already?: boolean; link?: string | null; approval?: unknown };
+          if (done.status === "succeeded") text = r.already ? "It was already in your Google Calendar, so I didn't add it again." : r.verified ? `Done. ${pastTense(done.title)}. I checked in Google Calendar: ${/^Cancel /.test(done.title) ? "it's gone" : "it's there"}.` : `Sent to Google, but I couldn't confirm it afterwards. ${r.note ?? "Please check Google Calendar."}`;
+          else if (done.status === "waiting") {
+            text = "Google wants your OK first. Answer Google's question below and it's done.";
+            meta = { ...meta, google: { kind: "approval", approval: r.approval, actionId: done.id } };
+          } else text = `That didn't work: ${done.error ?? "Google refused"}. Nothing was changed.`;
+        } catch (e) {
+          text = e instanceof UserFacingError ? `I couldn't do that: ${e.message}` : "I couldn't do that. Nothing was changed.";
+        }
+      }
+      addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+      const message = addMessage(db, { role: "assistant", text, meta: meta as ChatMessage["meta"] });
+      return { message, proposal: null };
+    }
+    // "Which calendar should it go in?" -> "In Personal": remembered, then the original request continues.
+    const calAsk = (lastNikki?.meta as { calendarAccountFor?: string } | undefined)?.calendarAccountFor;
+    const said = input.text.toLowerCase();
+    const chosenCal = calAsk ? editableAccounts(db).find((a) => (a.email && said.includes(a.email.toLowerCase())) || (a.label && said.includes(a.label.toLowerCase()))) : undefined;
+    if (calAsk && chosenCal) {
+      rememberAccount(db, chosenCal.id);
+      inFlight.add(ws);
+      try {
+        const r = await calendarChangeAnswer(db, calAsk, input.timezone);
+        addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+        const message = addMessage(db, { role: "assistant", text: r.text, meta: { kind: input.kind, ...r.meta } as ChatMessage["meta"] });
+        return { message, proposal: null };
+      } finally {
+        inFlight.delete(ws);
+      }
     }
     // Ongoing help Nikki offered to set up ("A briefing every weekday at 8 AM?") starts only on your yes.
     const handlingOffer = (lastNikki?.meta as { handlingProposal?: HandlingProposal } | undefined)?.handlingProposal;
@@ -508,6 +580,16 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
         } finally {
           inFlight.delete(ws);
         }
+      } else if (route?.route === "calendar_change") {
+        inFlight.add(ws);
+        try {
+          const r = await calendarChangeAnswer(db, input.text, input.timezone);
+          addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+          const message = addMessage(db, { role: "assistant", text: r.text, meta: { kind: input.kind, ...r.meta } as ChatMessage["meta"] });
+          return { message, proposal: null };
+        } finally {
+          inFlight.delete(ws);
+        }
       } else if (route?.route === "pref") {
         addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
         const text = `${prefQuestion(route.kind, route.value)} Nothing changes in Gmail.`;
@@ -520,7 +602,7 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
         const message = addMessage(db, { role: "assistant", text: answer.text, meta: { kind: input.kind, ...answer.meta, understood: route.category } as ChatMessage["meta"] });
         return { message, proposal: null };
       } else if (route?.route === "planner") {
-        plannerNote = route.note;
+        plannerNote = route.note ?? plannerNote;
         intent = null;
       } else intent = patterns();
     } else intent = patterns();
@@ -793,3 +875,4 @@ function persistTurn(
     return { message, proposal };
   })();
 }
+

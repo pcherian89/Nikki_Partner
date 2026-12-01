@@ -311,8 +311,9 @@ function rememberBriefing(db: DB, f: BriefingFacts, today: string) {
   setSetting(db, "briefing_last", JSON.stringify({ at: clockIso(), date: today, lines: f.sections.flatMap((s) => s.lines.map((l) => l.text)).slice(0, 80) }));
 }
 
-export async function dayBriefingAnswer(db: DB, tz: string, date?: string, o: { scheduled?: string } = {}) {
-  const f = await gatherDay(db, tz, date);
+export async function dayBriefingAnswer(db: DB, tz: string, date?: string, o: { scheduled?: string; noAiReason?: string } = {}) {
+  // noAiReason: the AI can't be used (e.g. today's background limit): the same facts, without a write-up, at no cost.
+  const f = await gatherDay(db, tz, date, o.noAiReason ? { useAi: false } : {});
   const today = localNow(tz).date;
   const isToday = !date || date === today;
   const change = isToday ? changesSince(db, f, today) : null;
@@ -326,7 +327,7 @@ export async function dayBriefingAnswer(db: DB, tz: string, date?: string, o: { 
     });
     extra = `This is a later briefing today: start with what changed since ${at} (the first section), then what still matters.`;
   } else if (change) extra = "Nothing has changed since the last briefing today: say so in one line, then the essentials only.";
-  const w = await writeUp(db, "day", f, extra, tz);
+  const w = o.noAiReason ? { error: o.noAiReason } : await writeUp(db, "day", f, extra, tz);
   const text = "text" in w ? w.text : `${plain(f)}\n\n(${w.error} Here are the facts without a write-up.)`;
   if (isToday) rememberBriefing(db, f, today);
   const next = eventsBetween(db, today, today).timed.find((m) => m.end > localNow(tz).time);

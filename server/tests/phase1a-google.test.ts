@@ -727,7 +727,7 @@ test("Stage 1B: explains an email or drafts a reply only when asked, treats the 
     assert.equal(dm.meta.google.kind, "email_draft", dm.text);
     assert.equal(dm.meta.google.threadId, "t1abcdef");
     assert.match(dm.meta.google.draft.body, /confirm on Monday/);
-    assert.match(dm.text, /doesn't send email/);
+    assert.match(dm.text, /doesn't send from this account/);
     assert.match(seen[1].messages[0].content, /What I want to say: I'll confirm on Monday/);
     assert.ok(!google.tools.slice(toolsBefore).some((t: string) => /send|draft|create|modify|label|trash|delete/i.test(t)), "nothing is ever written to Gmail");
     // The Email view's buttons.
@@ -810,7 +810,7 @@ test("Stage 1B: explains an email or drafts a reply only when asked, treats the 
     assert.equal(sm.meta.google.kind, "status", sm.text);
     assert.equal(sm.meta.understood, "action_status");
     assert.match(sm.text, /haven't added anything about "dinner invite"/);
-    assert.match(sm.text, /can't add events to Google Calendar yet/);
+    assert.match(sm.text, /can.t add events to Google Calendar until you allow calendar changes/);
     const { createMeeting } = await import("../db.js");
     const { localNow, addDays } = await import("../time.js");
     createMeeting(db(), { date: addDays(localNow("Asia/Kolkata").date, 1), title: "Dinner with Nivi", start: "19:00", end: "21:00" });
@@ -820,7 +820,7 @@ test("Stage 1B: explains an email or drafts a reply only when asked, treats the 
     // Asking Nikki to do something it can't: an honest answer, no action.
     routeAnswers["send it to asha"] = { ...base, category: "action_request", action: "unsupported", reply: "I can't send email" };
     await api("POST", "/api/messages", { text: "send it to asha" });
-    assert.match((await last()).text, /^I can't send email\. I can only read your email for now: I never send/);
+    assert.match((await last()).text, /^I can't send email\. I can't delete, archive, forward/);
     // "Add dinner tomorrow at 7": the planner is told plainly that Google Calendar is read-only.
     routeAnswers["add dinner tomorrow at 7 to my calendar"] = { ...base, category: "action_request", action: "calendar_add" };
     const plannerCalls = seen.length;
@@ -899,7 +899,7 @@ test("Stage 1B: explains an email or drafts a reply only when asked, treats the 
     const ce = await api("POST", "/api/messages", { text: "write an email to accounts@firm.com asking for the november statement" });
     const cem = ce.json.state.messages.at(-1);
     assert.equal(cem.meta.google.kind, "email_draft", cem.text);
-    assert.match(cem.text, /^Here's a draft to accounts@firm\.com, from pothen\.test@gmail\.com\. It's saved in Email → Drafts\. Nikki doesn't send email/);
+    assert.match(cem.text, /^Here's a draft to accounts@firm\.com, from pothen\.test@gmail\.com\. It's saved in Email → Drafts\. Nikki doesn't send from this account/);
     const nd = (await api("GET", "/api/email-drafts")).json.drafts.find((x: any) => x.kind === "new");
     assert.equal(nd.to, "accounts@firm.com");
     assert.equal(nd.threadId, null);
@@ -1054,7 +1054,7 @@ test("Save to Gmail Drafts: only after you allow it per account, never sends, an
   try {
     const cb = await api("GET", `/oauth/google/callback?code=4/abc&state=${encodeURIComponent(u.searchParams.get("state")!)}`);
     assert.match(cb.json, /google=drafts/);
-    assert.match(cb.json, /never sends/);
+    assert.match(cb.json, /send an email only when you tap Send/);
     assert.deepEqual(accounts.googleAccount(db(), accountId)!.services, ["gmail", "calendar", "gmail_drafts"]);
 
     // First save creates the Gmail draft from the draft's own account, with plain addresses.

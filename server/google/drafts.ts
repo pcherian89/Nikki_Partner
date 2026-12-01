@@ -51,6 +51,8 @@ export interface EmailDraftRecord {
   gmailOutOfDate: boolean;
   /** You allowed Nikki to save drafts in this account's Gmail. */
   gmailAllowed: boolean;
+  /** You turned on "Allow sending" for this account (Release 3): Send asks you to confirm each email. */
+  sendAllowed: boolean;
   versions: DraftVersion[];
   createdAt: string;
   updatedAt: string;
@@ -120,6 +122,7 @@ function toRecord(db: DB, r: Row): EmailDraftRecord {
     gmailSavedAt: r.gmail_draft_id ? r.gmail_saved_at : null,
     gmailOutOfDate: !!r.gmail_draft_id && r.gmail_saved_hash !== draftHash(r),
     gmailAllowed: connected && !!acc?.services.includes("gmail_drafts"),
+    sendAllowed: !!acc && acc.status === "connected" && acc.services.includes("gmail_drafts") && acc.services.includes("gmail_send"),
     versions: versionsOf(r.versions),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
