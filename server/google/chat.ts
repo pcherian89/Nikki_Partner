@@ -400,7 +400,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
       const m = latestFromSender(c.messages, usedQuery);
       const body = (m?.body || "(No text. Open it in Gmail to see it.)").trim();
       const cut = body.length > 4000;
-      const head = `From: ${m?.sender ?? ""}${m?.senderEmail && m.senderEmail !== m.sender ? ` <${m.senderEmail}>` : ""}\nDate: ${m?.date ? fmtWhen(m.date, tz) : ""}\nSubject: ${c.subject}${m?.attachments.length ? `\nAttachments: ${m.attachments.map((a) => a.filename).join(", ")}` : ""}`;
+      const head = `From: ${m?.sender ?? ""}${m?.senderEmail && m.senderEmail !== m.sender ? ` <${m.senderEmail}>` : ""}\nDate: ${m?.date ? fmtWhen(m.date, tz) : ""}\nSubject: ${c.subject}${m?.attachments.length ? `\nAttachments: ${m.attachments.map((a) => a.filename).join(", ")} (Google doesn't let Nikki open email attachments. In Gmail, use “Save to Drive” on one, then ask me to read it.)` : ""}`;
       return {
         text: `${head}\n\n${cut ? `${body.slice(0, 4000)}\n\n[…the rest is in the Email tab]` : body}`,
         meta: {
@@ -482,7 +482,7 @@ export async function attachFound(db: DB, draftId: string, words: string, today:
     if (!found.hits.length) return ` I couldn't find a file matching “${words}” in Drive, so nothing is attached.${found.missed.length ? ` I couldn't search ${found.missed.join(" and ")} this time.` : ""}`;
     const [hit, ...others] = found.hits;
     attachToDraft(db, draftId, hit);
-    const alt = others.length ? ` Not the right one? Other matches: ${others.slice(0, 3).map((h) => `“${h.title}”`).join(", ")}. Change it in Email → Drafts.` : "";
+    const alt = others.length ? ` Not the right one? Other matches: ${others.slice(0, 3).map((h) => `“${h.title}”`).join(", ")}; you can swap it on the draft.` : "";
     return ` I attached “${hit.title}” (${sourceLine(hit, today)}).${alt}`;
   } catch (e) {
     if (e instanceof UserFacingError || e instanceof GoogleError) return ` I couldn't attach the file: ${e.message}`;

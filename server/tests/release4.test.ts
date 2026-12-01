@@ -261,7 +261,7 @@ test("'draft an email and attach the proposal': the newest match is attached (na
   assert.equal(r.status, 200, JSON.stringify(r.json));
   const m = last();
   assert.match(m.text, /I attached “Revivo proposal v2” \(Google Doc in pothen\.test@gmail\.com, last changed 30 Nov/);
-  assert.match(m.text, /Other matches: “Revivo proposal v1”/);
+  assert.match(m.text, /Other matches: “Revivo proposal v1”; you can swap it/);
   const draftId = (m.meta as any).google.draft.draftId;
   const d = getDraft(db(), draftId)!;
   assert.equal(d.attachments.length, 1);
