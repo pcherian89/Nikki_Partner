@@ -312,7 +312,7 @@ function organise(db: DB, c: Candidate, raw: Record<string, unknown>, ctx: { ite
     const t = createTask(db, {
       title: label.slice(0, 160),
       deadline: dueFirm || fixedKind === "my_promise" ? due : null,
-      notes: `Suggested by Nikki from email ${where}. ${kindNote}${due && !dueFirm && fixedKind !== "my_promise" ? ` Suggested date: ${due}.` : ""}${evidence ? ` They wrote: “${evidence}”` : ""}${c.t.link ? `\n${c.t.link}` : ""}`.slice(0, 1000),
+      notes: `Suggested by Nikki from email ${where}. ${kindNote}${due && !dueFirm && fixedKind !== "my_promise" ? ` Suggested date: ${due}.` : ""}${evidence ? ` They wrote: “${evidence}”` : ""}`.slice(0, 1000),
       source: "nikki",
     } as never);
     taskId = t.id;

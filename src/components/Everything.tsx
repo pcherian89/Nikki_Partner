@@ -7,7 +7,7 @@ import { StepList } from "./TaskTools";
 import { ActionSheet, MoveSheet } from "./MoveSheet";
 import { ActualTime } from "./DayRhythm";
 import { AutoTextarea } from "./AutoTextarea";
-import { dueLabel } from "./TaskList";
+import { dueLabel, TaskLinkChips } from "./TaskList";
 import { ProjectPage, ProjectsSection } from "./Projects";
 
 export function Everything({ state, actions }: { state: AppState; actions: AppActions }) {
@@ -148,6 +148,7 @@ function TaskRow({ task, state, actions, onToggle }: { task: Task; state: AppSta
             {inPlan && <span className="tag">Today</span>}
             {task.status === "blocked" && <span className="tag warn">Blocked</span>}
             {task.status === "waiting" && <span className="tag subtle">Waiting</span>}
+            <TaskLinkChips task={task} state={state} />
           </span>
           {task.notes && !editing && <span className="muted small block">{task.notes}</span>}
           <StepList task={task} actions={actions} compact />

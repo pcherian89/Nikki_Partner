@@ -134,7 +134,7 @@ export function AwayCard({ actions }: { actions: AppActions }) {
       {s.last && <p className="small">{s.last.summary}</p>}
       {fresh.length > 0 && (
         <ul className="plain-list away-list">
-          {fresh.slice(0, 6).map((f: Any) => (
+          {fresh.slice(0, 4).map((f: Any) => (
             <li key={f.id} className={`away-item ${f.important ? "important" : ""}`}>
               <p>
                 <span className="tag subtle">{FINDING_LABEL[f.kind] ?? "Update"}</span> {f.headline}
@@ -163,13 +163,13 @@ export function AwayCard({ actions }: { actions: AppActions }) {
                 <button className="btn small ghost" onClick={() => act(f.id, "dismiss")} aria-label={`Dismiss: ${f.headline}`}>
                   Dismiss
                 </button>
-                <button className="btn small ghost" onClick={() => act(f.id, "not_important")} aria-label={`Not important: ${f.headline}`}>
+                <button className="btn small ghost quiet" onClick={() => act(f.id, "not_important")} aria-label={`Not important: ${f.headline}`}>
                   Not important
                 </button>
               </div>
             </li>
           ))}
-          {fresh.length > 6 && <li className="muted small">and {fresh.length - 6} more on Today</li>}
+          {fresh.length > 4 && <li className="muted small">and {fresh.length - 4} more: ask Nikki “what came in from email?”</li>}
         </ul>
       )}
       {offer && (

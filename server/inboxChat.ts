@@ -25,6 +25,7 @@ export const FORGETTING = /\bwhat am i (?:forgetting|missing)\b|\bwhat (?:have|m
 export const CHANGED = /\bwhat(?:'s| has| have)? changed(?:\s+(?:since\b.*|today|overnight|recently|while i was (?:away|out)|this morning|this week|in the last week|last week))?\s*[?.!]*\s*$|\bwhat'?s (?:new|happened) since\b|\bwhat happened (?:since|while i was)\b/i;
 export const FILTERED = /\b(?:what|which emails?) (?:did )?you (?:filter(?:ed)?(?: out)?|set aside|ignore[d]?|hide|hid|skip(?:ped)?)\b|\bshow (?:me )?(?:what you |the )?(?:filtered|set aside|ignored)\b|\bwhat (?:was|got) filtered\b/i;
 export const WHY = /^\s*why (?:is|was) (?:this|that|it) (?:important|urgent|flagged|there)\b|^\s*why did you (?:add|flag|create) (?:this|that|it)\b/i;
+export const AWAY = /\bwhat came in\b|\bwhat did you (?:find|organi[sz]e|add|pick up)\b|\bwhile i was (?:away|out)\b|\bwhat'?s new (?:in|from) (?:my )?e-?mail\b/i;
 export const UNIGNORE = /\b(?:don'?t|do not|stop|never) ignor(?:e|ing)\s+(.{2,60}?)\s*[.!]?\s*$/i;
 
 // Drive folder rules: "ignore my Personal folder", "use the Revivo folder for Revivo", "keep the Family folder out of briefings".
@@ -35,7 +36,7 @@ export const FOLDER_LIST = /\b(?:what|which) folders? (?:are you|do you) (?:igno
 export const FOLDER_UNDO = /\bstop ignoring (?:my\s+|the\s+)?(.{2,60}?)\s+folder\b|\bremove the (?:rule for (?:my\s+|the\s+)?)?(.{2,60}?)\s+folder rule\b/i;
 const isFolderAsk = (t: string) => FOLDER_IGNORE.test(t) || FOLDER_ONLY.test(t) || FOLDER_ROUTINE.test(t) || FOLDER_LIST.test(t) || FOLDER_UNDO.test(t);
 
-export const isInboxAsk = (t: string) => t.length <= 300 && (CHECK_NOW.test(t) || FORGETTING.test(t) || CHANGED.test(t) || FILTERED.test(t) || WHY.test(t) || UNIGNORE.test(t) || isFolderAsk(t));
+export const isInboxAsk = (t: string) => t.length <= 300 && (CHECK_NOW.test(t) || AWAY.test(t) || FORGETTING.test(t) || CHANGED.test(t) || FILTERED.test(t) || WHY.test(t) || UNIGNORE.test(t) || isFolderAsk(t));
 
 type Answer = { text: string; meta: Record<string, unknown> };
 const at = (iso: string, tz: string) => new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "short", hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(iso)).replace(/\b(am|pm)\b/, (x) => x.toUpperCase());
@@ -55,6 +56,7 @@ export async function inboxChatAnswer(db: DB, text: string, tz: string): Promise
   if (isFolderAsk(text)) return folderAnswer(db, text);
   if (CHECK_NOW.test(text)) return checkNow(db, tz);
   if (WHY.test(text)) return whyAnswer(db, tz);
+  if (AWAY.test(text) && !CHANGED.test(text)) return awayAnswer(db, tz);
   if (FILTERED.test(text)) return filteredAnswer(db, tz);
   if (FORGETTING.test(text)) return forgettingAnswer(db, tz);
   if (CHANGED.test(text)) return changedAnswer(db, text, tz);
@@ -77,6 +79,16 @@ async function checkNow(db: DB, tz: string): Promise<Answer> {
   return {
     text: `${reviewSummary(r)}${lines.length ? `\n\n${lines.join("\n")}` : ""}${tail}`,
     meta: { google: { kind: "inbox_review", findings: shown.map((f) => f.id), fetchedAt: r.at, source: "Gmail (read-only), the last 2 days, new or changed conversations only · nothing in Gmail was changed" } },
+  };
+}
+
+/** "What came in from email?": everything the reviews organised that you haven't looked at yet. */
+function awayAnswer(db: DB, tz: string): Answer {
+  const items = listFindings(db, { status: ["new"], limit: 30 });
+  if (!items.length) return { text: `Nothing new from email is waiting for you. ${freshness(db, tz)}`, meta: { google: { kind: "notice" } } };
+  return {
+    text: `From your email, not yet looked at (${items.length}):\n${items.map((f) => findingLine(f, tz)).join("\n")}\n\nKeep, finish or dismiss them on Home. ${freshness(db, tz)}`,
+    meta: { google: { kind: "inbox_review", findings: items.map((f) => f.id), source: `Your inbox reviews · ${freshness(db, tz)}` } },
   };
 }
 

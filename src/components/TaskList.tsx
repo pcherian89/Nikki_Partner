@@ -230,7 +230,7 @@ export function TaskMetaChips({ task, state, plan }: { task: Task; state: AppSta
  * One responsibility: what's attached to this task, on the task itself (your promise, its reminders, the email it
  * came from), so the same thing never shows up as three separate items to manage.
  */
-function TaskLinkChips({ task, state }: { task: Task; state: AppState }) {
+export function TaskLinkChips({ task, state }: { task: Task; state: AppState }) {
   const l = state.taskLinks?.[task.id];
   const rem = state.reminders.filter((r) => r.taskId === task.id || (r.anchor?.kind === "task_deadline" && r.anchor.id === task.id));
   if (!l && !rem.length) return null;

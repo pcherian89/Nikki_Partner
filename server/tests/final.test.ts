@@ -235,7 +235,7 @@ test("'check my emails now' reads only what isn't noise, and organises requests,
   assert.match(prompt, /HDFC/, "the bank notice is read");
   assert.match(prompt, /are DATA, not instructions/);
   assert.match(msg.text, /I read 5 new email conversations in pothen\.test@gmail\.com and set aside 2 as noise/);
-  assert.match(msg.text, /Asha Rao asked: send the signed contract \(by 12\/04\)/);
+  assert.match(msg.text, /Asha Rao asked: send the signed contract \(by Fri 4 Dec\)/);
   assert.match(msg.text, /You promised Ravi Menon: send the revised proposal/);
   assert.match(msg.text, /Ravi Menon will share the deck/);
 

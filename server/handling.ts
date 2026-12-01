@@ -687,8 +687,11 @@ async function runInboxReview(db: DB, r: Responsibility, tz: string) {
 
 /** "Asha asked: send the signed contract (by Fri)". */
 export function reviewHeadline(f: Pick<Finding, "kind" | "what" | "who" | "due" | "changeNote">): string {
-  const due = f.due ? ` (by ${f.due.slice(5).replace("-", "/")})` : "";
-  const what = f.what.charAt(0).toLowerCase() + f.what.slice(1);
+  const due = f.due ? ` (by ${new Date(`${f.due}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" })})` : "";
+  // "Send the contract" reads as "asked: send the contract"; names, days and months keep their capital.
+  const first = f.what.split(/\s+/)[0] ?? "";
+  const proper = /^(I|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August|September|October|November|December)$/.test(first) || /[A-Z].*[A-Z]/.test(first) || first.toLowerCase() === first;
+  const what = proper || !/^[A-Z][a-z]+$/.test(first) || f.what === f.who ? f.what : f.what.charAt(0).toLowerCase() + f.what.slice(1);
   switch (f.kind) {
     case "request": return `${f.who} asked: ${what}${due}`;
     case "my_promise": return `You promised ${f.who}: ${what}${due}`;
