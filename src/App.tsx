@@ -88,7 +88,14 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [view, setView] = useState<View>(initialView);
   const [badgeTick, setBadgeTick] = useState(0);
-  const [pane, setPane] = useState<"nikki" | "plan">("plan");
+  // A briefing notification opens the chat on phones (/?view=today&pane=nikki).
+  const [pane, setPane] = useState<"nikki" | "plan">(() => {
+    try {
+      return new URLSearchParams(location.search).get("pane") === "nikki" ? "nikki" : "plan";
+    } catch {
+      return "plan";
+    }
+  });
   const [toast, setToastState] = useState<Toast | null>(null);
   const [pending, setPending] = useState<PendingSend | null>(null);
   const [sendError, setSendError] = useState<{ message: string; send: PendingSend } | null>(null);

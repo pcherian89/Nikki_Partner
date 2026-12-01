@@ -77,6 +77,7 @@ import { validateMeeting, validatePlanDraft } from "./validate.js";
 import { authRouter, requireAuth } from "./security/auth.js";
 import { loadInlineScriptHashes, sameOriginOnly, securityHeaders } from "./security/http.js";
 import { systemRouter } from "./system/routes.js";
+import { handlingRouter } from "./handlingRoutes.js";
 import { bootstrapSystem } from "./system/bootstrap.js";
 import { startJobRunner, stopJobRunner } from "./system/jobs.js";
 
@@ -113,6 +114,7 @@ app.get("/cal/:file", (req, res) => {
 app.use("/api", requireAuth);
 app.use(systemRouter);
 app.use(googleRouter);
+app.use(handlingRouter);
 
 // ---------- helpers ----------
 

@@ -251,7 +251,7 @@ export function approvalAnswer(db: DB, ap: ApprovalRequest, what: "gmail" | "cal
 }
 
 /** Emails Nikki showed or explained most recently in chat, newest card first: for "what does it say?", "the second one". */
-export function shownEmails(db: DB): { accountId: string; threadId: string; sender: string; subject: string; date?: string | null }[] {
+export function shownEmails(db: DB): { accountId: string; threadId: string; sender: string; subject: string; date?: string | null; senderEmail?: string | null }[] {
   const rows = db.prepare("SELECT meta FROM messages WHERE role = 'assistant' AND meta LIKE '%\"google\"%' ORDER BY seq DESC LIMIT 15").all() as { meta: string }[];
   for (const r of rows) {
     let g: Record<string, any> | undefined;
@@ -261,9 +261,9 @@ export function shownEmails(db: DB): { accountId: string; threadId: string; send
       continue;
     }
     if (!g) continue;
-    if (["email_explain", "email_draft", "email_open"].includes(g.kind) && g.accountId && g.threadId) return [{ accountId: g.accountId, threadId: g.threadId, sender: g.sender ?? "", subject: g.subject ?? "" }];
+    if (["email_explain", "email_draft", "email_open"].includes(g.kind) && g.accountId && g.threadId) return [{ accountId: g.accountId, threadId: g.threadId, sender: g.sender ?? "", subject: g.subject ?? "", senderEmail: g.senderEmail ?? null }];
     if (g.kind === "email" && Array.isArray(g.items) && g.items.length) {
-      return g.items.filter((i: any) => i?.accountId && i?.threadId).map((i: any) => ({ accountId: i.accountId, threadId: i.threadId, sender: i.sender ?? "", subject: i.subject ?? "", date: i.date ?? null }));
+      return g.items.filter((i: any) => i?.accountId && i?.threadId).map((i: any) => ({ accountId: i.accountId, threadId: i.threadId, sender: i.sender ?? "", subject: i.subject ?? "", date: i.date ?? null, senderEmail: i.senderEmail ?? null }));
     }
   }
   return [];

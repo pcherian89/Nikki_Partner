@@ -239,6 +239,36 @@ CREATE TABLE IF NOT EXISTS email_triage (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS email_triage_account ON email_triage(account_id);
+-- Release 2: what Nikki is handling for you. Each one was set up in conversation and confirmed by you; nothing here
+-- runs unless its status is 'active' and agents aren't stopped. kind: briefing | follow_up | meeting_prep.
+CREATE TABLE IF NOT EXISTS responsibilities (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  config TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'active',
+  until TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_run_at TEXT,
+  last_result TEXT,
+  runs INTEGER NOT NULL DEFAULT 0,
+  done_at TEXT
+);
+-- Release 2: commitments both ways. direction 'mine' = you owe it; 'theirs' = someone owes you.
+CREATE TABLE IF NOT EXISTS commitments (
+  id TEXT PRIMARY KEY,
+  direction TEXT NOT NULL,
+  what TEXT NOT NULL,
+  who TEXT NOT NULL DEFAULT '',
+  due TEXT,
+  status TEXT NOT NULL DEFAULT 'open',
+  source TEXT NOT NULL DEFAULT 'chat',
+  link TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  done_at TEXT
+);
 -- Phase 1A: how many requests Nikki made to Google each day (no content).
 CREATE TABLE IF NOT EXISTS provider_calls (
   day TEXT NOT NULL,
@@ -252,7 +282,7 @@ CREATE TABLE IF NOT EXISTS provider_calls (
 
 /** Tables cleared by "Delete my data" in addition to the planning tables. Sessions, the activity log, AI spend and
  *  system jobs are kept: they are needed for security and for the budget, and the log records ids only. */
-export const SYSTEM_WIPE_TABLES = ["notifications", "actions", "agent_runs", "job_runs", "google_events", "email_drafts"];
+export const SYSTEM_WIPE_TABLES = ["notifications", "actions", "agent_runs", "job_runs", "google_events", "email_drafts", "responsibilities", "commitments"];
 
 /** Columns added after a table first shipped (additive only). Applied on every start; a no-op once present. */
 const ADDED_COLUMNS: [table: string, column: string, type: string][] = [

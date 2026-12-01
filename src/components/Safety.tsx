@@ -1,6 +1,7 @@
 import { FormEvent, ReactNode, useCallback, useEffect, useState } from "react";
 import { api, ApiError, apiUpload } from "../api";
 import type { AppActions } from "../App";
+import { HandlingList } from "./Handling";
 
 /**
  * Phase 0 screens: the inbox (things to review, updates, history), the bell, and the Context page's Agent controls,
@@ -171,46 +172,36 @@ export function SafetySections({ actions }: { actions: AppActions }) {
   return (
     <>
       {modal}
-      <AgentControlsCard ov={ov} call={call} />
+      <HandlingCard ov={ov} call={call} actions={actions} />
       <BudgetCard ov={ov} call={call} />
       <SecurityCard ov={ov} call={call} />
-      <AgentsCard ov={ov} call={call} />
     </>
   );
 }
 
 type Call = (method: string, url: string, body?: unknown, okText?: string) => Promise<Any>;
 
-function AgentControlsCard({ ov, call }: { ov: Any; call: Call }) {
+/**
+ * "What Nikki is handling": one place for everything Nikki does on her own (set up in chat, started only after your
+ * yes), with the emergency stop always visible and the detailed safety controls beneath.
+ */
+function HandlingCard({ ov, call, actions }: { ov: Any; call: Call; actions: AppActions }) {
   const c = ov.controls;
   const s = ov.agentStatus;
   const stopped = c.agentsPaused || c.actionsPaused;
   return (
-    <section className="card" id="agent-controls">
+    <section className="card" id="handling">
       <span id="safety" />
+      <span id="agents" />
       <div className="row gap center-y" style={{ justifyContent: "space-between" }}>
-        <h2 className="h3" style={{ margin: 0 }}>Agent controls</h2>
-        <span className={`tag ${stopped ? "warn" : "subtle"}`}>{stopped ? "Stopped" : "On"}</span>
+        <h2 className="h3" style={{ margin: 0 }}>What Nikki is handling</h2>
+        {stopped && <span className="tag warn">Stopped</span>}
       </div>
-      <p className="small" style={{ marginTop: 8 }}>
-        {stopped
-          ? `Everything automatic is stopped${s.stoppedSince ? ` since ${fmtRecent(s.stoppedSince.at)}` : ""}. Planning, tasks, reminders and chat still work.`
-          : s.enabled === 0
-            ? "No agents are switched on, so nothing runs on its own. Planning and chat work as usual."
-            : `${plural(s.enabled, "agent")} switched on. Anything they want to change waits for you in the inbox.`}
+      <p className="small muted" style={{ marginTop: 8 }}>
+        Things Nikki does without being asked each time: briefings, follow-ups, meeting prep and commitments. You set them up in chat, nothing starts until you say yes,
+        and Nikki never sends, deletes or changes anything in Gmail or your calendar.
       </p>
-      <dl className="status-grid small">
-        <dt>Agents switched on</dt>
-        <dd>{s.enabled} of {s.total}</dd>
-        <dt>Running right now</dt>
-        <dd>{s.runningNow}</dd>
-        <dt>Waiting for your approval</dt>
-        <dd>{s.waitingForYou}</dd>
-        <dt>Scheduled to run later</dt>
-        <dd>{s.scheduledActions}</dd>
-        <dt>AI for agents</dt>
-        <dd>{c.aiPaused ? <span className="warn-text">Paused{c.aiPausedReason ? `: ${c.aiPausedReason}` : ""}</span> : ov.budget.spend.state === "limit" ? <span className="warn-text">Paused: budget used up</span> : "Available"}</dd>
-      </dl>
+      <HandlingList actions={actions} stopped={stopped} />
       <div className="row gap" style={{ flexWrap: "wrap", marginTop: 12 }}>
         {stopped ? (
           <button className="btn primary" onClick={() => call("POST", "/api/system/resume-all", {}, "Resumed. Anything approved before the stop will ask you again.")}>
@@ -218,18 +209,53 @@ function AgentControlsCard({ ov, call }: { ov: Any; call: Call }) {
           </button>
         ) : (
           <button className="btn danger" onClick={() => call("POST", "/api/system/stop-all", {}, "Stopped. Nothing automatic will run until you resume.")}>
-            Stop all agents and actions
+            Stop everything automatic
           </button>
         )}
+      </div>
+      <More title="Safety controls and background helpers" id="agent-controls" hint={s.waitingForYou ? `${s.waitingForYou} waiting` : undefined}>
+        <AgentControlsBody ov={ov} call={call} />
+        <AgentsBody ov={ov} call={call} />
+      </More>
+    </section>
+  );
+}
+
+function AgentControlsBody({ ov, call }: { ov: Any; call: Call }) {
+  const c = ov.controls;
+  const s = ov.agentStatus;
+  const stopped = c.agentsPaused || c.actionsPaused;
+  return (
+    <div>
+      <p className="small" style={{ marginTop: 0 }}>
+        {stopped
+          ? `Everything automatic is stopped${s.stoppedSince ? ` since ${fmtRecent(s.stoppedSince.at)}` : ""}. Planning, tasks, reminders and chat still work.`
+          : s.enabled === 0
+            ? "No background helpers are switched on. Planning and chat work as usual."
+            : `${plural(s.enabled, "background helper")} switched on. Anything they want to change waits for you in the inbox.`}
+      </p>
+      <dl className="status-grid small">
+        <dt>Background helpers switched on</dt>
+        <dd>{s.enabled} of {s.total}</dd>
+        <dt>Running right now</dt>
+        <dd>{s.runningNow}</dd>
+        <dt>Waiting for your approval</dt>
+        <dd>{s.waitingForYou}</dd>
+        <dt>Scheduled to run later</dt>
+        <dd>{s.scheduledActions}</dd>
+        <dt>AI for background work</dt>
+        <dd>{c.aiPaused ? <span className="warn-text">Paused{c.aiPausedReason ? `: ${c.aiPausedReason}` : ""}</span> : ov.budget.spend.state === "limit" ? <span className="warn-text">Paused: budget used up</span> : "Available"}</dd>
+      </dl>
+      <div className="row gap" style={{ flexWrap: "wrap", marginTop: 12 }}>
         {c.aiPaused && (
           <button className="btn small" onClick={() => call("POST", "/api/system/controls", { control: "ai", paused: false }, "AI resumed for agents.")}>
             Resume AI (after adding credit)
           </button>
         )}
       </div>
-      <More title="What “Stop” does">
+      <p className="small strong" style={{ marginTop: 12 }}>What “Stop everything automatic” does</p>
         <ul className="plain-list small muted bullets">
-          <li>No agent starts, and a running agent stops before its next step.</li>
+          <li>No scheduled briefing, follow-up check, meeting prep or background helper runs; one already running stops before its next step.</li>
           <li>Nothing you approved runs, including scheduled items. Nothing new can be approved until you resume.</li>
           <li>A request already on its way to Claude can’t be recalled. It finishes, is counted, and nothing after it runs.</li>
           <li>Something already done outside Nikki (in future, an email that was sent) can’t be undone by this switch.</li>
@@ -237,8 +263,7 @@ function AgentControlsCard({ ov, call }: { ov: Any; call: Call }) {
           <li>When you resume, anything approved that became due is not run by itself. Nikki asks you again.</li>
           <li>Planning, tasks, reminders, chat and your data are not affected.</li>
         </ul>
-      </More>
-    </section>
+    </div>
   );
 }
 
@@ -366,8 +391,8 @@ export function NotificationChoices({ toast }: { toast: AppActions["toast"] }) {
     }
   };
   return (
-    <More title="What reaches your lock screen" id="notification-settings">
-      <p className="small muted">Everything is kept in the inbox (the bell). These choose what also appears on your phone.</p>
+    <More title="What reaches your phone, and when" id="notification-settings">
+      <p className="small muted">Everything is kept in the bell. These choose what also reaches this and your other devices when Nikki is closed.</p>
       <div className="chips" style={{ margin: "8px 0" }}>
         {cats.map((c: Any) => (
           <button key={c.id} className={`chip ${p.push[c.id] ? "on" : "muted"}`} aria-pressed={!!p.push[c.id]} onClick={() => save({ push: { ...p.push, [c.id]: !p.push[c.id] } })}>
@@ -376,6 +401,14 @@ export function NotificationChoices({ toast }: { toast: AppActions["toast"] }) {
           </button>
         ))}
       </div>
+      <ul className="plain-list small muted bullets">
+        <li><strong>Your reminders</strong>: ones you set. Always on time, even in quiet hours.</li>
+        <li><strong>Scheduled briefings</strong> and meeting prep you asked for. Tapping opens it in chat.</li>
+        <li><strong>Follow-ups</strong>: someone replied, or a reply or commitment is overdue.</li>
+        <li><strong>Important developments</strong>: a commitment of yours that's overdue.</li>
+        <li><strong>Approval requests</strong>: something waiting for your yes. <strong>Security and accounts</strong>: sign-ins, Google access, backups.</li>
+        <li>Routine items don't interrupt you: they wait for your next briefing or the morning summary.</li>
+      </ul>
       <label className="check-line small">
         <input type="checkbox" checked={p.quietHours.enabled} onChange={(e) => save({ quietHours: { ...p.quietHours, enabled: e.target.checked } })} />
         <span>
@@ -387,6 +420,34 @@ export function NotificationChoices({ toast }: { toast: AppActions["toast"] }) {
         <input type="checkbox" checked={p.showSensitivePreviews} onChange={(e) => save({ showSensitivePreviews: e.target.checked })} />
         <span>Show details on the lock screen. When off, private items just say “Nikki has something for you”.</span>
       </label>
+      {p.rules?.length ? (
+        <>
+          <p className="small strong">Rules you set in chat</p>
+          <ul className="plain-list small">
+            {p.rules.map((r: Any) => (
+              <li key={r.id} className="row between center-y gap">
+                <span>{r.text}</span>
+                <button
+                  className="btn small ghost"
+                  onClick={async () => {
+                    try {
+                      await api("DELETE", `/api/handling/rules/${r.id}`);
+                      const fresh = await api<Any>("GET", "/api/system/notifications/prefs");
+                      setP(fresh.prefs);
+                    } catch (e) {
+                      toast({ text: (e as Error).message, tone: "error" });
+                    }
+                  }}
+                >
+                  Remove
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p className="small muted">You can also tell Nikki, for example: “no routine notifications on Sundays” or “notify me immediately about important deadlines”.</p>
+      )}
     </More>
   );
 }
@@ -541,13 +602,12 @@ function SecurityCard({ ov, call }: { ov: Any; call: Call }) {
   );
 }
 
-function AgentsCard({ ov, call }: { ov: Any; call: Call }) {
+function AgentsBody({ ov, call }: { ov: Any; call: Call }) {
   return (
-    <section className="card" id="agents">
-      <h2 className="h3">Agents</h2>
+    <div style={{ marginTop: 16 }}>
+      <p className="small strong">Background helpers</p>
       <p className="small muted">
-        Helpers that check things for you on a schedule. They start switched off, can only use what you allow, and anything they want to change waits for you
-        in the inbox.
+        Simple scheduled checks (advanced). They start switched off, can only use what you allow, and anything they want to change waits for you in the inbox.
       </p>
       <ul className="plain-list">
         {ov.agents.map((a: Any) => (
@@ -586,9 +646,9 @@ function AgentsCard({ ov, call }: { ov: Any; call: Call }) {
         </ul>
       </More>
       <p className="small muted" style={{ marginTop: 10 }}>
-        Connected accounts: {ov.accounts.length ? ov.accounts.map((a: Any) => `${a.label} (${a.status === "connected" ? "connected, read-only" : a.status === "revoked" ? "disconnected" : a.status.replace("_", " ")})`).join(", ") : "none yet."} Agents can’t use connected accounts. Manage them under Accounts.
+        Connected accounts: {ov.accounts.length ? ov.accounts.map((a: Any) => `${a.label} (${a.status === "connected" ? (a.drafts ? "reads, and saves drafts; never sends" : "read-only") : a.status === "revoked" ? "disconnected" : a.status.replace("_", " ")})`).join(", ") : "none yet."} Background helpers can’t use connected accounts. Manage them under Accounts.
       </p>
-    </section>
+    </div>
   );
 }
 

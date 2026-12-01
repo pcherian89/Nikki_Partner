@@ -14,6 +14,7 @@ import { AddTask, CarryLine, ContextBanner, DayTasks, FocusCard, useTimerControl
 import { isWeekProposal, Week } from "./Week";
 import { ActionSheet, DecisionRow, MoveSheet, type MoveChoice } from "./MoveSheet";
 import { capacity, draftOf, fmtDate, fmtDuration, fmtRange, fmtTime, fromMin, taskById, toMin } from "../util";
+import { CommitmentsCard } from "./Handling";
 
 type Mode = "list" | "timeline";
 
@@ -318,6 +319,7 @@ function TodayBody({ state, actions, busy }: { state: AppState; actions: AppActi
 
       <EarlierToday state={state} actions={actions} />
       <Meetings state={state} actions={actions} date={state.today} meetings={state.meetings} label="today" />
+      {state.workspace !== "demo" && <CommitmentsCard actions={actions} />}
       <Completed state={state} plan={plan} onToggle={complete} actions={actions} />
     </>
   );
@@ -602,14 +604,14 @@ function Meetings({
   return (
     <div className="card meetings">
       <div className="row between center-y">
-        <h3 className="h3">Commitments</h3>
+        <h3 className="h3">Fixed times</h3>
         {!adding && (
           <button className="btn small ghost" onClick={() => { setAdding(true); setEditId(null); setForm({ title: "", start: "", end: "" }); }}>
             + Add
           </button>
         )}
       </div>
-      {meetings.length === 0 && !adding && <p className="muted small">None saved. Mention them to Nikki or add one here.</p>}
+      {meetings.length === 0 && !adding && <p className="muted small">No meetings or appointments today. Calendar events appear here; you can also add one.</p>}
       <ul className="plain-list">
         {meetings.map((m) => (
           <li key={m.id} className="row between center-y">

@@ -74,3 +74,168 @@ test("'did you save it to Gmail?' answers the question first, and says where the
   assert.match(a.text, /^Yes, it's saved in your Gmail Drafts\. It hasn't been sent/);
   assert.match(a.text, /saved in Gmail Drafts in me@gmail\.com, not sent/);
 });
+
+const { setProvider } = await import("../provider/index.js");
+const { HANDLING, understandHandling, applyProposal, runHandling, listResponsibilities, changeResponsibility } = await import("../handling.js");
+const { listCommitments } = await import("../commitments.js");
+const { getPrefs, holdNow, listNotifications } = await import("../system/notifications.js");
+const { setControl } = await import("../system/controls.js");
+const { recentMessages } = await import("../db.js");
+
+const fakeAi = (answer: Record<string, unknown>) =>
+  setProvider({
+    name: "fake",
+    model: "claude-opus-5-5",
+    generate: async (req: any) => {
+      if (req.workflow === "handling") return { text: JSON.stringify({ intent: "other", time: "", days: [], person: "", what: "", due: "", until: "", minutesBefore: 0, target: "", useLastEmail: false, ...answer }), model: "claude-opus-5-5", usage: { inputTokens: 300, outputTokens: 40 } };
+      if (req.workflow === "briefing") return { text: JSON.stringify({ briefing: "Good morning. A quiet day: nothing urgent." }), model: "claude-opus-5-5", usage: { inputTokens: 900, outputTokens: 80 } };
+      return { text: "not json", model: "claude-opus-5-5", usage: { inputTokens: 1, outputTokens: 1 } };
+    },
+  } as any);
+
+test("requests for ongoing help are recognised; one-off reminders and plain questions are not", () => {
+  for (const t of ["brief me every weekday at 8", "tell me when Asha replies", "remind me if I haven't replied to this by Friday", "Ravi owes me the deck by Friday", "I promised Asha the headcount by Thursday", "no routine notifications on Sundays", "notify me immediately about important deadlines", "pause the morning briefing", "stop watching Asha", "what are you handling?", "prepare me 30 minutes before each meeting"]) {
+    assert.ok(HANDLING.test(t), t);
+  }
+  for (const t of ["remind me tomorrow at 9 to call the bank", "brief me", "what needs my reply?", "prepare me for the board call", "plan my day"]) assert.ok(!HANDLING.test(t), t);
+});
+
+test("a scheduled briefing is set up only after you say yes, runs once on the right days, and stops with 'Stop all'", async () => {
+  process.env.NIKKI_FAKE_NOW = "2026-12-01T01:00:00Z"; // Tue 1 Dec, 6:30 AM in India
+  fakeAi({ intent: "briefing_schedule", time: "08:00", days: [1, 2, 3, 4, 5] });
+  try {
+    const r = await understandHandling(db(), "brief me every weekday at 8", "Asia/Kolkata");
+    assert.equal(r.kind, "propose");
+    assert.equal(listResponsibilities(db()).length, 0, "nothing starts before you say yes");
+    if (r.kind !== "propose") return;
+    assert.match(r.question, /A briefing every weekday at 8 AM/);
+    assert.match(r.question, /\$0\.25 daily limit/);
+    assert.match(applyProposal(db(), r.proposal), /^Done\. A briefing every weekday at 8 AM/);
+
+    await runHandling(db()); // 6:30 AM: not yet
+    assert.ok(!listNotifications(db()).items.some((n) => n.category === "briefing"));
+
+    process.env.NIKKI_FAKE_NOW = "2026-12-01T02:35:00Z"; // 8:05 AM
+    setControl(db(), "agents", true);
+    await runHandling(db());
+    assert.ok(!listNotifications(db()).items.some((n) => n.category === "briefing"), "'Stop all' stops it");
+    setControl(db(), "agents", false);
+
+    await runHandling(db());
+    const sent = listNotifications(db()).items.filter((n) => n.category === "briefing");
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].link, "/?view=today&pane=nikki", "tapping it opens the briefing in chat");
+    const msg = recentMessages(db(), 1)[0];
+    assert.match(msg.text, /^Your 8 AM briefing\./);
+    await runHandling(db());
+    assert.equal(listNotifications(db()).items.filter((n) => n.category === "briefing").length, 1, "once a day");
+
+    process.env.NIKKI_FAKE_NOW = "2026-12-05T02:35:00Z"; // Saturday
+    await runHandling(db());
+    assert.equal(listNotifications(db()).items.filter((n) => n.category === "briefing").length, 1, "not at weekends");
+    const rsp = listResponsibilities(db())[0];
+    assert.equal(changeResponsibility(db(), rsp.id, "pause").status, "paused");
+  } finally {
+    setProvider(null);
+    delete process.env.NIKKI_FAKE_NOW;
+  }
+});
+
+test("a later briefing the same day starts with what changed", async () => {
+  process.env.NIKKI_FAKE_NOW = "2026-12-01T03:00:00Z";
+  fakeAi({});
+  try {
+    const { dayBriefingAnswer } = await import("../briefing.js");
+    await dayBriefingAnswer(db(), "Asia/Kolkata");
+    const { createTask } = (await import("../db.js")) as any;
+    createTask(db(), { title: "Send sponsorship budget", type: "action", status: "todo", deadline: "2026-12-01" });
+    const later = await dayBriefingAnswer(db(), "Asia/Kolkata");
+    const changes = (later.meta.google.sections as any[]).find((s) => s.id === "changes");
+    assert.ok(changes, JSON.stringify(later.meta.google.sections.map((s: any) => s.id)));
+    assert.ok(changes.lines.some((l: any) => /New: Due today: Send sponsorship budget/.test(l.text)));
+  } finally {
+    setProvider(null);
+    delete process.env.NIKKI_FAKE_NOW;
+  }
+});
+
+test("commitments both ways: confirmed in chat, in briefings, and one reminder when overdue", async () => {
+  process.env.NIKKI_FAKE_NOW = "2026-12-01T03:00:00Z";
+  fakeAi({ intent: "commitment_theirs", person: "Ravi", what: "the sponsorship deck", due: "2026-12-04" });
+  try {
+    const r = await understandHandling(db(), "Ravi owes me the sponsorship deck by Friday", "Asia/Kolkata");
+    assert.equal(r.kind, "propose");
+    if (r.kind !== "propose") return;
+    assert.match(r.question, /Ravi owes you: the sponsorship deck, due Friday 4/);
+    applyProposal(db(), r.proposal);
+    assert.equal(listCommitments(db()).length, 1);
+    const { gatherDay } = await import("../briefing.js");
+    const f = await gatherDay(db(), "Asia/Kolkata", undefined, { useAi: false });
+    assert.ok(f.sections.find((s) => s.id === "commitments")?.lines.some((l) => /Ravi owes you/.test(l.text)));
+
+    process.env.NIKKI_FAKE_NOW = "2026-12-05T03:00:00Z";
+    await runHandling(db());
+    await runHandling(db());
+    const late = listNotifications(db()).items.filter((n) => /Ravi hasn't delivered/.test(n.title));
+    assert.equal(late.length, 1, "told once");
+  } finally {
+    setProvider(null);
+    delete process.env.NIKKI_FAKE_NOW;
+  }
+});
+
+test("notification rules: quiet Sundays hold routine items; your reminders, important items and security still come", async () => {
+  fakeAi({ intent: "quiet_day", days: [0] });
+  try {
+    const r = await understandHandling(db(), "no routine notifications on Sundays", "Asia/Kolkata");
+    if (r.kind !== "propose") throw new Error("expected a proposal");
+    applyProposal(db(), r.proposal);
+    const p = getPrefs(db());
+    assert.deepEqual(p.quietDays, [0]);
+    assert.equal(p.rules.length, 1);
+    const sunday = new Date("2026-12-06T06:00:00Z"); // 11:30 AM
+    assert.equal(holdNow(p, "Asia/Kolkata", "follow_up", "normal", false, sunday), true);
+    assert.equal(holdNow(p, "Asia/Kolkata", "reminder", "normal", false, sunday), false);
+    assert.equal(holdNow(p, "Asia/Kolkata", "follow_up", "high", false, sunday), false);
+    assert.equal(holdNow(p, "Asia/Kolkata", "security", "normal", false, sunday), false);
+    assert.equal(holdNow(p, "Asia/Kolkata", "follow_up", "normal", false, new Date("2026-12-07T06:00:00Z")), false, "Monday is normal");
+    // Quiet hours: important items wait unless you asked for them straight away.
+    const night = new Date("2026-12-07T18:00:00Z"); // 11:30 PM
+    assert.equal(holdNow(p, "Asia/Kolkata", "important", "high", false, night), true);
+    assert.equal(holdNow({ ...p, importantNow: true }, "Asia/Kolkata", "important", "high", false, night), false);
+  } finally {
+    setProvider(null);
+  }
+});
+
+test("in chat: Nikki asks first, 'Yes, set it up' starts it, 'pause the briefing' pauses it", async () => {
+  const { app } = await import("../index.js");
+  const server = app.listen(0);
+  await new Promise((r) => server.once("listening", r));
+  const base = `http://localhost:${(server.address() as any).port}`;
+  const send = async (text: string) => {
+    const r = await fetch(`${base}/api/messages`, { method: "POST", headers: { "content-type": "application/json", "x-workspace": "personal", "x-timezone": "Asia/Kolkata" }, body: JSON.stringify({ text, clientRequestId: `t-${Math.random().toString(36).slice(2)}` }) });
+    const j = (await r.json()) as any;
+    if (!j.state) throw new Error(JSON.stringify(j).slice(0, 300));
+    return j.state.messages.at(-1);
+  };
+  try {
+    for (const r of listResponsibilities(db())) changeResponsibility(db(), r.id, "remove");
+    fakeAi({ intent: "watch_reply", person: "Asha" });
+    let m = await send("tell me when Asha replies");
+    assert.match(m.text, /^Tell you when Asha replies\?/);
+    assert.deepEqual(m.meta.quickReplies, ["Yes, set it up", "No"]);
+    assert.equal(listResponsibilities(db()).length, 0);
+    m = await send("Yes, set it up");
+    assert.match(m.text, /^Done\. Tell you when Asha replies/);
+    assert.equal(listResponsibilities(db()).length, 1);
+    fakeAi({ intent: "pause", target: "Asha" });
+    m = await send("stop watching Asha");
+    assert.match(m.text, /^Paused: Tell you when Asha replies/);
+    m = await send("what are you handling?");
+    assert.match(m.text, /Tell you when Asha replies \(paused\)/);
+  } finally {
+    setProvider(null);
+    server.close();
+  }
+});

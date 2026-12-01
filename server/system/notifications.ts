@@ -9,7 +9,7 @@ import { logActivity } from "./activity.js";
  * have arrived (see push.ts: a device only counts as verified after it acknowledges a test).
  */
 
-export const CATEGORIES = ["reminder", "approval", "agent", "budget", "security", "system"] as const;
+export const CATEGORIES = ["reminder", "briefing", "follow_up", "important", "approval", "agent", "budget", "security", "system"] as const;
 export type Category = (typeof CATEGORIES)[number];
 export type Priority = "low" | "normal" | "high" | "urgent";
 
@@ -17,29 +17,42 @@ export interface NotificationPrefs {
   /** Push on/off per category (in-app history is always kept). */
   push: Record<Category, boolean>;
   quietHours: { enabled: boolean; start: string; end: string };
+  /** Days (0 = Sunday) when routine notifications wait; reminders you set, important items and security still come. */
+  quietDays: number[];
+  /** Important items (high or urgent) come straight away, even in quiet hours. */
+  importantNow: boolean;
+  /** Rules set in conversation, with an optional end date (temporary), shown in plain words. */
+  rules: { id: string; text: string; until: string | null }[];
   /** When false (default), sensitive notifications push a generic line ("Nikki has something for you") instead of the content. */
   showSensitivePreviews: boolean;
 }
 
 export const DEFAULT_PREFS: NotificationPrefs = {
-  push: { reminder: true, approval: true, agent: false, budget: true, security: true, system: false },
+  push: { reminder: true, briefing: true, follow_up: true, important: true, approval: true, agent: false, budget: true, security: true, system: false },
   quietHours: { enabled: true, start: "22:00", end: "07:00" },
+  quietDays: [],
+  importantNow: false,
+  rules: [],
   showSensitivePreviews: false,
 };
 
 export const CATEGORY_LABEL: Record<Category, string> = {
-  reminder: "Reminders",
-  approval: "Approvals",
-  agent: "Agent updates",
+  reminder: "Your reminders",
+  briefing: "Scheduled briefings",
+  follow_up: "Follow-ups",
+  important: "Important developments",
+  approval: "Approval requests",
+  agent: "Background helpers",
   budget: "AI budget",
-  security: "Security",
+  security: "Security and accounts",
   system: "System",
 };
 
 export function getPrefs(db: DB): NotificationPrefs {
   try {
     const raw = JSON.parse(getSetting(db, "notification_prefs") ?? "{}");
-    return { ...DEFAULT_PREFS, ...raw, push: { ...DEFAULT_PREFS.push, ...(raw.push ?? {}) }, quietHours: { ...DEFAULT_PREFS.quietHours, ...(raw.quietHours ?? {}) } };
+    const p: NotificationPrefs = { ...DEFAULT_PREFS, ...raw, push: { ...DEFAULT_PREFS.push, ...(raw.push ?? {}) }, quietHours: { ...DEFAULT_PREFS.quietHours, ...(raw.quietHours ?? {}) }, quietDays: Array.isArray(raw.quietDays) ? raw.quietDays.filter((d: unknown) => Number.isInteger(d) && (d as number) >= 0 && (d as number) <= 6) : [], rules: Array.isArray(raw.rules) ? raw.rules : [] };
+    return activeRules(p, localNow(notifyTz(db)).date);
   } catch {
     return DEFAULT_PREFS;
   }
@@ -51,6 +64,25 @@ export function savePrefs(db: DB, p: NotificationPrefs) {
 
 /** The time zone notifications are judged in: the user's last known zone, India by default. */
 export const notifyTz = (db: DB) => getSetting(db, "last_timezone") || "Asia/Kolkata";
+
+/** A day you asked to be left alone ("no routine notifications on Sundays"). */
+export function quietDay(p: NotificationPrefs, tz: string, at?: Date): boolean {
+  if (!p.quietDays?.length) return false;
+  const d = localNow(tz, at).date;
+  return p.quietDays.includes(new Date(`${d}T12:00:00Z`).getUTCDay());
+}
+
+/** Rules with an end date are dropped once it has passed (temporary preferences). */
+export function activeRules(p: NotificationPrefs, today: string): NotificationPrefs {
+  const expired = (p.rules ?? []).filter((r) => r.until && r.until < today);
+  if (!expired.length) return p;
+  const next = { ...p, rules: p.rules.filter((r) => !expired.includes(r)) };
+  for (const r of expired) {
+    if (r.id.startsWith("quietday-")) next.quietDays = next.quietDays.filter((d) => `quietday-${d}` !== r.id);
+    if (r.id === "important-now") next.importantNow = false;
+  }
+  return next;
+}
 
 export function inQuietHours(p: NotificationPrefs, tz: string, at?: Date): boolean {
   if (!p.quietHours.enabled) return false;
@@ -160,7 +192,7 @@ export async function notify(db: DB, input: NotifyInput): Promise<{ item: Notifi
   let status: NotificationItem["pushStatus"];
   let pushed = 0;
   if (!prefs.push[input.category]) status = "off";
-  else if (!input.bypassQuiet && priority !== "urgent" && inQuietHours(prefs, notifyTz(db))) status = "held";
+  else if (holdNow(prefs, notifyTz(db), input.category, priority, input.bypassQuiet)) status = "held";
   else {
     try {
       const row = db.prepare("SELECT * FROM notifications WHERE id = ?").get(id) as Row;
@@ -174,10 +206,24 @@ export async function notify(db: DB, input: NotifyInput): Promise<{ item: Notifi
   return { item: toItem(db.prepare("SELECT * FROM notifications WHERE id = ?").get(id) as Row), created: true, pushed };
 }
 
+/**
+ * Whether a notification waits instead of reaching your phone now:
+ * - in quiet hours, everything waits except urgent items, reminders you set (they bypass), and, if you asked for it,
+ *   important items;
+ * - on a quiet day, routine items wait; your reminders, important items and security alerts still come.
+ */
+export function holdNow(p: NotificationPrefs, tz: string, category: Category, priority: Priority, bypassQuiet?: boolean, at?: Date): boolean {
+  if (bypassQuiet || priority === "urgent") return false;
+  const important = priority === "high";
+  if (inQuietHours(p, tz, at)) return !(important && p.importantNow);
+  if (quietDay(p, tz, at)) return !(important || category === "reminder" || category === "security");
+  return false;
+}
+
 /** After quiet hours: one summary push for everything that was held. Run by the job runner. */
 export async function sendQuietDigest(db: DB): Promise<number> {
   const prefs = getPrefs(db);
-  if (inQuietHours(prefs, notifyTz(db))) return 0;
+  if (inQuietHours(prefs, notifyTz(db)) || quietDay(prefs, notifyTz(db))) return 0;
   const held = db.prepare("SELECT id FROM notifications WHERE push_status = 'held' AND read_at IS NULL").all() as { id: string }[];
   if (!held.length) return 0;
   db.prepare("UPDATE notifications SET push_status = 'digested' WHERE push_status = 'held'").run();

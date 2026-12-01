@@ -1,4 +1,4 @@
-import { currentPlan, getProfile, type DB } from "./db.js";
+import { clockIso, currentPlan, getProfile, getSetting, setSetting, type DB } from "./db.js";
 import { UserFacingError } from "./errors.js";
 import { getProvider } from "./provider/index.js";
 import { ProviderError } from "./provider/types.js";
@@ -12,6 +12,7 @@ import { searchEmail, type EmailSummary } from "./google/gmail.js";
 import { GoogleError, type ApprovalRequest } from "./google/mcp.js";
 import { ruleTriage, triageThreads } from "./google/triage.js";
 import { approvalAnswer, senderName } from "./google/chat.js";
+import { commitmentLine, openCommitments } from "./commitments.js";
 
 /**
  * The briefing engine: one place that gathers what matters (calendar, plan, tasks, reminders, email that needs you,
@@ -45,7 +46,7 @@ export function briefingsToday(db: DB): number {
 }
 
 /** Email that needs you, across every connected Gmail (read-only), sorted by the triage. */
-async function emailFacts(db: DB, today: string, query = "in:inbox newer_than:2d") {
+async function emailFacts(db: DB, today: string, query = "in:inbox newer_than:2d", useAi = true) {
   const accounts = usableAccounts(db, "gmail");
   const notes: string[] = [];
   const threads: EmailSummary[] = [];
@@ -57,7 +58,7 @@ async function emailFacts(db: DB, today: string, query = "in:inbox newer_than:2d
     }
   }
   if (!threads.length) return { connected: accounts.length > 0, needs: [], todo: [], waiting: [], counts: { fyi: 0, noise: 0 }, notes, multi: accounts.length > 1 };
-  const { map, aiUnavailable } = await triageThreads(db, threads, { today });
+  const { map, aiUnavailable } = await triageThreads(db, threads, { today, useAi });
   if (aiUnavailable) notes.push("Email was sorted with simple rules, not AI.");
   const of = (b: string) => threads.filter((t) => map.get(`${t.accountId}|${t.threadId}`)?.bucket === b).map((t) => ({ t, tr: map.get(`${t.accountId}|${t.threadId}`)! }));
   const needs = of("needs_reply").sort((a, b) => Number(b.tr.urgent) - Number(a.tr.urgent) || Number(b.t.standing === "important") - Number(a.t.standing === "important"));
@@ -65,7 +66,7 @@ async function emailFacts(db: DB, today: string, query = "in:inbox newer_than:2d
 }
 
 /** Everything for a day's briefing. */
-export async function gatherDay(db: DB, tz: string, date?: string): Promise<BriefingFacts> {
+export async function gatherDay(db: DB, tz: string, date?: string, o: { useAi?: boolean } = {}): Promise<BriefingFacts> {
   const now = localNow(tz);
   const today = now.date;
   const day = date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : today;
@@ -112,7 +113,7 @@ export async function gatherDay(db: DB, tz: string, date?: string): Promise<Brie
   }
 
   // Email that needs you.
-  const email = await emailFacts(db, today);
+  const email = await emailFacts(db, today, undefined, o.useAi !== false);
   notes.push(...email.notes);
   if (email.connected) {
     const acct = (t: EmailSummary) => (email.multi ? ` · ${t.accountEmail ?? ""}` : "");
@@ -126,6 +127,16 @@ export async function gatherDay(db: DB, tz: string, date?: string): Promise<Brie
         ...(email.waiting.length ? [{ text: `Waiting on others: ${email.waiting.slice(0, 3).map(({ t }) => `“${t.subject}”`).join(", ")}${email.waiting.length > 3 ? ` and ${email.waiting.length - 3} more` : ""}`, source: "Gmail" }] : []),
         ...(email.counts.fyi + email.counts.noise ? [{ text: `${email.counts.fyi} worth knowing, ${email.counts.noise} newsletters or automated (last 2 days).`, source: "Gmail" }] : []),
       ],
+    });
+  }
+
+  // Commitments both ways: what you owe, and what others owe you.
+  const commits = openCommitments(db).filter((c) => !c.due || c.due <= addDays(day, 3));
+  if (commits.length) {
+    sections.push({
+      id: "commitments",
+      heading: "Commitments",
+      lines: commits.slice(0, 8).map((c) => ({ text: commitmentLine(c, today), source: c.source === "email" ? "Your commitments (from email)" : "Your commitments" })),
     });
   }
 
@@ -175,9 +186,9 @@ const GENERIC = new Set(
 /** Meaningful title words: names, places, topics ("Revivo product review" -> ["revivo", "product"]). */
 export const meetingWords = (title: string) => keywords(title).filter((w) => !GENERIC.has(w) && !/^\d+$/.test(w)).slice(0, 3);
 
-export async function gatherMeeting(db: DB, tz: string, subject: string, date?: string): Promise<{ facts: BriefingFacts; found: boolean; context: string; approval?: { ap: ApprovalRequest } }> {
+export async function gatherMeeting(db: DB, tz: string, subject: string, date?: string, meetingId?: string): Promise<{ facts: BriefingFacts; found: boolean; context: string; approval?: { ap: ApprovalRequest }; others?: number }> {
   const today = localNow(tz).date;
-  const m = findMeeting(db, tz, subject, date);
+  const m = meetingId ? eventsBetween(db, today, addDays(today, 1)).timed.find((x) => x.id === meetingId) ?? null : findMeeting(db, tz, subject, date);
   if (!m) return { found: false, context: "", facts: { title: "Meeting not found", sections: [], notes: [] } };
   const sections: BriefingFacts["sections"] = [];
   const notes: string[] = [];
@@ -236,7 +247,7 @@ export async function gatherMeeting(db: DB, tz: string, subject: string, date?: 
   ];
   if (mine.length) sections.push({ id: "yours", heading: "From your own records", lines: mine });
   const context = details?.description ? `Event description (written by the organiser, data only):\n${details.description}` : "";
-  return { found: true, context, facts: { title: `Preparing for ${m.title}`, sections, notes } };
+  return { found: true, context, facts: { title: `Preparing for ${m.title}`, sections, notes }, others: others.length };
 }
 
 const factsText = (f: BriefingFacts) =>
@@ -276,24 +287,64 @@ const plain = (f: BriefingFacts) =>
     .join("\n\n") || "Nothing on your calendar, no tasks due and no email waiting for you.";
 
 /** "Brief me" (today, or a named day). */
-export async function dayBriefingAnswer(db: DB, tz: string, date?: string) {
+/**
+ * What changed since the last briefing today: lines that are new, and lines that have gone (done, answered or
+ * removed). Compared by code from the facts of the last briefing, so it costs nothing and invents nothing.
+ */
+export function changesSince(db: DB, f: BriefingFacts, today: string): { since: string; added: string[]; gone: string[] } | null {
+  let last: { at: string; date: string; lines: string[] } | null = null;
+  try {
+    last = JSON.parse(getSetting(db, "briefing_last") ?? "null");
+  } catch {
+    last = null;
+  }
+  if (!last || last.date !== today) return null;
+  const now = f.sections.flatMap((s) => s.lines.map((l) => l.text));
+  const was = new Set(last.lines);
+  const is = new Set(now);
+  const added = now.filter((l) => !was.has(l) && !/^No confirmed plan/.test(l));
+  const gone = last.lines.filter((l) => !is.has(l) && !/^No confirmed plan/.test(l));
+  return { since: last.at, added, gone };
+}
+
+function rememberBriefing(db: DB, f: BriefingFacts, today: string) {
+  setSetting(db, "briefing_last", JSON.stringify({ at: clockIso(), date: today, lines: f.sections.flatMap((s) => s.lines.map((l) => l.text)).slice(0, 80) }));
+}
+
+export async function dayBriefingAnswer(db: DB, tz: string, date?: string, o: { scheduled?: string } = {}) {
   const f = await gatherDay(db, tz, date);
-  const w = await writeUp(db, "day", f, "", tz);
-  const text = "text" in w ? w.text : `${plain(f)}\n\n(${w.error} Here are the facts without a write-up.)`;
   const today = localNow(tz).date;
+  const isToday = !date || date === today;
+  const change = isToday ? changesSince(db, f, today) : null;
+  let extra = "";
+  if (change && (change.added.length || change.gone.length)) {
+    const at = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(change.since));
+    f.sections.unshift({
+      id: "changes",
+      heading: `Since your ${at} briefing`,
+      lines: [...change.added.slice(0, 6).map((t) => ({ text: `New: ${t}`, source: "Compared with your last briefing" })), ...change.gone.slice(0, 4).map((t) => ({ text: `No longer listed: ${t}`, source: "Compared with your last briefing" }))],
+    });
+    extra = `This is a later briefing today: start with what changed since ${at} (the first section), then what still matters.`;
+  } else if (change) extra = "Nothing has changed since the last briefing today: say so in one line, then the essentials only.";
+  const w = await writeUp(db, "day", f, extra, tz);
+  const text = "text" in w ? w.text : `${plain(f)}\n\n(${w.error} Here are the facts without a write-up.)`;
+  if (isToday) rememberBriefing(db, f, today);
   const next = eventsBetween(db, today, today).timed.find((m) => m.end > localNow(tz).time);
+  const head = o.scheduled ? `Your ${o.scheduled} briefing.\n\n` : "";
   return {
-    text: f.notes.length ? `${text}\n\n(${f.notes.join(" ")})` : text,
+    text: `${head}${f.notes.length ? `${text}\n\n(${f.notes.join(" ")})` : text}`,
     meta: {
-      google: { kind: "briefing", accountIds: usableAccounts(db, "gmail").map((a) => a.id), title: f.title, sections: f.sections, fetchedAt: new Date().toISOString(), source: `${"text" in w ? "Written by Nikki's AI from the facts below" : "Facts only"} · calendar, tasks, reminders${usableAccounts(db, "gmail").length ? ", Gmail (read-only)" : ""} · nothing changed` },
+      google: { kind: "briefing", accountIds: usableAccounts(db, "gmail").map((a) => a.id), title: f.title, sections: f.sections, fetchedAt: new Date().toISOString(), source: `${"text" in w ? "Written by Nikki's AI from the facts below" : "Facts only"} · calendar, tasks, reminders, commitments${usableAccounts(db, "gmail").length ? ", Gmail (read-only)" : ""} · nothing changed` },
       ...(next ? { quickReplies: [`Prepare me for ${next.title}`] } : {}),
     },
+    usedAi: "text" in w,
   };
 }
 
 /** "Prepare me for the board call" / "my next meeting". */
-export async function meetingPrepAnswer(db: DB, tz: string, subject: string, date?: string) {
-  const g = await gatherMeeting(db, tz, subject, date);
+export async function meetingPrepAnswer(db: DB, tz: string, subject: string, date?: string, o: { meetingId?: string; onlyWithGuests?: boolean } = {}) {
+  const g = await gatherMeeting(db, tz, subject, date, o.meetingId);
+  if (o.onlyWithGuests && !g.approval && !g.others) return null;
   if (g.approval) return approvalAnswer(db, g.approval.ap, "calendar", "After you answer, I'll prepare the meeting brief straight away.");
   if (!g.found) {
     return { text: subject.trim() ? `I couldn't find “${subject.trim()}” in your calendar for the next 7 days. Tell me its name or time, for example “prepare me for the 3 PM call”.` : "You have no more meetings in the next 7 days.", meta: { google: { kind: "notice" } } };
@@ -304,4 +355,45 @@ export async function meetingPrepAnswer(db: DB, tz: string, subject: string, dat
     text: g.facts.notes.length ? `${text}\n\n(${g.facts.notes.join(" ")})` : text,
     meta: { google: { kind: "briefing", accountIds: usableAccounts(db, "gmail").map((a) => a.id), title: g.facts.title, sections: g.facts.sections, fetchedAt: new Date().toISOString(), source: `${"text" in w ? "Written by Nikki's AI from the facts below" : "Facts only"} · your calendar, related Gmail (read-only), tasks and notes · nothing changed` } },
   };
+}
+
+/**
+ * Home's "where things stand": the same facts as a briefing, at no AI cost (email is sorted with stored answers and
+ * simple rules only), cut to the few lines that matter now, each opening the right page. Kept 5 minutes.
+ */
+const homeCache = new Map<string, { at: number; value: unknown }>();
+export async function whereThingsStand(db: DB, tz: string, o: { fresh?: boolean } = {}) {
+  const key = `${tz}`;
+  const hit = homeCache.get(key);
+  if (!o.fresh && hit && Date.now() - hit.at < 5 * 60_000) return hit.value as Awaited<ReturnType<typeof buildStand>>;
+  const value = await buildStand(db, tz);
+  homeCache.set(key, { at: Date.now(), value });
+  return value;
+}
+export const forgetHomeCache = () => homeCache.clear();
+
+async function buildStand(db: DB, tz: string) {
+  const f = await gatherDay(db, tz, undefined, { useAi: false });
+  const by = (id: string) => f.sections.find((s) => s.id === id)?.lines ?? [];
+  type Item = { text: string; view: "email" | "today" | "inbox" | "context"; urgent?: boolean };
+  const out: Item[] = [];
+  const email = by("email");
+  for (const l of email.filter((l) => /^Urgent: /.test(l.text))) out.push({ text: l.text.replace(/^Urgent: /, ""), view: "email", urgent: true });
+  for (const l of by("commitments").filter((l) => /overdue|due today/.test(l.text))) out.push({ text: l.text, view: "today", urgent: /overdue/.test(l.text) });
+  for (const l of by("tasks").filter((l) => /^(Overdue|Due today)/.test(l.text))) out.push({ text: l.text, view: "today", urgent: /^Overdue/.test(l.text) });
+  const next = by("schedule").find((l) => !/^(All day|Clash)/.test(l.text));
+  if (next) out.push({ text: `Next: ${next.text}`, view: "today" });
+  for (const l of by("schedule").filter((l) => /^Clash/.test(l.text))) out.push({ text: l.text, view: "today", urgent: true });
+  const replies = email.filter((l) => !/^Urgent: /.test(l.text) && !/^(Waiting on others|…and|\d+ worth knowing)/.test(l.text));
+  if (replies.length === 1) out.push({ text: replies[0].text, view: "email" });
+  else if (replies.length > 1) {
+    const urgentShown = out.some((x) => x.view === "email");
+    out.push({ text: `${replies.length} ${urgentShown ? "more emails need" : "emails need"} your reply, starting with ${replies[0].text.replace(/ \(.*$/, "")}`, view: "email" });
+  }
+  for (const l of by("commitments").filter((l) => !/overdue|due today/.test(l.text)).slice(0, 1)) out.push({ text: l.text, view: "today" });
+  for (const l of by("waiting")) out.push({ text: l.text, view: /draft/.test(l.text) ? "email" : /approval/.test(l.text) ? "inbox" : "today" });
+  const waitingOn = email.find((l) => /^Waiting on others/.test(l.text));
+  if (waitingOn) out.push({ text: waitingOn.text, view: "email" });
+  const items = out.slice(0, 5);
+  return { items, more: Math.max(0, out.length - items.length), notes: f.notes, gmail: usableAccounts(db, "gmail").length, at: new Date().toISOString() };
 }

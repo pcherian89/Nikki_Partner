@@ -1,0 +1,267 @@
+import { useCallback, useEffect, useState } from "react";
+import { api } from "../api";
+import type { AppActions, View } from "../App";
+
+/**
+ * Release 2 screens:
+ * - HomeStand: Home's "where things stand" (a few lines that matter now, each opening the right page; no AI cost).
+ * - CommitmentsCard: commitments both ways, on Today.
+ * - HandlingList: "What Nikki is handling", on Context (with the safety controls beneath it).
+ */
+
+type Any = any;
+
+const dayWord = (d: string | null, today: string) => {
+  if (!d) return "";
+  const t = new Date(`${today}T12:00:00Z`).getTime();
+  const n = Math.round((new Date(`${d}T12:00:00Z`).getTime() - t) / 864e5);
+  const label = new Date(`${d}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+  return n === 0 ? "today" : n === 1 ? "tomorrow" : n < 0 ? `${label} (overdue)` : label;
+};
+
+export function useHandling() {
+  const [data, setData] = useState<Any | null>(null);
+  const load = useCallback(async () => {
+    try {
+      setData(await api<Any>("GET", "/api/handling"));
+    } catch {
+      setData((d: Any) => d ?? { responsibilities: [], commitments: [], rules: [], today: "" });
+    }
+  }, []);
+  useEffect(() => {
+    load();
+  }, [load]);
+  return { data, setData, load };
+}
+
+// ---------- Home ----------
+
+export function HomeStand({ actions }: { actions: AppActions }) {
+  const [s, setS] = useState<Any | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    api<Any>("GET", "/api/home/stand")
+      .then((r) => live && setS(r))
+      .catch(() => live && setFailed(true));
+    return () => {
+      live = false;
+    };
+  }, []);
+  const go = (v: View) => actions.setView(v);
+  if (failed) return null;
+  return (
+    <section className="stand" aria-label="Where things stand">
+      <p className="eyebrow">Where things stand</p>
+      {!s ? (
+        <ul className="stand-list" aria-busy="true">
+          {[0, 1, 2].map((i) => (
+            <li key={i} className="stand-skeleton" />
+          ))}
+        </ul>
+      ) : s.items.length ? (
+        <ul className="stand-list">
+          {s.items.map((it: Any, i: number) => (
+            <li key={i}>
+              <button className={`stand-item ${it.urgent ? "urgent" : ""}`} onClick={() => go(it.view)}>
+                <span className="stand-dot" aria-hidden />
+                <span>{it.text}</span>
+              </button>
+            </li>
+          ))}
+          {s.more > 0 && <li className="muted small stand-more">and {s.more} more in your briefing</li>}
+        </ul>
+      ) : (
+        <p className="lead">Nothing needs you right now. Your calendar, tasks{s.gmail ? " and email" : ""} are clear.</p>
+      )}
+      {s?.notes?.length ? <p className="small muted">{s.notes.join(" ")}</p> : null}
+      <div className="row gap wrap stand-actions">
+        <button
+          className="btn small"
+          onClick={() => {
+            actions.setView("today");
+            actions.send("brief me");
+          }}
+        >
+          Full briefing
+        </button>
+        {!s?.gmail && s && (
+          <button className="btn small ghost" onClick={() => go("context")}>
+            Connect Gmail
+          </button>
+        )}
+      </div>
+      {s && <p className="tiny muted">From your calendar, tasks, commitments{s.gmail ? " and Gmail (read-only)" : ""}. No AI used for this summary.</p>}
+    </section>
+  );
+}
+
+// ---------- Today: commitments both ways ----------
+
+export function CommitmentsCard({ actions }: { actions: AppActions }) {
+  const { data, setData } = useHandling();
+  const [adding, setAdding] = useState(false);
+  const [form, setForm] = useState({ direction: "mine", what: "", who: "", due: "" });
+  const call = async (method: string, url: string, body?: unknown) => {
+    try {
+      setData(await api<Any>(method, url, body));
+    } catch (e) {
+      actions.toast({ text: (e as Error).message, tone: "error" });
+    }
+  };
+  if (!data) return null;
+  const open = data.commitments.filter((c: Any) => c.status === "open");
+  const mine = open.filter((c: Any) => c.direction === "mine");
+  const theirs = open.filter((c: Any) => c.direction === "theirs");
+  const row = (c: Any) => (
+    <li key={c.id} className="commit-row">
+      <span>
+        <strong>{c.direction === "mine" ? (c.who ? `To ${c.who}` : "You owe") : c.who || "Someone"}</strong> · {c.what}
+        {c.due && <span className={`tag ${c.due < data.today ? "warn" : "subtle"}`}>{dayWord(c.due, data.today)}</span>}
+      </span>
+      <span className="row gap">
+        <button className="btn small ghost" onClick={() => call("PATCH", `/api/commitments/${c.id}`, { status: "done" })} aria-label={`Mark done: ${c.what}`}>
+          Done
+        </button>
+        <button className="btn small ghost" onClick={() => call("PATCH", `/api/commitments/${c.id}`, { status: "dropped" })} aria-label={`Remove: ${c.what}`}>
+          Remove
+        </button>
+      </span>
+    </li>
+  );
+  return (
+    <div className="card commitments">
+      <div className="row between center-y">
+        <h3 className="h3">Commitments</h3>
+        {!adding && (
+          <button className="btn small ghost" onClick={() => setAdding(true)}>
+            + Add
+          </button>
+        )}
+      </div>
+      {!open.length && !adding && <p className="muted small">Nothing tracked. Tell Nikki “I promised Asha the headcount by Thursday” or “Ravi owes me the deck by Friday”.</p>}
+      {mine.length > 0 && (
+        <>
+          <p className="label small">What you owe</p>
+          <ul className="plain-list">{mine.map(row)}</ul>
+        </>
+      )}
+      {theirs.length > 0 && (
+        <>
+          <p className="label small">What others owe you</p>
+          <ul className="plain-list">{theirs.map(row)}</ul>
+        </>
+      )}
+      {adding && (
+        <form
+          className="commit-form"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            await call("POST", "/api/commitments", { direction: form.direction, what: form.what, who: form.who || undefined, due: form.due || null });
+            setAdding(false);
+            setForm({ direction: "mine", what: "", who: "", due: "" });
+          }}
+        >
+          <div className="chips" role="radiogroup" aria-label="Whose commitment">
+            <button type="button" role="radio" aria-checked={form.direction === "mine"} className={`chip ${form.direction === "mine" ? "on" : ""}`} onClick={() => setForm({ ...form, direction: "mine" })}>
+              I owe
+            </button>
+            <button type="button" role="radio" aria-checked={form.direction === "theirs"} className={`chip ${form.direction === "theirs" ? "on" : ""}`} onClick={() => setForm({ ...form, direction: "theirs" })}>
+              Someone owes me
+            </button>
+          </div>
+          <input placeholder={form.direction === "mine" ? "To whom (e.g. Asha)" : "Who (e.g. Ravi)"} value={form.who} onChange={(e) => setForm({ ...form, who: e.target.value })} aria-label="Who" />
+          <input placeholder="What (e.g. the signed contract)" value={form.what} onChange={(e) => setForm({ ...form, what: e.target.value })} aria-label="What" />
+          <input type="date" value={form.due} onChange={(e) => setForm({ ...form, due: e.target.value })} aria-label="Due date (optional)" />
+          <div className="row gap">
+            <button className="btn small primary" disabled={!form.what.trim()}>
+              Add
+            </button>
+            <button type="button" className="btn small ghost" onClick={() => setAdding(false)}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}
+
+// ---------- Context: what Nikki is handling ----------
+
+const KIND_LABEL: Record<string, string> = { briefing: "Scheduled briefing", follow_up: "Follow-up", meeting_prep: "Meeting prep" };
+
+export function HandlingList({ actions, stopped }: { actions: AppActions; stopped: boolean }) {
+  const { data, setData } = useHandling();
+  const call = async (method: string, url: string, body?: unknown, ok?: string) => {
+    try {
+      setData(await api<Any>(method, url, body));
+      if (ok) actions.toast({ text: ok });
+    } catch (e) {
+      actions.toast({ text: (e as Error).message, tone: "error" });
+    }
+  };
+  if (!data) return <p className="muted small">Loading…</p>;
+  const live = data.responsibilities.filter((r: Any) => r.status !== "done");
+  const ended = data.responsibilities.filter((r: Any) => r.status === "done");
+  const commits = data.commitments.filter((c: Any) => c.status === "open");
+  return (
+    <>
+      {stopped && <p className="small warn-text">Everything below is stopped until you press Resume.</p>}
+      {!live.length && !commits.length && !data.rules.length ? (
+        <p className="small">
+          Nothing yet. Ask Nikki in chat, for example: “brief me every weekday at 8”, “tell me when Asha replies”, “remind me if I haven't replied to this by Friday”,
+          “prepare me 30 minutes before each meeting” or “Ravi owes me the deck by Friday”. Nothing starts until you say yes.
+        </p>
+      ) : (
+        <ul className="plain-list handling-list">
+          {live.map((r: Any) => (
+            <li key={r.id} className="handling-row">
+              <div className="row between center-y gap wrap">
+                <span>
+                  <span className="label small">{KIND_LABEL[r.kind] ?? r.kind}</span>
+                  <span className={`tag ${r.status === "active" && !stopped ? "" : "subtle"}`}>{r.status === "paused" ? "Paused" : stopped ? "Stopped" : "On"}</span>
+                </span>
+                <span className="row gap">
+                  <button className="btn small ghost" onClick={() => call("POST", `/api/handling/${r.id}`, { action: r.status === "paused" ? "resume" : "pause" }, r.status === "paused" ? "Resumed." : "Paused.")}>
+                    {r.status === "paused" ? "Resume" : "Pause"}
+                  </button>
+                  <button className="btn small ghost" onClick={() => call("POST", `/api/handling/${r.id}`, { action: "remove" }, "Stopped and removed.")}>
+                    Remove
+                  </button>
+                </span>
+              </div>
+              <p className="small">{r.plain}</p>
+              <p className="tiny muted">{r.lastRunAt ? `Last: ${r.lastResult ?? "ran"}` : "Hasn't run yet"}</p>
+            </li>
+          ))}
+          {commits.length > 0 && (
+            <li className="handling-row">
+              <span className="label small">Commitments</span>
+              <p className="small">
+                {commits.length} open ({commits.filter((c: Any) => c.direction === "mine").length} you owe, {commits.filter((c: Any) => c.direction === "theirs").length} owed to you). Listed on Today and in
+                briefings; you're told once if one passes its date.
+              </p>
+            </li>
+          )}
+          {data.rules.map((r: Any) => (
+            <li key={r.id} className="handling-row">
+              <div className="row between center-y gap wrap">
+                <span className="label small">Notification rule</span>
+                <button className="btn small ghost" onClick={() => call("DELETE", `/api/handling/rules/${r.id}`, undefined, "Rule removed.")}>
+                  Remove
+                </button>
+              </div>
+              <p className="small">{r.text}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+      {ended.length > 0 && (
+        <p className="tiny muted">
+          Recently finished: {ended.slice(0, 3).map((r: Any) => `${r.title} (${r.lastResult ?? "done"})`).join("; ")}
+        </p>
+      )}
+    </>
+  );
+}

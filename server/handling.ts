@@ -1,0 +1,526 @@
+import { addMessage, clockIso, getProfile, getSetting, newId, recentMessages, setSetting, type DB } from "./db.js";
+import { UserFacingError } from "./errors.js";
+import { addDays, currentInstant, localNow, weekdayOf } from "./time.js";
+import { logActivity } from "./system/activity.js";
+import { controls } from "./system/controls.js";
+import { BudgetError, releaseReservation, reserve } from "./system/budget.js";
+import { getPrefs, notify, notifyTz, savePrefs } from "./system/notifications.js";
+import { registerJobHandler, upsertJob } from "./system/jobs.js";
+import { dayBriefingAnswer, meetingPrepAnswer } from "./briefing.js";
+import { addCommitment, commitmentLine, listCommitments, setCommitmentStatus, type Commitment, type Direction } from "./commitments.js";
+import { accountName, usableAccounts } from "./google/accounts.js";
+import { eventsBetween } from "./google/calendarSync.js";
+import { searchEmail } from "./google/gmail.js";
+import { ask } from "./google/understand.js";
+import { shownEmails } from "./google/chat.js";
+
+/**
+ * What Nikki is handling for you (Release 2). One assistant, a few kinds of ongoing work, each set up in
+ * conversation and started only after you confirm:
+ * - "briefing": a briefing on the days and at the time you choose (on-demand briefings always work too);
+ * - "follow_up": tell you when someone replies, or remind you if you haven't replied by a date;
+ * - "meeting_prep": prepare you shortly before meetings that have other guests.
+ * Plus commitments both ways (commitments.ts) and notification rules ("no routine notifications on Sundays").
+ *
+ * Safety: nothing runs while "Stop all" is on; nothing is ever sent, changed or deleted in Gmail or Calendar (all
+ * look-ups are read-only); background AI goes through the same budget reservation as agents, so it stops at the
+ * $0.25 daily background limit and the monthly budget. Checks for replies are plain Gmail searches (no AI, no cost).
+ */
+
+export type Kind = "briefing" | "follow_up" | "meeting_prep";
+export interface BriefingConfig {
+  time: string;
+  days: number[];
+}
+export interface FollowUpConfig {
+  mode: "their_reply" | "my_reply";
+  person: string;
+  email?: string | null;
+  accountId?: string | null;
+  threadId?: string | null;
+  subject?: string | null;
+  by?: string | null;
+  since: string;
+}
+export interface PrepConfig {
+  minutesBefore: number;
+}
+export interface Responsibility {
+  id: string;
+  kind: Kind;
+  title: string;
+  config: BriefingConfig | FollowUpConfig | PrepConfig;
+  status: "active" | "paused" | "done";
+  until: string | null;
+  createdAt: string;
+  lastRunAt: string | null;
+  lastResult: string | null;
+  runs: number;
+  doneAt: string | null;
+}
+
+type Row = { id: string; kind: Kind; title: string; config: string; status: Responsibility["status"]; until: string | null; created_at: string; last_run_at: string | null; last_result: string | null; runs: number; done_at: string | null };
+const toR = (r: Row): Responsibility => ({ id: r.id, kind: r.kind, title: r.title, config: JSON.parse(r.config), status: r.status, until: r.until, createdAt: r.created_at, lastRunAt: r.last_run_at, lastResult: r.last_result, runs: r.runs, doneAt: r.done_at });
+
+const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const ISO = /^\d{4}-\d{2}-\d{2}$/;
+/** Rough AI cost of one background briefing or meeting prep (Opus, cached instructions), held before the call. */
+export const BACKGROUND_ESTIMATE_USD = 0.08;
+
+export const h12 = (t: string) => {
+  const [h, m] = t.split(":").map(Number);
+  return `${((h + 11) % 12) + 1}${m ? `:${String(m).padStart(2, "0")}` : ""} ${h < 12 ? "AM" : "PM"}`;
+};
+export function daysText(days: number[]): string {
+  const d = [...new Set(days)].sort();
+  if (d.length === 7) return "every day";
+  if (d.join() === "1,2,3,4,5") return "every weekday";
+  if (d.join() === "0,6") return "at weekends";
+  return `every ${d.map((x) => DAY_NAMES[x]).join(", ").replace(/, ([^,]*)$/, " and $1")}`;
+}
+const dayLabel = (d: string, today: string) => (d === today ? "today" : d === addDays(today, 1) ? "tomorrow" : `${weekdayOf(d)} ${Number(d.slice(8))}`);
+
+// ---------- storage ----------
+
+export function listResponsibilities(db: DB, o: { includeDone?: boolean } = {}): Responsibility[] {
+  const rows = db.prepare(`SELECT * FROM responsibilities ${o.includeDone ? "" : "WHERE status != 'done'"} ORDER BY status = 'paused', created_at`).all() as Row[];
+  return rows.map(toR);
+}
+export const getResponsibility = (db: DB, id: string) => {
+  const r = db.prepare("SELECT * FROM responsibilities WHERE id = ?").get(id) as Row | undefined;
+  return r ? toR(r) : null;
+};
+
+export function addResponsibility(db: DB, r: { kind: Kind; title: string; config: Responsibility["config"]; until?: string | null }): Responsibility {
+  validateConfig(r.kind, r.config);
+  if (r.kind !== "follow_up") {
+    // One scheduled briefing per time, one meeting-prep setting: a second one replaces the first.
+    const same = listResponsibilities(db).filter((x) => x.kind === r.kind && (r.kind === "meeting_prep" || (x.config as BriefingConfig).time === (r.config as BriefingConfig).time));
+    for (const x of same) db.prepare("UPDATE responsibilities SET status = 'done', done_at = ?, last_result = 'Replaced by a newer setting', updated_at = ? WHERE id = ?").run(clockIso(), clockIso(), x.id);
+  }
+  const id = newId("rsp");
+  const now = clockIso();
+  db.prepare("INSERT INTO responsibilities (id, kind, title, config, status, until, created_at, updated_at) VALUES (?, ?, ?, ?, 'active', ?, ?, ?)").run(id, r.kind, r.title.slice(0, 160), JSON.stringify(r.config), r.until && ISO.test(r.until) ? r.until : null, now, now);
+  logActivity(db, "user", "responsibility.started", id, { kind: r.kind });
+  return getResponsibility(db, id)!;
+}
+
+function validateConfig(kind: Kind, c: Responsibility["config"]) {
+  if (kind === "briefing") {
+    const b = c as BriefingConfig;
+    if (!HM.test(b.time) || !Array.isArray(b.days) || !b.days.length || b.days.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) throw new UserFacingError("A scheduled briefing needs a time and at least one day.", 400, "handling_invalid");
+  } else if (kind === "follow_up") {
+    const f = c as FollowUpConfig;
+    if (!f.person?.trim() && !f.email) throw new UserFacingError("Say whose reply to watch for.", 400, "handling_invalid");
+    if (f.mode === "my_reply" && !(f.by && ISO.test(f.by))) throw new UserFacingError("Say by when you want to have replied.", 400, "handling_invalid");
+  } else if (kind === "meeting_prep") {
+    const p = c as PrepConfig;
+    if (!(p.minutesBefore >= 10 && p.minutesBefore <= 240)) throw new UserFacingError("Meeting prep can run between 10 minutes and 4 hours before.", 400, "handling_invalid");
+  }
+}
+
+export function changeResponsibility(db: DB, id: string, action: "pause" | "resume" | "remove"): Responsibility {
+  const r = getResponsibility(db, id);
+  if (!r) throw new UserFacingError("That no longer exists.", 404, "handling_missing");
+  const status = action === "pause" ? "paused" : action === "resume" ? "active" : "done";
+  db.prepare("UPDATE responsibilities SET status = ?, done_at = ?, last_result = COALESCE(?, last_result), updated_at = ? WHERE id = ?").run(status, status === "done" ? clockIso() : null, action === "remove" ? "Stopped by you" : null, clockIso(), id);
+  logActivity(db, "user", `responsibility.${action === "remove" ? "stopped" : action === "pause" ? "paused" : "resumed"}`, id, {});
+  return getResponsibility(db, id)!;
+}
+
+function finish(db: DB, id: string, result: string) {
+  db.prepare("UPDATE responsibilities SET status = 'done', done_at = ?, last_result = ?, updated_at = ? WHERE id = ?").run(clockIso(), result.slice(0, 200), clockIso(), id);
+}
+function ran(db: DB, id: string, result: string) {
+  db.prepare("UPDATE responsibilities SET last_run_at = ?, last_result = ?, runs = runs + 1, updated_at = ? WHERE id = ?").run(clockIso(), result.slice(0, 200), clockIso(), id);
+}
+
+/** A plain description: "A briefing every weekday at 8 AM" / "Tell you when Asha replies". */
+export function describe(kind: Kind, c: Responsibility["config"], until: string | null, today: string): string {
+  let s: string;
+  if (kind === "briefing") s = `A briefing ${daysText((c as BriefingConfig).days)} at ${h12((c as BriefingConfig).time)}, sent to your phone`;
+  else if (kind === "meeting_prep") s = `Prepare you ${(c as PrepConfig).minutesBefore} minutes before meetings that have other guests`;
+  else {
+    const f = c as FollowUpConfig;
+    s =
+      f.mode === "their_reply"
+        ? `Tell you when ${f.person || f.email} replies${f.subject ? ` about “${f.subject}”` : ""}${f.by ? `, and if there's no reply by ${dayLabel(f.by, today)}` : ""}`
+        : `Remind you on ${dayLabel(f.by!, today)} if you haven't replied to ${f.person || f.email}${f.subject ? ` about “${f.subject}”` : ""}`;
+  }
+  return until ? `${s}, until ${dayLabel(until, today)}` : s;
+}
+
+// ---------- understanding a request in chat ----------
+
+/** Messages that set up, change or ask about ongoing work. Checked before anything else in chat. */
+export const HANDLING =
+  /\b(?:every|each)\s+(?:day|morning|evening|weekday|week ?day|working day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri)\b|\bon weekdays\b|\b(?:daily|weekday|scheduled)\s+briefings?\b|\b(?:tell|let) me know (?:when|if|once)\b|\btell me when\b|\bnotify me (?:when|if|once|immediately|right away|straight away|about)\b|\balert me (?:when|if)\b|\bremind me if\b|\bif i (?:haven'?t|have not|don'?t) (?:replied|responded|answered)\b|\bowes? me\b|\bi (?:promised|owe|committed)\b|\b(?:no|don'?t send(?: me)?|stop|pause|mute)\s+(?:any\s+)?(?:routine\s+)?(?:notifications|alerts|pings)\b|\bleave me alone on\b|\b(?:pause|resume|restart|stop|cancel|remove|turn off|switch off|delete)\s+(?:the |my |that |watching )?[\w\s'-]{0,30}?(?:briefing|watch|follow.?up|prep|commitment|rule)s?\b|\bstop watching\b|\bwhat (?:are|is) (?:you|nikki) (?:handling|watching|tracking|keeping an eye on|doing for me)\b|\b(?:before|ahead of) (?:each|every|my) meetings?\b/i;
+const LIST = /\bwhat (?:are|is) (?:you|nikki) (?:handling|watching|tracking|keeping an eye on|doing for me)\b|\b(?:show|list) (?:me )?(?:what you'?re handling|my (?:responsibilities|commitments|follow.?ups))\b/i;
+
+export type Proposal =
+  | { type: "responsibility"; kind: Kind; config: Responsibility["config"]; until: string | null; text: string }
+  | { type: "commitment"; direction: Direction; what: string; who: string; due: string | null; text: string }
+  | { type: "rule"; rule: "quiet_day" | "important_now"; day?: number; until: string | null; text: string };
+
+export type HandlingReply =
+  | { kind: "propose"; proposal: Proposal; question: string }
+  | { kind: "done"; text: string }
+  | { kind: "none" };
+
+const SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["intent", "time", "days", "person", "what", "due", "until", "minutesBefore", "target", "useLastEmail"],
+  properties: {
+    intent: { type: "string", enum: ["briefing_schedule", "watch_reply", "reply_reminder", "meeting_prep", "commitment_mine", "commitment_theirs", "quiet_day", "important_now", "pause", "resume", "remove", "list", "other"] },
+    time: { type: "string" },
+    days: { type: "array", items: { type: "integer" } },
+    person: { type: "string" },
+    what: { type: "string" },
+    due: { type: "string" },
+    until: { type: "string" },
+    minutesBefore: { type: "integer" },
+    target: { type: "string" },
+    useLastEmail: { type: "boolean" },
+  },
+};
+
+/** Works out what the user wants set up or changed. The AI reads the words; code checks every value. */
+export async function understandHandling(db: DB, text: string, tz: string): Promise<HandlingReply> {
+  const now = localNow(tz);
+  if (LIST.test(text)) return { kind: "done", text: handlingSummary(db, now.date) };
+  const items = listResponsibilities(db);
+  const commits = listCommitments(db);
+  const shown = shownEmails(db).slice(0, 3);
+  const name = getProfile(db).name || "the user";
+  const system = `You set up ongoing help for ${name}. Today is ${weekdayOf(now.date)} ${now.date}, ${now.time}. Return one item:
+"intent":
+- "briefing_schedule": a briefing at a time on certain days ("brief me every weekday at 8"). "time" HH:MM 24h; "days" 0=Sunday..6=Saturday (weekdays = [1,2,3,4,5], every day = [0..6]).
+- "watch_reply": tell ${name} when someone replies ("tell me when Asha replies"). "person" = their name or email; "due" = YYYY-MM-DD if they also want to know if there's no reply by then, else "".
+- "reply_reminder": remind ${name} if ${name} hasn't replied to an email by a date ("remind me if I haven't replied to this by Friday"). "due" = YYYY-MM-DD; "person" = whose email; "useLastEmail" = true if it refers to "this"/"that email".
+- "meeting_prep": prepare ${name} before meetings ("prepare me 30 minutes before each meeting"). "minutesBefore" (default 30).
+- "commitment_mine": ${name} owes someone something ("I promised Asha the headcount by Thursday"). "person" = who, "what" = the thing (short, no name, no date), "due" YYYY-MM-DD or "".
+- "commitment_theirs": someone owes ${name} something ("Ravi owes me the deck by Friday"). Same fields.
+- "quiet_day": no routine notifications on a day ("no routine notifications on Sundays"). "days" = that day.
+- "important_now": important things should notify straight away, even in quiet hours.
+- "pause" / "resume" / "remove": change something already set up; "target" = the words naming it.
+- "list": asks what Nikki is handling.
+- "other": anything else (a one-off reminder like "remind me tomorrow at 9" is "other").
+"until" = YYYY-MM-DD if it's temporary ("this week", "until Friday"), else "". Resolve relative dates from today. Unused fields: "" or 0 or [] or false.`;
+  const user = `Already set up:\n${items.map((r) => `- ${r.title}${r.status === "paused" ? " (paused)" : ""}`).join("\n") || "- nothing"}\nOpen commitments:\n${commits.map((c) => `- ${commitmentLine(c, now.date)}`).join("\n") || "- none"}\n\nMessage: ${text.slice(0, 400)}`;
+  let o: Record<string, unknown>;
+  try {
+    o = await ask(db, "handling", system, user, SCHEMA);
+  } catch (e) {
+    return { kind: "done", text: `I couldn't set that up just now: ${e instanceof UserFacingError ? e.message : "the AI didn't answer"}. You can try again, or ask me for a reminder instead.` };
+  }
+  const str = (v: unknown, n = 120) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, n) : "");
+  const date = (v: unknown) => (typeof v === "string" && ISO.test(v) && v >= now.date ? v : null);
+  const until = date(o.until);
+  const days = Array.isArray(o.days) ? [...new Set(o.days.filter((d) => Number.isInteger(d) && (d as number) >= 0 && (d as number) <= 6) as number[])] : [];
+  const person = str(o.person, 80);
+  const intent = String(o.intent);
+
+  if (intent === "briefing_schedule") {
+    const time = str(o.time, 5);
+    if (!HM.test(time)) return { kind: "done", text: "What time would you like the briefing? For example “every weekday at 8 AM”." };
+    const config: BriefingConfig = { time, days: days.length ? days : [1, 2, 3, 4, 5] };
+    const text2 = describe("briefing", config, until, now.date);
+    return { kind: "propose", proposal: { type: "responsibility", kind: "briefing", config, until, text: text2 }, question: `${text2}? Each one checks your calendars, tasks, commitments and Gmail (read-only) and costs about $0.04–0.06 of AI, within your $0.25 daily limit for background work. You can still ask for a briefing any time.` };
+  }
+  if (intent === "watch_reply") {
+    if (!person) return { kind: "done", text: "Whose reply should I watch for?" };
+    const config: FollowUpConfig = { mode: "their_reply", person, by: date(o.due), since: clockIso() };
+    const text2 = describe("follow_up", config, until, now.date);
+    return { kind: "propose", proposal: { type: "responsibility", kind: "follow_up", config, until, text: text2 }, question: `${text2}? I'll check your Gmail every 30 minutes (read-only, no AI, no cost) and tell you once.` };
+  }
+  if (intent === "reply_reminder") {
+    const by = date(o.due);
+    if (!by) return { kind: "done", text: "By when do you want to have replied? For example “by Friday”." };
+    const last = o.useLastEmail || !person ? shown[0] : shown.find((e) => (e.sender ?? "").toLowerCase().includes(person.toLowerCase())) ?? null;
+    if (!last && !person) return { kind: "done", text: "Which email do you mean? Open it or ask me about it first, then say “remind me if I haven't replied by Friday”." };
+    const config: FollowUpConfig = { mode: "my_reply", person: last ? (last.sender ?? "").replace(/<[^>]*>/, "").trim() || person : person, email: last?.senderEmail ?? null, accountId: last?.accountId ?? null, threadId: last?.threadId ?? null, subject: last?.subject ?? null, by, since: clockIso() };
+    const text2 = describe("follow_up", config, until, now.date);
+    return { kind: "propose", proposal: { type: "responsibility", kind: "follow_up", config, until, text: text2 }, question: `${text2}? On that morning I'll check your sent mail (read-only, no cost) and remind you only if you haven't replied.` };
+  }
+  if (intent === "meeting_prep") {
+    const minutes = Math.min(240, Math.max(10, Number(o.minutesBefore) || 30));
+    const config: PrepConfig = { minutesBefore: minutes };
+    const text2 = describe("meeting_prep", config, until, now.date);
+    return { kind: "propose", proposal: { type: "responsibility", kind: "meeting_prep", config, until, text: text2 }, question: `${text2}? Each prep reads the guest list and related email (read-only) and costs about $0.03–0.05 of AI, within your $0.25 daily limit. Meetings with no other guests are skipped.` };
+  }
+  if (intent === "commitment_mine" || intent === "commitment_theirs") {
+    const what = str(o.what, 200);
+    if (!what) return { kind: "done", text: "What is the commitment? For example “I promised Asha the headcount by Thursday”." };
+    const direction: Direction = intent === "commitment_mine" ? "mine" : "theirs";
+    const due = date(o.due);
+    const line = commitmentLine({ direction, what, who: person, due } as Commitment, now.date);
+    return { kind: "propose", proposal: { type: "commitment", direction, what, who: person, due, text: line }, question: `Track this? ${line}. It'll be in your briefings${due ? `, and I'll tell you once if it's still open after ${dayLabel(due, now.date)}` : ""}. Nobody else is contacted.` };
+  }
+  if (intent === "quiet_day") {
+    if (days.length !== 1) return { kind: "done", text: "Which day should be quiet? For example “no routine notifications on Sundays”." };
+    const text2 = `No routine notifications on ${DAY_NAMES[days[0]]}s${until ? ` until ${dayLabel(until, now.date)}` : ""}`;
+    return { kind: "propose", proposal: { type: "rule", rule: "quiet_day", day: days[0], until, text: text2 }, question: `${text2}? Routine items wait until Monday's first briefing or the next morning. Your own reminders, important items and security alerts still come through.` };
+  }
+  if (intent === "important_now") {
+    const text2 = `Important items reach you straight away, even in quiet hours${until ? `, until ${dayLabel(until, now.date)}` : ""}`;
+    return { kind: "propose", proposal: { type: "rule", rule: "important_now", until, text: text2 }, question: `${text2}? “Important” means a reply from someone you marked important, an urgent alert, a commitment or deadline that's overdue, or a meeting starting soon. Routine items still wait.` };
+  }
+  if (intent === "pause" || intent === "resume" || intent === "remove") {
+    const target = str(o.target, 80).toLowerCase();
+    const words = target.split(/\W+/).filter((w) => w.length > 2 && !["the", "my", "that", "this", "watching", "please"].includes(w));
+    const score = (t: string) => words.filter((w) => t.toLowerCase().includes(w)).length;
+    const pool = items.filter((r) => (intent === "resume" ? r.status === "paused" : r.status === "active" || intent === "remove"));
+    const best = pool.map((r) => ({ r, n: score(r.title) })).sort((a, b) => b.n - a.n)[0];
+    const pick = best && (best.n > 0 || pool.length === 1) ? best.r : null;
+    if (pick) {
+      changeResponsibility(db, pick.id, intent);
+      return { kind: "done", text: `${intent === "pause" ? "Paused" : intent === "resume" ? "Resumed" : "Stopped"}: ${pick.title}.${intent === "pause" ? " Say “resume it” when you want it back." : ""} You can see everything under Context → What Nikki is handling.` };
+    }
+    if (intent === "remove") {
+      const c = commits.map((x) => ({ x, n: score(`${x.what} ${x.who}`) })).sort((a, b) => b.n - a.n)[0];
+      if (c && c.n > 0) {
+        setCommitmentStatus(db, c.x.id, "dropped");
+        return { kind: "done", text: `Removed: ${commitmentLine(c.x, now.date)}.` };
+      }
+      const prefs = getPrefs(db);
+      const rule = prefs.rules.find((r) => score(r.text) > 0);
+      if (rule) {
+        removeRule(db, rule.id);
+        return { kind: "done", text: `Removed the rule: ${rule.text}.` };
+      }
+    }
+    return { kind: "done", text: items.length ? `I couldn't tell which one you mean. ${handlingSummary(db, now.date)}` : "There's nothing set up to change yet." };
+  }
+  if (intent === "list") return { kind: "done", text: handlingSummary(db, now.date) };
+  return { kind: "none" };
+}
+
+/** Applies a proposal after the user says yes. */
+export function applyProposal(db: DB, p: Proposal): string {
+  if (p.type === "responsibility") {
+    const r = addResponsibility(db, { kind: p.kind, title: p.text, config: p.config, until: p.until });
+    return `Done. ${r.title}. You can pause or stop it any time: just tell me, or use Context → What Nikki is handling.`;
+  }
+  if (p.type === "commitment") {
+    addCommitment(db, { direction: p.direction, what: p.what, who: p.who, due: p.due, source: "chat" });
+    return `Tracking it: ${p.text}. You'll see it on Today and in your briefings.`;
+  }
+  const prefs = getPrefs(db);
+  if (p.rule === "quiet_day" && p.day !== undefined) {
+    prefs.quietDays = [...new Set([...prefs.quietDays, p.day])];
+    prefs.rules = [...prefs.rules.filter((r) => r.id !== `quietday-${p.day}`), { id: `quietday-${p.day}`, text: p.text, until: p.until }];
+  } else if (p.rule === "important_now") {
+    prefs.importantNow = true;
+    prefs.rules = [...prefs.rules.filter((r) => r.id !== "important-now"), { id: "important-now", text: p.text, until: p.until }];
+  }
+  savePrefs(db, prefs);
+  logActivity(db, "user", "notifications.rule_added", p.rule, {});
+  return `Saved: ${p.text}. You'll find it under Context → Reminders & notifications, where you can remove it.`;
+}
+
+export function removeRule(db: DB, id: string) {
+  const prefs = getPrefs(db);
+  prefs.rules = prefs.rules.filter((r) => r.id !== id);
+  if (id.startsWith("quietday-")) prefs.quietDays = prefs.quietDays.filter((d) => `quietday-${d}` !== id);
+  if (id === "important-now") prefs.importantNow = false;
+  savePrefs(db, prefs);
+  logActivity(db, "user", "notifications.rule_removed", id, {});
+}
+
+export function handlingSummary(db: DB, today: string): string {
+  const items = listResponsibilities(db);
+  const commits = listCommitments(db);
+  const rules = getPrefs(db).rules;
+  if (!items.length && !commits.length && !rules.length) return "I'm not handling anything in the background yet. You can ask me things like “brief me every weekday at 8”, “tell me when Asha replies” or “Ravi owes me the deck by Friday”.";
+  const parts: string[] = [];
+  if (items.length) parts.push(`What I'm handling:\n${items.map((r) => `• ${r.title}${r.status === "paused" ? " (paused)" : ""}`).join("\n")}`);
+  if (commits.length) parts.push(`Commitments I'm tracking:\n${commits.slice(0, 8).map((c) => `• ${commitmentLine(c, today)}`).join("\n")}`);
+  if (rules.length) parts.push(`Notification rules:\n${rules.map((r) => `• ${r.text}`).join("\n")}`);
+  return `${parts.join("\n\n")}\n\nSay “pause the briefing”, “stop watching Asha” or “resume it” to change any of these.`;
+}
+
+// ---------- running ----------
+
+const CHAT_LINK = "/?view=today&pane=nikki";
+
+/** Runs background AI within the budget: held first (stops at the daily or monthly limit), then settled. */
+async function withBudget<T>(db: DB, workflow: string, fn: () => Promise<T>): Promise<T | { budget: string }> {
+  let rid: string | null = null;
+  try {
+    rid = reserve(db, workflow, null, BACKGROUND_ESTIMATE_USD);
+  } catch (e) {
+    if (e instanceof BudgetError) return { budget: e.message };
+    throw e;
+  }
+  try {
+    return await fn();
+  } finally {
+    releaseReservation(db, rid);
+  }
+}
+
+async function runBriefing(db: DB, r: Responsibility, tz: string) {
+  const c = r.config as BriefingConfig;
+  const now = localNow(tz);
+  const weekday = new Date(`${now.date}T12:00:00Z`).getUTCDay();
+  if (!c.days.includes(weekday) || now.time < c.time) return;
+  // Catch up for up to 3 hours (a restart), never a stale morning briefing in the evening.
+  const [h, m] = c.time.split(":").map(Number);
+  if (h * 60 + m + 180 < Number(now.time.slice(0, 2)) * 60 + Number(now.time.slice(3))) return;
+  if (r.lastRunAt && localNow(tz, new Date(r.lastRunAt)).date === now.date) return;
+  ran(db, r.id, "Running…");
+  const out = await withBudget(db, "briefing", () => dayBriefingAnswer(db, tz, undefined, { scheduled: h12(c.time) }));
+  if ("budget" in out) {
+    ran(db, r.id, `Skipped: ${out.budget}`);
+    await notify(db, { category: "budget", priority: "normal", title: "Briefing skipped", body: `${out.budget} Ask “brief me” when you want one.`, link: "/?view=context#ai-usage", dedupeKey: `briefing-budget-${now.date}` });
+    return;
+  }
+  addMessage(db, { role: "assistant", text: out.text, meta: { kind: "chat", ...out.meta, scheduled: r.id } as never });
+  const first = out.text.split("\n").map((l) => l.trim()).filter((l) => l && !/^Your .* briefing\.$/.test(l))[0] ?? "Your briefing is ready.";
+  await notify(db, { category: "briefing", priority: "normal", title: `Your ${h12(c.time)} briefing`, body: first.slice(0, 180), sensitive: true, link: CHAT_LINK, dedupeKey: `briefing-${r.id}-${now.date}` });
+  ran(db, r.id, out.usedAi ? "Sent" : "Sent as plain facts (AI unavailable)");
+}
+
+/** Every 30 minutes at most: a plain Gmail search, no AI. */
+const due30 = (r: Responsibility) => !r.lastRunAt || currentInstant().getTime() - Date.parse(r.lastRunAt) >= 29 * 60_000;
+const epoch = (iso: string) => Math.floor(Date.parse(iso) / 1000);
+
+async function runFollowUp(db: DB, r: Responsibility, tz: string) {
+  const f = r.config as FollowUpConfig;
+  const now = localNow(tz);
+  const accounts = usableAccounts(db, "gmail").filter((a) => !f.accountId || a.id === f.accountId);
+  if (!accounts.length) {
+    ran(db, r.id, "Waiting: Gmail isn't connected");
+    return;
+  }
+  if (f.mode === "their_reply") {
+    if (!due30(r)) return;
+    const who = f.email || (/[\s"]/.test(f.person) ? `"${f.person}"` : f.person);
+    let hit: { subject: string; account: string; link?: string | null } | null = null;
+    for (const a of accounts) {
+      try {
+        const t = (await searchEmail(db, { accountId: a.id, query: `from:(${who}) after:${epoch(f.since)}`, limit: 3, fresh: true })).threads[0];
+        if (t) {
+          hit = { subject: t.subject, account: accountName(a), link: t.link };
+          break;
+        }
+      } catch {
+        /* checked again next time */
+      }
+    }
+    if (hit) {
+      await notify(db, { category: "follow_up", priority: "high", title: `${f.person} replied`, body: `“${hit.subject}” · ${hit.account}`, sensitive: true, link: "/?view=email", dedupeKey: `followup-${r.id}` });
+      finish(db, r.id, `${f.person} replied (“${hit.subject.slice(0, 60)}”)`);
+      return;
+    }
+    if (f.by && now.date > f.by) {
+      await notify(db, { category: "follow_up", priority: "normal", title: `No reply from ${f.person} yet`, body: `You asked me to watch for it until ${dayLabel(f.by, now.date)}. Want to send a nudge? Ask me to draft one.`, link: CHAT_LINK, dedupeKey: `followup-late-${r.id}` });
+      finish(db, r.id, `No reply by ${f.by}`);
+      return;
+    }
+    ran(db, r.id, "No reply yet");
+    if (r.until && now.date > r.until) finish(db, r.id, "Ended (it was temporary)");
+    return;
+  }
+  // my_reply: on the date, from 9 AM, check your sent mail once.
+  if (!f.by || now.date < f.by || (now.date === f.by && now.time < "09:00")) return;
+  let replied = false;
+  for (const a of accounts) {
+    try {
+      const to = f.email ? ` to:${f.email}` : ` "${f.person}"`;
+      const t = (await searchEmail(db, { accountId: a.id, query: `in:sent after:${epoch(f.since)}${to}`, limit: 2, fresh: true })).threads;
+      if (t.length) replied = true;
+    } catch {
+      /* treated as not known: reminded, which is the safe side */
+    }
+  }
+  if (!replied) await notify(db, { category: "follow_up", priority: "high", title: `You haven't replied to ${f.person} yet`, body: f.subject ? `“${f.subject}”. You wanted to reply by ${dayLabel(f.by, now.date)}.` : `You wanted to reply by ${dayLabel(f.by, now.date)}.`, sensitive: true, link: CHAT_LINK, dedupeKey: `myreply-${r.id}` });
+  finish(db, r.id, replied ? "You replied in time" : "Reminded you");
+}
+
+async function runMeetingPrep(db: DB, r: Responsibility, tz: string) {
+  const c = r.config as PrepConfig;
+  const now = localNow(tz);
+  const nowMin = Number(now.time.slice(0, 2)) * 60 + Number(now.time.slice(3));
+  const soon = eventsBetween(db, now.date, now.date).timed.filter((m) => m.accountId && (() => {
+    const s = Number(m.start.slice(0, 2)) * 60 + Number(m.start.slice(3));
+    return s > nowMin && s - nowMin <= c.minutesBefore;
+  })());
+  for (const m of soon) {
+    const key = `prep_done_${m.id}_${m.date}`;
+    if (getSetting(db, key)) continue;
+    setSetting(db, key, clockIso());
+    const out = await withBudget(db, "briefing", () => meetingPrepAnswer(db, tz, m.title, m.date, { meetingId: m.id, onlyWithGuests: true }));
+    if (out && "budget" in out) {
+      ran(db, r.id, `Skipped ${m.title}: ${out.budget}`);
+      continue;
+    }
+    if (!out) {
+      ran(db, r.id, `Skipped ${m.title} (no other guests)`);
+      continue;
+    }
+    addMessage(db, { role: "assistant", text: `Ready for ${m.title} at ${h12(m.start)}.\n\n${out.text}`, meta: { kind: "chat", ...out.meta, scheduled: r.id } as never });
+    await notify(db, { category: "briefing", priority: "high", title: `Ready for ${m.title}`, body: `Starts at ${h12(m.start)}. Your prep notes are in Nikki.`, sensitive: true, link: CHAT_LINK, dedupeKey: `prep-${m.id}-${m.date}` });
+    ran(db, r.id, `Prepared ${m.title}`);
+  }
+}
+
+/** Once per commitment: tell you when one passes its date while still open. */
+async function remindCommitments(db: DB, tz: string) {
+  const today = localNow(tz).date;
+  for (const c of listCommitments(db)) {
+    if (!c.due || c.due >= today) continue;
+    const mine = c.direction === "mine";
+    await notify(db, {
+      category: mine ? "important" : "follow_up",
+      priority: mine ? "high" : "normal",
+      title: mine ? `Still open: ${c.what}` : `${c.who || "Someone"} hasn't delivered yet`,
+      body: `${commitmentLine(c, today)}. Mark it done on Today, or ask me to draft a ${mine ? "note" : "nudge"}.`,
+      sensitive: true,
+      link: "/?view=today",
+      dedupeKey: `commitment-overdue-${c.id}`,
+    });
+  }
+}
+
+let running = false;
+/** The 5-minute check. Does nothing while "Stop all" is on. */
+export async function runHandling(db: DB): Promise<void> {
+  if (running) return;
+  if (controls(db).agentsPaused) return;
+  running = true;
+  try {
+    const tz = notifyTz(db);
+    const today = localNow(tz).date;
+    for (const r of listResponsibilities(db)) {
+      if (r.status !== "active") continue;
+      if (r.until && today > r.until) {
+        finish(db, r.id, "Ended (it was temporary)");
+        continue;
+      }
+      try {
+        if (r.kind === "briefing") await runBriefing(db, r, tz);
+        else if (r.kind === "follow_up") await runFollowUp(db, r, tz);
+        else if (r.kind === "meeting_prep") await runMeetingPrep(db, r, tz);
+      } catch (e) {
+        ran(db, r.id, `Didn't work this time: ${(e as Error).message.slice(0, 120)}`);
+      }
+    }
+    await remindCommitments(db, tz);
+  } finally {
+    running = false;
+  }
+}
+
+export function registerHandling(db: DB) {
+  registerJobHandler("handling.tick", (d) => runHandling(d));
+  upsertJob(db, { id: "system.handling", kind: "handling.tick", name: "What Nikki is handling", schedule: { type: "interval", minutes: 5 }, system: true, catchUp: "skip", maxAttempts: 1 });
+}
+
+/** The latest Nikki message offered something to set up: "yes" applies it. */
+export function pendingProposal(db: DB): Proposal | null {
+  const last = recentMessages(db, 2).filter((m) => m.role === "assistant").at(-1);
+  return ((last?.meta as { handlingProposal?: Proposal } | undefined)?.handlingProposal ?? null) as Proposal | null;
+}

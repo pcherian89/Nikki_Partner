@@ -4572,3 +4572,39 @@ button.g-row { background: none; border: 0; color: inherit; font: inherit; text-
 .briefing-facts summary { cursor: pointer; }
 .briefing-section { margin-top: 8px; }
 .briefing-section .label { margin: 0 0 2px; text-transform: uppercase; letter-spacing: .04em; opacity: .75; }
+
+/* ---------- Release 2: Home "where things stand", commitments, what Nikki is handling ---------- */
+.tiny { font-size: 12px; line-height: 1.45; }
+.stand { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; max-width: 640px; }
+.stand-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.stand-item {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  color: var(--text);
+  font: inherit;
+  line-height: 1.4;
+  cursor: pointer;
+  min-height: 44px;
+  transition: border-color 0.15s, background 0.15s;
+}
+.stand-item:hover { border-color: var(--accent-line); }
+.stand-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; margin-top: 7px; background: var(--accent); }
+.stand-item.urgent .stand-dot { background: var(--warn); }
+.stand-skeleton { height: 44px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); opacity: 0.6; }
+.stand-more { padding-left: 4px; }
+.stand-actions { margin-top: 2px; }
+.commitments .label { margin: 10px 0 4px; }
+.commit-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; flex-wrap: wrap; }
+.commit-row .tag { margin-left: 6px; }
+.commit-form { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.handling-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.handling-row { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.handling-row p { margin: 4px 0 0; }
+.handling-row .label { margin-right: 8px; }
