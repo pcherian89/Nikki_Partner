@@ -306,7 +306,11 @@ export function GoogleApproval({ approval, onDone, forAction = false }: { approv
       <p className="small muted">
         {forAction
           ? "Your choice goes straight to Google. It covers only this one change, which you’ve already seen."
-          : "Your choice goes straight to Google. Either way Nikki can only read here: it can’t delete, label or mark email as read."}
+          : approval.product === "drive"
+            ? "Your choice goes straight to Google. Either way Nikki can only read here: it can’t change, share, move or delete any file."
+            : approval.product === "calendar"
+              ? "Your choice goes straight to Google. Either way Nikki can only read here: it can’t change your calendar without your separate yes."
+              : "Your choice goes straight to Google. Either way Nikki can only read here: it can’t delete, label or mark email as read."}
       </p>
     </div>
   );
