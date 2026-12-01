@@ -112,6 +112,7 @@ function DraftFiles({ id, initial, disabled, onChange, changed, body = "" }: { i
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<Any[] | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [ask, setAsk] = useState<Any | null>(null);
   const [busy, setBusy] = useState(false);
   const done = (d: Any) => {
     setFiles(d.attachments ?? []);
@@ -135,10 +136,12 @@ function DraftFiles({ id, initial, disabled, onChange, changed, body = "" }: { i
     if (!q.trim()) return;
     setBusy(true);
     setNote(null);
+    setAsk(null);
     try {
       const r = await api<Any>("GET", `/api/drive/search?q=${encodeURIComponent(q.trim())}`);
       setHits(r.hits);
       if (!r.searched.length) setNote("Nikki can't read Google Drive yet. Allow it under Context → Accounts (“Allow Drive”).");
+      else if (r.failures?.some((f: Any) => f.approval) && !r.hits.length) setAsk(r.failures.find((f: Any) => f.approval).approval);
       else if (r.failures?.length && r.failures.length >= r.searched.length) setNote(`Nikki couldn't search Google Drive, so this isn't a “no match”. ${r.failures.map((f: Any) => `${f.account}: ${f.message}`).join(" ")}`);
       else if (!r.hits.length) setNote(`Nothing in Drive matches “${q.trim()}”.${r.failures?.length ? ` Couldn't search ${r.failures.map((f: Any) => f.account).join(" and ")}.` : ""}`);
     } catch (err) {
@@ -189,6 +192,17 @@ function DraftFiles({ id, initial, disabled, onChange, changed, body = "" }: { i
         </ul>
       )}
       {note && <p className="small muted" role="status">{note}</p>}
+      {ask && (
+        <GoogleApproval
+          key={ask.id}
+          approval={ask}
+          onDone={(allowed) => {
+            setAsk(null);
+            if (allowed) void search({ preventDefault() {} } as React.FormEvent);
+            else setNote("Nothing in Drive was read.");
+          }}
+        />
+      )}
     </div>
   );
 }

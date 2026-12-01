@@ -247,12 +247,12 @@ function notConnected(db: DB): ChatAnswer {
   };
 }
 
-export function approvalAnswer(db: DB, ap: ApprovalRequest, what: "gmail" | "calendar" = "gmail", after = ""): ChatAnswer {
-  const who = listGoogleAccounts(db).find((a) => a.id === ap.accountId)?.email ?? (what === "calendar" ? "your calendar" : "your Gmail");
-  const thing = what === "calendar" ? `the calendar of ${who}` : who;
+export function approvalAnswer(db: DB, ap: ApprovalRequest, what: "gmail" | "calendar" | "drive" = "gmail", after = ""): ChatAnswer {
+  const who = listGoogleAccounts(db).find((a) => a.id === ap.accountId)?.email ?? (what === "calendar" ? "your calendar" : what === "drive" ? "your Google Drive" : "your Gmail");
+  const thing = what === "calendar" ? `the calendar of ${who}` : what === "drive" ? `the Google Drive of ${who}` : who;
   return {
     text: `Google wants your permission before Nikki can read ${thing}. Choose below; only your tap answers Google, and Nikki stays read-only.${after ? ` ${after}` : ""}`,
-    meta: { google: { kind: "approval", approval: ap, accountEmail: who, source: `${what === "calendar" ? "Google Calendar" : "Gmail"} · asked by Google · nothing was read yet` } },
+    meta: { google: { kind: "approval", approval: ap, accountEmail: who, source: `${what === "calendar" ? "Google Calendar" : what === "drive" ? "Google Drive" : "Gmail"} · asked by Google · nothing was read yet` } },
   };
 }
 
@@ -460,6 +460,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
           sender: ref.sender,
           link: ref.link,
           draft: attached ? { ...draft, attachments: getDraft(db, draft.draftId)?.attachments ?? [] } : draft,
+          ...attachAskMeta(draft.draftId, intent.attach),
           fetchedAt: new Date().toISOString(),
           source: `Written by Nikki's AI${all.length > 1 && ref.accountEmail ? ` · reply from ${ref.accountEmail}` : ""} · not sent`,
         },
@@ -483,10 +484,28 @@ function missingAttachmentNote(db: DB, draftId: string): string {
   return d && !(d.attachments ?? []).length && mentionsAttachment(d.body ?? "") ? ` Careful: ${MISSING_ATTACHMENT}` : "";
 }
 
+/** Google's Drive question from the last attach attempt on a draft, so the draft card can show it. */
+const attachAsks = new Map<string, ApprovalRequest>();
+export const takeAttachAsk = (draftId: string) => {
+  const a = attachAsks.get(draftId);
+  attachAsks.delete(draftId);
+  return a ?? null;
+};
+
+const attachAskMeta = (draftId: string, words: string | undefined) => {
+  const ask = takeAttachAsk(draftId);
+  return ask && words ? { attachAsk: ask, attachWords: words } : {};
+};
+
 export async function attachFound(db: DB, draftId: string, words: string, today: string): Promise<string> {
   if (!driveAccounts(db).length) return " I couldn't attach a file: Nikki can't read Google Drive yet. Allow it under Context → Accounts (“Allow Drive”), then ask again.";
   try {
     const found = await searchDocuments(db, { words: words.split(/\s+/).filter(Boolean) });
+    const ask = found.failures.find((f) => f.approval)?.approval;
+    if (ask && !found.hits.length) {
+      attachAsks.set(draftId, ask);
+      return ` Nothing is attached yet: Google is asking for your permission before Nikki can read Drive. Answer it on the draft below, and I'll attach the file straight after.`;
+    }
     if (found.failures.length && found.failures.length >= found.searched.length) return ` Nothing is attached: ${failureText(found.failures, found.searched)}`;
     if (!found.hits.length) return ` I couldn't find a file matching “${words}” in Drive, so nothing is attached.${failureText(found.failures, found.searched)}`;
     const { best: hit, others, unsure } = chooseVersion(found.hits);
@@ -1005,6 +1024,7 @@ export async function composeAnswer(db: DB, o: { to: string; about: string; acco
           sender: "",
           link: null,
           draft: { to: d.to, subject: d.subject, body: d.body, from: acc.email, draftId: d.id, gmailAllowed: d.gmailAllowed, sendAllowed: d.sendAllowed, attachments: d.attachments },
+          ...attachAskMeta(d.id, o.attach),
           fetchedAt: new Date().toISOString(),
           source: `Written by Nikki's AI · from ${acc.email ?? accountName(acc)} · not sent`,
         },

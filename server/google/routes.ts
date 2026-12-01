@@ -15,10 +15,11 @@ import { googleSetup } from "./config.js";
 import { checkGmail, forgetGmailCache, getConversation, searchEmail } from "./gmail.js";
 import { answerApproval, callsToday, GoogleError, pendingApproval, pendingApprovalsFor } from "./mcp.js";
 import { accessToken } from "./accounts.js";
-import { deleteDraft, listDrafts, restoreVersion, updateDraft } from "./drafts.js";
+import { deleteDraft, getDraft, listDrafts, restoreVersion, updateDraft } from "./drafts.js";
+import { attachFound } from "./chat.js";
 import { saveToGmail, stopGmailDrafts } from "./gmailDrafts.js";
 import { stopCalendarEdit } from "./calendarWrite.js";
-import { checkDrive, driveCheck, fileDetails, searchDocuments, stopDrive } from "./drive.js";
+import { checkDrive, driveCheck, fileDetails, markDriveWorking, searchDocuments, stopDrive } from "./drive.js";
 import { attachToDraft, refreshAttachments, removeAttachment } from "./attachments.js";
 import { proposeSend, sendPreview, setSending, type EmailSend } from "./emailSend.js";
 import { draftReply, EMAIL_AI_DAILY_LIMIT, emailAiCallsToday, explainEmail, forgetUnderstandCache, REWRITE_STYLES, rewriteDraft } from "./understand.js";
@@ -220,6 +221,7 @@ googleRouter.post("/api/google/approvals/:id", h(async (req, res) => {
     throw e;
   }
   logActivity(d, "user", r.allowed ? "google.approval_allowed" : "google.approval_declined", ap.accountId, { tool: ap.tool, choice: body.choice }, acc.spaceId);
+  if (r.allowed && ap.product === "drive") markDriveWorking(d, ap.accountId); // Google answered the real request
   const action = waiting ? await finishWaiting(d, waiting.id, r.allowed ? { allowed: true, result: r.value ?? null } : { allowed: false }) : null;
   res.json({ ok: true, allowed: r.allowed, ...(action ? { action } : {}) });
 }));
@@ -321,13 +323,22 @@ googleRouter.get("/api/drive/search", h(async (req, res) => {
   personalOnly(req);
   const q = String(req.query.q ?? "").slice(0, 160);
   const r = await searchDocuments(db(), { words: q.split(/\s+/).filter(Boolean) });
-  res.json({ hits: r.hits, missed: r.missed, failures: r.failures.map((f) => ({ account: f.account, message: f.message })), searched: r.searched });
+  res.json({ hits: r.hits, missed: r.missed, failures: r.failures.map((f) => ({ account: f.account, message: f.message, approval: f.approval ?? null })), searched: r.searched });
 }));
 
 googleRouter.post("/api/email-drafts/:id/attachments", h(async (req, res) => {
   personalOnly(req);
   const b = parse(z.object({ accountId: z.string().min(1).max(80), fileId: z.string().min(10).max(200) }).strict(), req.body);
   res.json({ draft: attachToDraft(db(), String(req.params.id), await fileDetails(db(), b.accountId, b.fileId)) });
+}));
+
+/** After you answered Google's Drive question on a draft: find the file you asked for and attach it. */
+googleRouter.post("/api/email-drafts/:id/attach-found", h(async (req, res) => {
+  personalOnly(req);
+  const b = parse(z.object({ words: z.string().min(1).max(160) }).strict(), req.body);
+  const id = String(req.params.id);
+  const note = (await attachFound(db(), id, b.words, localNow(tz()).date)).trim();
+  res.json({ note, draft: getDraft(db(), id) });
 }));
 
 googleRouter.post("/api/email-drafts/:id/attachments/refresh", h(async (req, res) => {
