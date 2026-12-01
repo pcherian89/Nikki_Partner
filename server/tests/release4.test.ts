@@ -369,6 +369,39 @@ test("'give me an update on the Revivo pilot' gathers Nikki's project, tasks and
   assert.match(last().text, /couldn't find anything about “Zanzibar”/);
 });
 
+test("'…and add the link to the proposal': the Drive link goes into the email text, not a copy; 'copy the link into the email' swaps an attached copy for its link", async () => {
+  const { getDraft } = await import("../google/drafts.js");
+  const { withLink } = await import("../google/chat.js");
+  reading = { category: "draft_creation", action: "email_compose", recipient: "pothen@revivo.example", instruction: "send the proposal for review", attach: "Revivo proposal" };
+  await api("POST", "/api/messages", { text: "draft an email to pothen@revivo.example with the link to the latest Revivo proposal" });
+  let m = last();
+  assert.match(m.text, /I added the link to “Revivo proposal v2” \(Google Doc in pothen\.test@gmail\.com, last changed 30 Nov[^)]*\) to the email text\. The link opens only for people who already have access/);
+  let d = getDraft(db(), (m.meta as any).google.draft.draftId)!;
+  assert.equal(d.attachments.length, 0, "no copy attached");
+  assert.equal(d.body, "Hi,\n\nThe proposal is attached.\n\nRevivo proposal v2: https://docs.google.com/document/d/doc-proposal-v2-0001/edit\n\nPothen", "link before the signature");
+  assert.equal((m.meta as any).google.draft.body, d.body, "the card shows the text with the link");
+  assert.doesNotMatch(m.text, /nothing is attached yet/, "a link counts: no missing-attachment warning");
+  // Attached a copy first, then asked for the link instead.
+  reading = { category: "draft_creation", action: "email_compose", recipient: "pothen@revivo.example", instruction: "send the proposal for review", attach: "Revivo proposal" };
+  await api("POST", "/api/messages", { text: "draft an email to pothen@revivo.example and attach the latest Revivo proposal" });
+  const id = (last().meta as any).google.draft.draftId;
+  assert.equal(getDraft(db(), id)!.attachments.length, 1);
+  const calls = google.calls.length;
+  await api("POST", "/api/messages", { text: "CAn you copy the link and attach it to the email?" });
+  m = last();
+  assert.match(m.text, /^Done: the email now has the link to “Revivo proposal v2” instead of an attached copy\./);
+  d = getDraft(db(), id)!;
+  assert.equal(d.attachments.length, 0);
+  assert.match(d.body, /Revivo proposal v2: https:\/\/docs\.google\.com\/document\/d\/doc-proposal-v2-0001\/edit/);
+  assert.equal((m.meta as any).google.kind, "email_draft");
+  assert.equal((m.meta as any).google.draft.draftId, id, "the same draft card, updated");
+  assert.equal(google.calls.length, calls, "no Google call, nothing sent, sharing untouched");
+  // Placement: before "Best regards", "please find attached" reworded, never twice.
+  const b = withLink("Hi Asha,\n\nPlease find attached the dashboard.\n\nBest regards,\nPothen", "Dashboard", "https://docs.google.com/spreadsheets/d/x/edit");
+  assert.equal(b, "Hi Asha,\n\nPlease find below the link to the dashboard.\n\nDashboard: https://docs.google.com/spreadsheets/d/x/edit\n\nBest regards,\nPothen");
+  assert.equal(withLink(b, "Dashboard", "https://docs.google.com/spreadsheets/d/x/edit"), b);
+});
+
 test("turning Drive off stops it at once", async () => {
   const r = await api("POST", `/api/google/accounts/${accountId}/stop-drive`, {});
   assert.equal(r.status, 200);

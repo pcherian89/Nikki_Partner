@@ -54,7 +54,7 @@ import { buildFacts, computeTaskMeta, deadlinesThisWeek, suggestNext } from "./d
 import type { Viewer } from "./timer.js";
 
 export { UserFacingError } from "./errors.js";
-import { answerIntent, briefingIntent, composeAnswer, detectIntent, pickAccounts, plainAsk } from "./google/chat.js";
+import { answerIntent, briefingIntent, composeAnswer, detectIntent, linkInsteadOfFile, pickAccounts, plainAsk } from "./google/chat.js";
 import { inboxChatAnswer, isInboxAsk } from "./inboxChat.js";
 import { applyProposal, HANDLING, understandHandling, type Proposal as HandlingProposal } from "./handling.js";
 import { calendarChangeAnswer } from "./google/calendarChat.js";
@@ -63,6 +63,7 @@ import { proposeSend } from "./google/emailSend.js";
 import { documentsAnswer } from "./google/driveChat.js";
 
 /** "send it", "ok send it now", "please send the reply". */
+const LINK_INSTEAD = /^(?=.*\blinks?\b)(?=.*\b(?:attach|add|put|insert|paste|copy|include|share|send|use|give)\b)(?!.*\b(?:file|copy|excel|pdf)\s+and\s+(?:the\s+)?link\b)(?!.*\blink\s+and\s+(?:the\s+)?(?:file|copy)\b).{0,160}$/is;
 const SEND_IT = /^\s*(?:ok(?:ay)?,?\s*|yes,?\s*|great,?\s*)?(?:please\s+)?send (?:it|this|that|the (?:draft|reply|email|mail))(?: now| please| for me)*[.!]?\s*$/i;
 import { approveAction, executeAction, getAction, rejectAction } from "./system/actions.js";
 import { usableAccounts } from "./google/accounts.js";
@@ -464,6 +465,19 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
       const message = addMessage(db, { role: "assistant", text, meta: meta as ChatMessage["meta"] });
       return { message, proposal: null };
     }
+    // "Copy the link and put it in the email" right after a draft with an attached Drive file: the link goes into the
+    // email text instead of the attached copy. Nothing is sent, and Drive sharing isn't changed.
+    const draftMeta = lastDraft as { kind?: string; draft?: { draftId?: string } & Record<string, unknown> } | undefined;
+    if (draftMeta?.kind === "email_draft" && draftMeta.draft?.draftId && LINK_INSTEAD.test(input.text)) {
+      const done = linkInsteadOfFile(db, draftMeta.draft.draftId);
+      if (done) {
+        addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+        const google = { ...(draftMeta as Record<string, unknown>), draft: { ...draftMeta.draft, body: done.draft.body, attachments: done.draft.attachments }, fetchedAt: new Date().toISOString() };
+        delete (google as Record<string, unknown>).attachAsk;
+        const message = addMessage(db, { role: "assistant", text: done.text, meta: { kind: input.kind, understood: "draft_creation", google } as ChatMessage["meta"] });
+        return { message, proposal: null };
+      }
+    }
     // A calendar change Nikki showed ("Add “Dinner” … Shall I go ahead?"): your yes approves exactly that change.
     const calOffer = (lastNikki?.meta as { calendarAction?: { id: string; paramsHash: string; consequential?: boolean; approveLabel?: string } } | undefined)?.calendarAction;
     const NO = /^\s*(no|nope|don'?t|not now|leave it)\b/i;
@@ -562,7 +576,7 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
       }
     }
     // "Which account should this come from?": your answer names one of your accounts.
-    const composing = (lastNikki?.meta as { composeProposal?: { to: string; about: string; attach?: string } } | undefined)?.composeProposal;
+    const composing = (lastNikki?.meta as { composeProposal?: { to: string; about: string; attach?: string; attachLink?: boolean } } | undefined)?.composeProposal;
     const chosen = composing && input.text.length <= 80 ? pickAccounts(usableAccounts(db, "gmail"), input.text.replace(/^(?:from|use)\s+/i, "").replace(/[.!]$/, "")) : null;
     if (composing && chosen?.length === 1 && !/^(all|both)/i.test(input.text.trim())) {
       inFlight.add(ws);

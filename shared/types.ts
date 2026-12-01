@@ -585,5 +585,6 @@ export interface TaskLinks {
 }
 
 /** The email's text says something is attached ("please find attached", "enclosed", "see the attachment"). */
-export const mentionsAttachment = (text: string) => /\b(attached|attaching|enclosed|attachments?)\b/i.test(text ?? "");
+/** True when the text says something is attached and doesn't instead carry a Google Drive/Docs link to the file. */
+export const mentionsAttachment = (text: string) => /\b(attached|attaching|enclosed|attachments?)\b/i.test(text ?? "") && !/https:\/\/(?:docs|drive)\.google\.com\//i.test(text ?? "");
 export const MISSING_ATTACHMENT = "This email says something is attached, but nothing is attached yet. Attach the file, or change the text, before sending.";
