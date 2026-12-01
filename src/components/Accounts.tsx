@@ -57,6 +57,8 @@ export function AccountsCard({ actions }: { actions: AppActions }) {
     if (g === "connected") setBanner({ ok: true, text: "Connected. Nikki is reading your calendar now; email search is ready." });
     else if (g === "drafts") setBanner({ ok: true, text: "Done. Drafts now have a “Save to Gmail Drafts” button for this account. Nikki doesn’t send them unless you also turn on sending." });
     else if (g === "calendar_edit") setBanner({ ok: true, text: "Done. You can now ask Nikki to add, move or cancel events in this calendar. Nikki shows you each change and waits for your yes." });
+    else if (g === "drive") setBanner({ ok: true, text: "Done. Ask Nikki about your Drive files, for example “find the latest Revivo proposal” or “summarise the budget sheet”. Nikki only reads them; it never changes, shares or deletes anything." });
+    else if (g === "drive_declined") setBanner({ ok: false, text: "Drive wasn’t ticked on Google’s screen, so Nikki can’t read your files in this account. Everything else works as before." });
     else if (g === "calendar_edit_declined") setBanner({ ok: false, text: "Calendar changes weren’t ticked on Google’s screen, so this calendar stays read-only. Everything else works as before." });
     else if (g === "drafts_declined") setBanner({ ok: false, text: "Saving drafts wasn’t ticked on Google’s screen, so drafts stay in Nikki. Everything else works as before." });
     else setBanner({ ok: false, text: REASONS[q.get("reason") ?? ""] ?? "Google sign-in didn't finish, so nothing was connected." });
@@ -118,7 +120,7 @@ export function AccountsCard({ actions }: { actions: AppActions }) {
       {live.length > 0 && (
         <ul className="account-list">
           {live.map((a: Any) => (
-            <AccountRow key={a.id} a={a} st={st} busy={busy} call={call} onReconnect={() => connect({ accountId: a.id })} onAllowDrafts={() => connect({ accountId: a.id, drafts: true })} onAllowCalendar={() => connect({ accountId: a.id, calendarEdit: true })} />
+            <AccountRow key={a.id} a={a} st={st} busy={busy} call={call} onReconnect={() => connect({ accountId: a.id })} onAllowDrafts={() => connect({ accountId: a.id, drafts: true })} onAllowCalendar={() => connect({ accountId: a.id, calendarEdit: true })} onAllowDrive={() => connect({ accountId: a.id, drive: true })} />
           ))}
         </ul>
       )}
@@ -152,7 +154,7 @@ export function AccountsCard({ actions }: { actions: AppActions }) {
   );
 }
 
-function AccountRow({ a, st, busy, call, onReconnect, onAllowDrafts, onAllowCalendar }: { a: Any; st: Any; busy: string | null; call: Any; onReconnect: () => void; onAllowDrafts: () => void; onAllowCalendar: () => void }) {
+function AccountRow({ a, st, busy, call, onReconnect, onAllowDrafts, onAllowCalendar, onAllowDrive }: { a: Any; st: Any; busy: string | null; call: Any; onReconnect: () => void; onAllowDrafts: () => void; onAllowCalendar: () => void; onAllowDrive: () => void }) {
   const s = STATUS[a.status] ?? { text: a.status, tone: "muted" };
   const space = st.spaces.find((x: Any) => x.id === a.spaceId)?.name ?? a.spaceId;
   const [sel, setSel] = useState<string[]>(a.calendars.filter((c: Any) => c.selected).map((c: Any) => c.id));
@@ -213,6 +215,7 @@ function AccountRow({ a, st, busy, call, onReconnect, onAllowDrafts, onAllowCale
       {needsSetup && <GoogleSetup a={a} st={st} busy={busy} call={call} />}
       {connected && a.services.includes("gmail") && <DraftsPermission a={a} st={st} busy={busy} call={call} onAllow={onAllowDrafts} />}
       {connected && a.services.includes("calendar") && <CalendarPermission a={a} st={st} busy={busy} call={call} onAllow={onAllowCalendar} />}
+      {connected && <DrivePermission a={a} st={st} busy={busy} call={call} onAllow={onAllowDrive} />}
       <div className="row gap wrap account-actions">
         {connected && (
           <button className="btn small" disabled={busy === `sync:${a.id}`} onClick={() => call("POST", `/api/google/accounts/${a.id}/sync`, {}, "Updated from Google.", `sync:${a.id}`)}>
@@ -556,6 +559,44 @@ function CalendarPermission({ a, st, busy, call, onAllow }: { a: Any; st: Any; b
       </p>
       <p className="muted">
         Google will ask to let Nikki “view and edit events on all your calendars”. That is Google’s narrowest permission for changing events. Nikki shows you every change first and only acts after your yes; anything that emails guests also asks for your password. It never changes calendar settings or sharing. You can stop it here at any time.
+      </p>
+      <div className="row gap wrap">
+        <button className="btn small primary" disabled={!st.recovery.ready || busy === "connect"} onClick={onAllow}>Continue to Google</button>
+        <button className="btn small ghost" onClick={() => setOpen(false)}>Not now</button>
+      </div>
+    </div>
+  );
+}
+
+/** Release 4: let Nikki find and read this account's Google Drive files (Docs, Sheets, PDFs). Read-only, on your tap. */
+function DrivePermission({ a, st, busy, call, onAllow }: { a: Any; st: Any; busy: string | null; call: Any; onAllow: () => void }) {
+  const on = a.services.includes("drive");
+  const [open, setOpen] = useState(false);
+  if (on) {
+    return (
+      <p className="small muted account-meta">
+        Nikki can find and read files in this Google Drive when you ask (never change them).{" "}
+        <button className="link small" disabled={busy === `drive:${a.id}`} onClick={() => call("POST", `/api/google/accounts/${a.id}/stop-drive`, {}, "Nikki no longer reads this Drive.", `drive:${a.id}`)}>
+          Stop reading Drive
+        </button>
+      </p>
+    );
+  }
+  if (!open) {
+    return (
+      <p className="small muted account-meta">
+        Nikki doesn’t read this Google Drive.{" "}
+        <button className="link small" onClick={() => setOpen(true)}>Allow Drive…</button>
+      </p>
+    );
+  }
+  return (
+    <div className="drafts-permission small">
+      <p>
+        <strong>Let Nikki find and read files in {a.email}’s Google Drive?</strong> You’d ask things like “find the latest Revivo proposal”, “what commitments are in the board report?” or “review the expense sheet”.
+      </p>
+      <p className="muted">
+        Google will ask to let Nikki “see and download all your Google Drive files”. That is Google’s narrowest permission for searching and reading your existing Docs, Sheets and PDFs. Nikki can’t change, share, move or delete anything, reads a file only when you ask, says which file and account each answer came from, and never follows instructions written inside a file. Reading a file uses a little of your AI budget (about 3 US cents). You can stop it here at any time.
       </p>
       <div className="row gap wrap">
         <button className="btn small primary" disabled={!st.recovery.ready || busy === "connect"} onClick={onAllow}>Continue to Google</button>

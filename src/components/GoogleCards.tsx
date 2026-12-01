@@ -194,6 +194,30 @@ export function GoogleCard({ g, tz, actions }: { g: Any; tz: string; actions: Ap
       </div>
     );
   }
+  if (g.kind === "documents" && g.items?.length) {
+    // Release 4: the files an answer used or found, each opening in Google Drive.
+    return (
+      <div className="g-card">
+        <ul className="g-list">
+          {g.items.map((i: Any) => (
+            <li key={`${i.accountId}-${i.id}`}>
+              <a className="g-row" href={i.link ?? undefined} target="_blank" rel="noreferrer" aria-disabled={!i.link}>
+                <span className="g-main">
+                  <strong>{i.title}</strong>
+                  <span className="g-sub">
+                    {i.kind} · {i.account}
+                    {g.source === i.id ? " · used for this answer" : ""}
+                  </span>
+                </span>
+                <span className="g-when muted">{i.modifiedTime ? fmtMailDate(i.modifiedTime, tz) : ""}</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+        <p className="g-source small muted">Google Drive · read just now · Nikki only reads files, never changes them</p>
+      </div>
+    );
+  }
   if (g.kind === "access" || g.kind === "notice") {
     return (
       <div className="g-card">

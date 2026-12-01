@@ -79,9 +79,7 @@ const TYPE_CLAUSE: Record<string, string> = {
 const NOISE = new Set("a an and the my our your me i of for to in on at by with from about this that these those latest last recent newest new old final current file files doc docs document documents sheet sheets spreadsheet spreadsheets pdf pdfs slides deck decks presentation drive google find show open get see look up please can you is are was what where which".split(" "));
 const quote = (s: string) => `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 
-/** Turns a search into Drive's query language. Only plain words reach the query, quoted and escaped. */
-export function driveQuery(s: DocSearch): string {
-  const words = [
+export const searchWords = (s: DocSearch) => [
     ...new Set(
       s.words
         .flatMap((w) => w.toLowerCase().split(/[^\p{L}\p{N}&@.'-]+/u))
@@ -89,7 +87,16 @@ export function driveQuery(s: DocSearch): string {
         .filter((w) => w.length >= 2 && !NOISE.has(w)),
     ),
   ].slice(0, 5);
-  const parts = words.map((w) => `(title contains ${quote(w)} or fullText contains ${quote(w)})`);
+
+/**
+ * Turns a search into Drive's query language. Only plain words reach the query, quoted and escaped. `anyWord` matches
+ * files with at least one of the words (used when no file has all of them: "the Avagama expense tracker" still finds
+ * "Avagama expenses").
+ */
+export function driveQuery(s: DocSearch, anyWord = false): string {
+  const words = searchWords(s);
+  const each = words.map((w) => `(title contains ${quote(w)} or fullText contains ${quote(w)})`);
+  const parts = anyWord && each.length > 1 ? [`(${each.join(" or ")})`] : each;
   if (s.type && TYPE_CLAUSE[s.type]) parts.push(TYPE_CLAUSE[s.type]);
   if (s.since && /^\d{4}-\d{2}-\d{2}$/.test(s.since)) parts.push(`modifiedTime > '${s.since}T00:00:00Z'`);
   parts.push("mimeType != 'application/vnd.google-apps.folder'");
@@ -139,17 +146,29 @@ export async function searchDocuments(db: DB, s: DocSearch): Promise<{ hits: Doc
     const named = accounts.filter((a) => accountName(a).toLowerCase().includes(want) || (a.email ?? "").toLowerCase().includes(want));
     if (named.length) accounts = named;
   }
-  const query = driveQuery(s);
-  const results = await Promise.allSettled(
-    accounts.map((acc) => onAccount(db, acc, async () => arr<Record<string, any>>((await callDrive(db, acc, "search_files", { query, pageSize: MAX_RESULTS, orderBy: "modifiedTime desc", snippetVerbosity: "BRIEF", includeRichMetadata: true })).files).map((f) => toHit(acc, f)))),
-  );
-  const hits: DocHit[] = [];
-  const missed: string[] = [];
-  results.forEach((r, i) => (r.status === "fulfilled" ? hits.push(...(r.value.filter(Boolean) as DocHit[])) : missed.push(accountName(accounts[i]))));
-  const seen = new Set<string>();
-  const unique = hits.filter((h) => !seen.has(`${h.accountId}:${h.id}`) && seen.add(`${h.accountId}:${h.id}`));
-  unique.sort((a, b) => (b.modifiedTime ?? "").localeCompare(a.modifiedTime ?? ""));
-  return { hits: unique.slice(0, MAX_RESULTS), missed, searched: accounts.map(accountName), query };
+  const run = async (query: string) => {
+    const results = await Promise.allSettled(
+      accounts.map((acc) => onAccount(db, acc, async () => arr<Record<string, any>>((await callDrive(db, acc, "search_files", { query, pageSize: MAX_RESULTS, orderBy: "modifiedTime desc", snippetVerbosity: "BRIEF", includeRichMetadata: true })).files).map((f) => toHit(acc, f)))),
+    );
+    const hits: DocHit[] = [];
+    const missed: string[] = [];
+    results.forEach((r, i) => (r.status === "fulfilled" ? hits.push(...(r.value.filter(Boolean) as DocHit[])) : missed.push(accountName(accounts[i]))));
+    const seen = new Set<string>();
+    return { hits: hits.filter((h) => !seen.has(`${h.accountId}:${h.id}`) && seen.add(`${h.accountId}:${h.id}`)), missed };
+  };
+  let query = driveQuery(s);
+  let found = await run(query);
+  const words = searchWords(s);
+  if (!found.hits.length && words.length > 1 && accounts.length) {
+    // No file has every word: look for any of them, and put the files whose titles share the most words first.
+    query = driveQuery(s, true);
+    found = await run(query);
+    const score = (h: DocHit) => words.filter((w) => h.title.toLowerCase().includes(w)).length;
+    found.hits = found.hits.filter((h) => score(h) > 0 || words.length <= 2).sort((a, b) => score(b) - score(a) || (b.modifiedTime ?? "").localeCompare(a.modifiedTime ?? ""));
+    return { hits: found.hits.slice(0, MAX_RESULTS), missed: found.missed, searched: accounts.map(accountName), query };
+  }
+  found.hits.sort((a, b) => (b.modifiedTime ?? "").localeCompare(a.modifiedTime ?? ""));
+  return { hits: found.hits.slice(0, MAX_RESULTS), missed: found.missed, searched: accounts.map(accountName), query };
 }
 
 /** Reads one file's text (and its details) from Drive. Cut to MAX_DOC_CHARS; `cut` says so. */

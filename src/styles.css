@@ -4621,3 +4621,4 @@ button.g-row { background: none; border: 0; color: inherit; font: inherit; text-
 .send-thread summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; }
 .send-preview .label { margin: 0 0 6px; }
 .approval-details { white-space: pre-wrap; margin: 4px 0 8px; line-height: 1.5; }
+a.g-row { justify-content: space-between; color: inherit; text-decoration: none; }
