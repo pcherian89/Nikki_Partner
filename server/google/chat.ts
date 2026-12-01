@@ -11,7 +11,7 @@ import { UserFacingError } from "../errors.js";
 import { composeEmail, draftReply, explainEmail } from "./understand.js";
 import { sendHint } from "./emailSend.js";
 import { chooseVersion, driveAccounts, failureText, searchDocuments, sourceLine, type DocHit } from "./drive.js";
-import { mentionsAttachment, MISSING_ATTACHMENT } from "../../shared/types.js";
+import { mentionsAttachment, mentionsMissingLink, MISSING_ATTACHMENT, MISSING_LINK } from "../../shared/types.js";
 import { getDraft } from "./drafts.js";
 import { addressFor, applyFiles, draftFile, findFile, rememberAsk, takeAttachAsk, type FileMode } from "./draftFiles.js";
 export { attachFound, takeAttachAsk, withLink } from "./draftFiles.js";
@@ -484,7 +484,9 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
 /** "Please find attached" with nothing attached: say so plainly (the draft card and the send preview warn too). */
 function missingAttachmentNote(db: DB, draftId: string): string {
   const d = getDraft(db, draftId);
-  return d && !(d.attachments ?? []).length && mentionsAttachment(d.body ?? "") ? ` Careful: ${MISSING_ATTACHMENT}` : "";
+  if (!d) return "";
+  if (!(d.attachments ?? []).length && mentionsAttachment(d.body ?? "")) return ` Careful: ${MISSING_ATTACHMENT}`;
+  return mentionsMissingLink(d.body ?? "") ? ` Careful: ${MISSING_LINK}` : "";
 }
 
 const attachAskMeta = (draftId: string, words: string | undefined, mode?: FileMode) => {

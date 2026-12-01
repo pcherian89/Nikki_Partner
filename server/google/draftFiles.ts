@@ -2,7 +2,7 @@ import { recentMessages, type DB } from "../db.js";
 import { UserFacingError } from "../errors.js";
 import { localNow } from "../time.js";
 import { accountName, googleAccount, usableAccounts } from "./accounts.js";
-import { attachToDraft, removeAttachment } from "./attachments.js";
+import { attachToDraft, removeAttachment, sendFormat } from "./attachments.js";
 import { cleanAddresses, getDraft, moveDraftAccount, updateDraft, type EmailDraftRecord } from "./drafts.js";
 import { chooseVersion, driveAccounts, failureText, searchDocuments, sourceLine, type DocHit } from "./drive.js";
 import { draftsAllowed, saveToGmail } from "./gmailDrafts.js";
@@ -112,7 +112,10 @@ export function applyFiles(db: DB, draftId: string, f: Found, mode: FileMode, to
   }
   const src = `“${hit.title}” (${sourceLine(hit, today)})`;
   const what = attached && linked ? `I attached ${src} and included its link.` : attached ? `I attached ${src}.` : linked ? `It includes the link to ${src}.` : "";
-  return ` ${[what, ...notes].filter(Boolean).join(" ")}${linked ? LINK_NOTE : ""}${versionCheck(f)}${alsoFound(f)}`;
+  // A Google file goes as a copy of how it looks now; say so, since the link would show later changes.
+  const fmt = attached && hit.mimeType.startsWith("application/vnd.google-apps.") ? sendFormat(hit.mimeType, hit.title) : null;
+  const snapshot = fmt ? ` It goes as ${fmt.sendMime === "application/pdf" ? "a PDF" : "an Excel file"} of how it looks now; later changes won't show in it${linked ? ", but they will in the link" : ""}.` : "";
+  return ` ${[what, ...notes].filter(Boolean).join(" ")}${snapshot}${linked ? LINK_NOTE : ""}${versionCheck(f)}${alsoFound(f)}`;
 }
 
 /** Google's Drive question from the last attempt on a draft, so the draft card can show it. */
