@@ -469,7 +469,7 @@ function DraftsPermission({ a, st, busy, call, onAllow }: { a: Any; st: Any; bus
         </p>
         {sending ? (
           <p className="small muted account-meta">
-            Sending is on: a draft’s “Send…” button shows exactly what goes, then sends only after you tap “Send now” (with your password if it’s been 15 minutes).{" "}
+            Sending is on: a draft’s “Send…” button shows exactly what goes, then sends only after you tap “Send now” (Nikki checks it’s you with Face ID or your password, once every 15 minutes).{" "}
             <button className="link small" disabled={busy === `send:${a.id}`} onClick={() => call("POST", `/api/google/accounts/${a.id}/sending`, { on: false }, "Sending is off for this account.", `send:${a.id}`)}>
               Turn sending off
             </button>
