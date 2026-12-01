@@ -155,11 +155,11 @@ export function describe(kind: Kind, c: Responsibility["config"], until: string 
 
 /** Messages that set up, change or ask about ongoing work. Checked before anything else in chat. */
 export const HANDLING =
-  /\b(?:every|each)\s+(?:day|morning|evening|weekday|week ?day|working day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri)\b|\bon weekdays\b|\b(?:daily|weekday|scheduled)\s+briefings?\b|\b(?:tell|let) me know (?:when|if|once)\b|\btell me when\b|\bnotify me (?:when|if|once|immediately|right away|straight away|about)\b|\balert me (?:when|if)\b|\bremind me if\b|\bif i (?:haven'?t|have not|don'?t) (?:replied|responded|answered)\b|\bowes? me\b|\bi (?:promised|owe|committed)\b|\b(?:no|don'?t send(?: me)?|stop|pause|mute)\s+(?:any\s+)?(?:routine\s+)?(?:notifications|alerts|pings)\b|\bleave me alone on\b|\b(?:pause|resume|restart|stop|cancel|remove|turn off|switch off|delete)\s+(?:the |my |that |watching )?[\w\s'-]{0,30}?(?:briefing|watch|follow.?up|prep|commitment|rule)s?\b|\bstop watching\b|\bwhat (?:are|is) (?:you|nikki) (?:handling|watching|tracking|keeping an eye on|doing for me)\b|\b(?:before|ahead of) (?:each|every|my) meetings?\b/i;
+  /\b(?:every|each)\s+(?:day|morning|evening|weekday|week ?day|working day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri)\b|\bon weekdays\b|\b(?:daily|weekday|scheduled)\s+briefings?\b|\b(?:tell|let) me know (?:when|if|once)\b|\btell me when\b|\bnotify me (?:when|if|once|immediately|right away|straight away|about)\b|\balert me (?:when|if)\b|\bremind me if\b|\bif i (?:haven'?t|have not|don'?t) (?:replied|responded|answered)\b|\bowes? me\b|\bi (?:promised|owe|committed)\b|\b(?:no|don'?t send(?: me)?|stop|pause|mute)\s+(?:any\s+)?(?:routine\s+)?(?:notifications|alerts|pings)\b|\bleave me alone on\b|\b(?:pause|resume|restart|stop|cancel|remove|turn off|switch off|delete)\s+(?:the |my |that |watching )?[\w\s'-]{0,30}?(?:briefing|watch|follow.?up|prep|commitment|rule)s?\b|\b(?:change|move|make|switch|shift|reschedule|update|push|bring)\s+(?:the |my |that |this )?[\w\s'-]{0,30}?briefings?\b|\bstop watching\b|\bwhat (?:are|is) (?:you|nikki) (?:handling|watching|tracking|keeping an eye on|doing for me)\b|\b(?:before|ahead of) (?:each|every|my) meetings?\b/i;
 const LIST = /\bwhat (?:are|is) (?:you|nikki) (?:handling|watching|tracking|keeping an eye on|doing for me)\b|\b(?:show|list) (?:me )?(?:what you'?re handling|my (?:responsibilities|commitments|follow.?ups))\b/i;
 
 export type Proposal =
-  | { type: "responsibility"; kind: Kind; config: Responsibility["config"]; until: string | null; text: string }
+  | { type: "responsibility"; kind: Kind; config: Responsibility["config"]; until: string | null; text: string; replaces?: string }
   | { type: "commitment"; direction: Direction; what: string; who: string; due: string | null; text: string }
   | { type: "rule"; rule: "quiet_day" | "important_now"; day?: number; until: string | null; text: string };
 
@@ -173,7 +173,7 @@ const SCHEMA = {
   additionalProperties: false,
   required: ["intent", "time", "days", "person", "what", "due", "until", "minutesBefore", "target", "useLastEmail"],
   properties: {
-    intent: { type: "string", enum: ["briefing_schedule", "watch_reply", "reply_reminder", "meeting_prep", "commitment_mine", "commitment_theirs", "quiet_day", "important_now", "pause", "resume", "remove", "list", "other"] },
+    intent: { type: "string", enum: ["briefing_schedule", "watch_reply", "reply_reminder", "meeting_prep", "commitment_mine", "commitment_theirs", "quiet_day", "important_now", "briefing_change", "pause", "resume", "remove", "list", "other"] },
     time: { type: "string" },
     days: { type: "array", items: { type: "integer" } },
     person: { type: "string" },
@@ -197,6 +197,7 @@ export async function understandHandling(db: DB, text: string, tz: string): Prom
   const system = `You set up ongoing help for ${name}. Today is ${weekdayOf(now.date)} ${now.date}, ${now.time}. Return one item:
 "intent":
 - "briefing_schedule": a briefing at a time on certain days ("brief me every weekday at 8"). "time" HH:MM 24h; "days" 0=Sunday..6=Saturday (weekdays = [1,2,3,4,5], every day = [0..6]).
+- "briefing_change": change a scheduled briefing already set up ("change my briefing to 7:30", "make the briefing weekdays only", "move my morning briefing to 9"). "time" = the new time or "" if unchanged; "days" = the new days or [] if unchanged; "target" = the words naming which briefing.
 - "watch_reply": tell ${name} when someone replies ("tell me when Asha replies"). "person" = their name or email; "due" = YYYY-MM-DD if they also want to know if there's no reply by then, else "".
 - "reply_reminder": remind ${name} if ${name} hasn't replied to an email by a date ("remind me if I haven't replied to this by Friday"). "due" = YYYY-MM-DD; "person" = whose email; "useLastEmail" = true if it refers to "this"/"that email".
 - "meeting_prep": prepare ${name} before meetings ("prepare me 30 minutes before each meeting"). "minutesBefore" (default 30).
@@ -228,6 +229,19 @@ export async function understandHandling(db: DB, text: string, tz: string): Prom
     const config: BriefingConfig = { time, days: days.length ? days : [1, 2, 3, 4, 5] };
     const text2 = describe("briefing", config, until, now.date);
     return { kind: "propose", proposal: { type: "responsibility", kind: "briefing", config, until, text: text2 }, question: `${text2}? Each one checks your calendars, tasks, commitments and Gmail (read-only) and costs about $0.04–0.06 of AI, within your $0.25 daily limit for background work. You can still ask for a briefing any time.` };
+  }
+  if (intent === "briefing_change") {
+    const briefs = items.filter((r) => r.kind === "briefing");
+    const t = str(o.target, 60).toLowerCase();
+    const pick = briefs.length === 1 ? briefs[0] : briefs.find((r) => t && (r.title.toLowerCase().includes(t) || t.includes(h12((r.config as BriefingConfig).time).toLowerCase())));
+    if (!briefs.length) return { kind: "done", text: "You don't have a scheduled briefing yet. Say, for example, “brief me every weekday at 8” and I'll set one up." };
+    if (!pick) return { kind: "done", text: `Which one do you mean? You have ${briefs.map((r) => r.title.charAt(0).toLowerCase() + r.title.slice(1)).join(" and ")}.` };
+    const old = pick.config as BriefingConfig;
+    const time = HM.test(str(o.time, 5)) ? str(o.time, 5) : old.time;
+    const config: BriefingConfig = { time, days: days.length ? days : old.days };
+    if (time === old.time && config.days.join() === old.days.join()) return { kind: "done", text: `That's how it's already set: ${pick.title.charAt(0).toLowerCase() + pick.title.slice(1)}. What would you like to change, the time or the days?` };
+    const text2 = describe("briefing", config, until, now.date);
+    return { kind: "propose", proposal: { type: "responsibility", kind: "briefing", config, until, text: text2, replaces: pick.id }, question: `Change it to: ${text2.charAt(0).toLowerCase() + text2.slice(1)}${pick.status === "paused" ? " (it's paused now; this turns it back on)" : ""}?` };
   }
   if (intent === "watch_reply") {
     if (!person) return { kind: "done", text: "Whose reply should I watch for?" };
@@ -300,7 +314,12 @@ export async function understandHandling(db: DB, text: string, tz: string): Prom
 /** Applies a proposal after the user says yes. */
 export function applyProposal(db: DB, p: Proposal): string {
   if (p.type === "responsibility") {
+    if (p.replaces) {
+      const old = getResponsibility(db, p.replaces);
+      if (old && old.status !== "done") db.prepare("UPDATE responsibilities SET status = 'done', done_at = ?, last_result = 'Changed by you', updated_at = ? WHERE id = ?").run(clockIso(), clockIso(), old.id);
+    }
     const r = addResponsibility(db, { kind: p.kind, title: p.text, config: p.config, until: p.until });
+    if (p.replaces) return `Done. Changed to: ${r.title.charAt(0).toLowerCase() + r.title.slice(1)}.`;
     return `Done. ${r.title}. You can pause or stop it any time: just tell me, or use Context → What Nikki is handling.`;
   }
   if (p.type === "commitment") {

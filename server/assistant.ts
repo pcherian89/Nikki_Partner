@@ -439,9 +439,9 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
     }
     // Ongoing help Nikki offered to set up ("A briefing every weekday at 8 AM?") starts only on your yes.
     const handlingOffer = (lastNikki?.meta as { handlingProposal?: HandlingProposal } | undefined)?.handlingProposal;
-    if (handlingOffer && (CONFIRM_WORDS.test(input.text) || /^\s*yes,? (?:set it up|track it|save it)\s*$/i.test(input.text) || /^\s*(no|nope|don'?t|cancel|not now)\b/i.test(input.text))) {
+    if (handlingOffer && (CONFIRM_WORDS.test(input.text) || /^\s*yes,? (?:set it up|track it|save it|change it)\s*$/i.test(input.text) || /^\s*(no|nope|don'?t|cancel|not now)\b/i.test(input.text))) {
       const yes = !/^\s*(no|nope|don'?t|cancel|not now)\b/i.test(input.text);
-      let text = "OK, I haven't set anything up.";
+      let text = handlingOffer.type === "responsibility" && handlingOffer.replaces ? "OK, I’ve left it as it was." : "OK, I haven't set anything up.";
       if (yes) {
         try {
           text = applyProposal(db, handlingOffer);
@@ -466,7 +466,7 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
         addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
         const meta =
           reply.kind === "propose"
-            ? { kind: input.kind, understood: "delegation", handlingProposal: reply.proposal, quickReplies: [reply.proposal.type === "commitment" ? "Yes, track it" : "Yes, set it up", "No"] }
+            ? { kind: input.kind, understood: "delegation", handlingProposal: reply.proposal, quickReplies: [reply.proposal.type === "commitment" ? "Yes, track it" : reply.proposal.type === "responsibility" && reply.proposal.replaces ? "Yes, change it" : "Yes, set it up", "No"] }
             : { kind: input.kind, understood: "delegation" };
         const message = addMessage(db, { role: "assistant", text: reply.kind === "propose" ? reply.question : reply.text, meta: meta as ChatMessage["meta"] });
         return { message, proposal: null };
