@@ -5,7 +5,7 @@ import { getProvider } from "./provider/index.js";
 import { getBudget, spend } from "./system/budget.js";
 import { addDays, weekdayOf } from "./time.js";
 import { usableAccounts } from "./google/accounts.js";
-import { shownEmails, type Intent } from "./google/chat.js";
+import { plainAsk, shownEmails, type Intent } from "./google/chat.js";
 
 /**
  * Understanding a chat message: one step that works out what the user MEANS before anything answers it.
@@ -69,7 +69,8 @@ const ANOTHER = /\b(another|second|alternative|different) (version|draft|option|
 const FOLLOW_UP = /\b(it|that|this|those|these|them|one|first|second|third|fourth|fifth|last|latest|top|full|actual|whole|original|say|says|said|mean|about|open|show|read|summari[sz]e|explain|same|instead|again|shorter|longer|warmer|move|change)\b/i;
 
 /** True when a message should be understood before it is answered (cheap: only messages that touch these areas). */
-export function needsUnderstanding(db: DB, text: string): boolean {
+export function needsUnderstanding(db: DB, raw: string): boolean {
+  const text = plainAsk(raw);
   if (text.length > 400) return false;
   if (EMAILISH.test(text) || CALENDARISH.test(text) || STATUSISH.test(text) || PREFISH.test(text)) return true;
   if (!FOLLOW_UP.test(text) || text.length > 160) return false;

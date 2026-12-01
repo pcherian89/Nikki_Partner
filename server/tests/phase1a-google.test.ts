@@ -993,7 +993,7 @@ test("email triage: 'what needs my reply?' sorts the inbox, works without AI, an
   let m = r.json.state.messages.at(-1);
   assert.equal(m.meta.google.triage, true);
   assert.match(m.text, /simple rules/);
-  assert.ok(m.meta.google.items.every((i: any) => i.triage && ["needs_reply", "waiting", "fyi", "noise"].includes(i.triage.bucket)));
+  assert.ok(m.meta.google.items.every((i: any) => i.triage && ["needs_reply", "action", "waiting", "fyi", "noise"].includes(i.triage.bucket)));
 
   const calls: any[] = [];
   setProvider({
@@ -1023,7 +1023,7 @@ test("email triage: 'what needs my reply?' sorts the inbox, works without AI, an
     assert.match(r.json.state.messages.at(-1).text, /1 needs your reply/);
     assert.equal(calls.length, 1);
     const stored = db().prepare("SELECT * FROM email_triage").all() as any[];
-    assert.ok(stored.length >= 2 && stored.every((x) => !("snippet" in x)), "only the sort and a short reason are kept");
+    assert.ok(stored.length >= 1 && stored.every((x) => !("snippet" in x)), "only the sort and a short reason are kept");
   } finally {
     setProvider(null);
   }

@@ -9,8 +9,9 @@ import { accountName, usableAccounts } from "./google/accounts.js";
 import { eventDetails, eventsBetween } from "./google/calendarSync.js";
 import { listDrafts } from "./google/drafts.js";
 import { searchEmail, type EmailSummary } from "./google/gmail.js";
-import { GoogleError } from "./google/mcp.js";
-import { triageThreads } from "./google/triage.js";
+import { GoogleError, type ApprovalRequest } from "./google/mcp.js";
+import { ruleTriage, triageThreads } from "./google/triage.js";
+import { approvalAnswer, senderName } from "./google/chat.js";
 
 /**
  * The briefing engine: one place that gathers what matters (calendar, plan, tasks, reminders, email that needs you,
@@ -55,12 +56,12 @@ async function emailFacts(db: DB, today: string, query = "in:inbox newer_than:2d
       notes.push(e instanceof GoogleError && e.code === "approval_needed" ? `${accountName(a)}: Google wants your permission first (answer it under Accounts).` : `${accountName(a)}: couldn't check email (${(e as Error).message.slice(0, 80)}).`);
     }
   }
-  if (!threads.length) return { connected: accounts.length > 0, needs: [], waiting: [], counts: { fyi: 0, noise: 0 }, notes, multi: accounts.length > 1 };
+  if (!threads.length) return { connected: accounts.length > 0, needs: [], todo: [], waiting: [], counts: { fyi: 0, noise: 0 }, notes, multi: accounts.length > 1 };
   const { map, aiUnavailable } = await triageThreads(db, threads, { today });
   if (aiUnavailable) notes.push("Email was sorted with simple rules, not AI.");
   const of = (b: string) => threads.filter((t) => map.get(`${t.accountId}|${t.threadId}`)?.bucket === b).map((t) => ({ t, tr: map.get(`${t.accountId}|${t.threadId}`)! }));
   const needs = of("needs_reply").sort((a, b) => Number(b.tr.urgent) - Number(a.tr.urgent) || Number(b.t.standing === "important") - Number(a.t.standing === "important"));
-  return { connected: true, needs, waiting: of("waiting"), counts: { fyi: of("fyi").length, noise: of("noise").length }, notes, multi: accounts.length > 1 };
+  return { connected: true, needs, todo: of("action"), waiting: of("waiting"), counts: { fyi: of("fyi").length, noise: of("noise").length }, notes, multi: accounts.length > 1 };
 }
 
 /** Everything for a day's briefing. */
@@ -119,8 +120,9 @@ export async function gatherDay(db: DB, tz: string, date?: string): Promise<Brie
       id: "email",
       heading: "Email that needs you",
       lines: [
-        ...email.needs.slice(0, 6).map(({ t, tr }) => ({ text: `${tr.urgent ? "Urgent: " : ""}${t.standing === "important" ? "★ " : ""}${t.sender}: “${t.subject}”${tr.reason ? ` (${tr.reason})` : ""}${acct(t)}`, source: "Gmail, sorted by Nikki", link: t.link })),
+        ...email.needs.slice(0, 6).map(({ t, tr }) => ({ text: `${tr.urgent ? "Urgent: " : ""}${t.standing === "important" ? "★ " : ""}${senderName(t.sender, t.senderEmail)}: “${t.subject}”${tr.reason ? ` (${tr.reason})` : ""}${acct(t)}`, source: "Gmail, sorted by Nikki", link: t.link })),
         ...(email.needs.length > 6 ? [{ text: `…and ${email.needs.length - 6} more needing a reply.`, source: "Gmail" }] : []),
+        ...email.todo.slice(0, 3).map(({ t, tr }) => ({ text: `${tr.urgent ? "Urgent: " : ""}Needs your action (not a reply): ${senderName(t.sender, t.senderEmail)}: “${t.subject}”${acct(t)}`, source: "Gmail, sorted by Nikki", link: t.link })),
         ...(email.waiting.length ? [{ text: `Waiting on others: ${email.waiting.slice(0, 3).map(({ t }) => `“${t.subject}”`).join(", ")}${email.waiting.length > 3 ? ` and ${email.waiting.length - 3} more` : ""}`, source: "Gmail" }] : []),
         ...(email.counts.fyi + email.counts.noise ? [{ text: `${email.counts.fyi} worth knowing, ${email.counts.noise} newsletters or automated (last 2 days).`, source: "Gmail" }] : []),
       ],
@@ -166,7 +168,14 @@ export function findMeeting(db: DB, tz: string, subject: string, date?: string) 
 }
 
 /** Everything for preparing one meeting: the event (read live), related email, tasks, notes and drafts. */
-export async function gatherMeeting(db: DB, tz: string, subject: string, date?: string): Promise<{ facts: BriefingFacts; found: boolean; context: string }> {
+/** Title words that say nothing about what a meeting is about, so they're never used to search email. */
+const GENERIC = new Set(
+  "meeting call sync weekly daily monthly catch catchup chat discussion review update session dinner lunch breakfast coffee drinks party celebration event worked work out everything something anything nothing things thing about with team quick follow followup check checkin intro introduction plan planning time new next final first last".split(" "),
+);
+/** Meaningful title words: names, places, topics ("Revivo product review" -> ["revivo", "product"]). */
+export const meetingWords = (title: string) => keywords(title).filter((w) => !GENERIC.has(w) && !/^\d+$/.test(w)).slice(0, 3);
+
+export async function gatherMeeting(db: DB, tz: string, subject: string, date?: string): Promise<{ facts: BriefingFacts; found: boolean; context: string; approval?: { ap: ApprovalRequest } }> {
   const today = localNow(tz).date;
   const m = findMeeting(db, tz, subject, date);
   if (!m) return { found: false, context: "", facts: { title: "Meeting not found", sections: [], notes: [] } };
@@ -177,6 +186,8 @@ export async function gatherMeeting(db: DB, tz: string, subject: string, date?: 
     try {
       details = await eventDetails(db, m.id);
     } catch (e) {
+      // Google asks for an approval first: show it, and the prep runs again after the tap.
+      if (e instanceof GoogleError && e.code === "approval_needed" && e.approval) return { found: true, context: "", facts: { title: m.title, sections: [], notes: [] }, approval: { ap: e.approval } };
       notes.push(`Couldn't read the event's guest list from Google (${(e as Error).message.slice(0, 80)}).`);
     }
   }
@@ -190,20 +201,24 @@ export async function gatherMeeting(db: DB, tz: string, subject: string, date?: 
     ],
   });
 
-  // Related email: from or to the guests, or about the title, in the last 30 days.
-  const words = keywords(m.title).filter((w) => !["meeting", "call", "sync", "weekly"].includes(w)).slice(0, 3);
+  // Related email: from or to the guests first. Title words only when they say something specific (a name, a topic),
+  // all of them together, and never promotions, social updates or automated mail.
+  const words = meetingWords(m.title);
   const people = others.map((a) => a.email).filter((e) => !/resource\.calendar|group\.calendar/.test(e)).slice(0, 5);
-  const parts = [...people.map((e) => `from:${e} OR to:${e}`), ...words.map((w) => `"${w}"`)];
+  const byTitle = !people.length && words.length >= 1 ? `(${words.map((w) => `"${w}"`).join(" ")})` : "";
+  const query = people.length ? `(${people.map((e) => `from:${e} OR to:${e}`).join(" OR ")})` : byTitle;
   const related: EmailSummary[] = [];
-  if (parts.length) {
+  if (query) {
     for (const a of usableAccounts(db, "gmail")) {
       try {
-        related.push(...(await searchEmail(db, { accountId: a.id, query: `(${parts.join(" OR ")}) newer_than:30d`, limit: 8 })).threads);
+        const found = (await searchEmail(db, { accountId: a.id, query: `${query} newer_than:30d -category:promotions -category:social -category:forums`, limit: 8 })).threads;
+        related.push(...found.filter((t) => ruleTriage(t)?.bucket !== "noise" && !(t.senderEmail && /no-?reply|notify|notifications?|newsletter|mailer/i.test(t.senderEmail))));
       } catch (e) {
         notes.push(`${accountName(a)}: couldn't search related email (${(e as Error).message.slice(0, 80)}).`);
       }
     }
   }
+  if (!people.length && !words.length) notes.push("The title doesn't name anyone or a topic, and Google lists no guests, so I didn't search email for it.");
   related.sort((x, y) => (Date.parse(y.date ?? "") || 0) - (Date.parse(x.date ?? "") || 0));
   if (related.length) sections.push({ id: "email", heading: "Recent related email", lines: related.slice(0, 6).map((t) => ({ text: `${t.sender}: “${t.subject}”${t.snippet ? ` · ${t.snippet.slice(0, 120)}` : ""}`, source: `Gmail${t.accountEmail ? ` (${t.accountEmail})` : ""}`, link: t.link })) });
 
@@ -279,6 +294,7 @@ export async function dayBriefingAnswer(db: DB, tz: string, date?: string) {
 /** "Prepare me for the board call" / "my next meeting". */
 export async function meetingPrepAnswer(db: DB, tz: string, subject: string, date?: string) {
   const g = await gatherMeeting(db, tz, subject, date);
+  if (g.approval) return approvalAnswer(db, g.approval.ap, "calendar", "After you answer, I'll prepare the meeting brief straight away.");
   if (!g.found) {
     return { text: subject.trim() ? `I couldn't find “${subject.trim()}” in your calendar for the next 7 days. Tell me its name or time, for example “prepare me for the 3 PM call”.` : "You have no more meetings in the next 7 days.", meta: { google: { kind: "notice" } } };
   }
