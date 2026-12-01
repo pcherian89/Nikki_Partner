@@ -33,6 +33,8 @@ export interface EmailSummary {
   category: string | null;
   link: string;
   flagged: string[];
+  /** Who wrote each message and when (ms), newest last: lets Nikki find the newest email FROM someone. */
+  activity?: { from: string; at: number }[];
 }
 
 export interface EmailMessage {
@@ -106,6 +108,12 @@ function summarise(acc: GoogleAccount, t: Record<string, any>, filteredSet: Set<
   if (t.filtered || msgs.some((m) => m.filtered)) filteredIds.add(id);
   const last = msgs[msgs.length - 1] ?? {};
   const first = msgs[0] ?? {};
+  const activity = msgs
+    .map((m) => ({ from: clean(m.sender, 240).toLowerCase(), at: messageTime(m) }))
+    .filter((a) => a.at > 0)
+    .sort((a, b) => a.at - b.at)
+    .slice(-30);
+  const newest = activity.at(-1)?.at;
   const labels = new Set<string>(msgs.flatMap((m) => arr<string>(m.labelIds).filter((l) => typeof l === "string")));
   const from = parseAddress(last.sender ?? first.sender);
   const category = [...labels].find((l) => l.startsWith("CATEGORY_"))?.slice(9).toLowerCase() ?? null;
@@ -118,7 +126,7 @@ function summarise(acc: GoogleAccount, t: Record<string, any>, filteredSet: Set<
     sender: clean(from.name, 120),
     senderEmail: from.email,
     to: arr(last.toRecipients).slice(0, 5).map((r) => clean(r, 120)),
-    date: last.date ?? first.date ?? null,
+    date: newest ? new Date(newest).toISOString() : (last.date ?? first.date ?? null),
     snippet: filteredIds.has(id) ? "" : clean(last.snippet ?? first.snippet, 220),
     unread: labels.has("UNREAD"),
     important: labels.has("IMPORTANT"),
@@ -127,7 +135,69 @@ function summarise(acc: GoogleAccount, t: Record<string, any>, filteredSet: Set<
     category,
     link: safeGmailLink(t.viewUrl ?? last.viewUrl, gmailLink(acc.email, id)),
     flagged: filteredIds.has(id) ? ["Google flagged this conversation as possibly unsafe, so its preview is hidden."] : [],
+    activity,
   };
+}
+
+/** When a message was sent, in ms: its date, or Gmail's internalDate (ms since 1970); 0 if neither can be read. */
+export function messageTime(m: Record<string, any>): number {
+  const d = Date.parse(String(m?.date ?? ""));
+  if (Number.isFinite(d) && d > 0) return d;
+  const internal = Number(m?.internalDate);
+  return Number.isFinite(internal) && internal > 0 ? internal : 0;
+}
+
+/** The senders a Gmail query asks for: from:asha, from:(central bank), from:"neharika s". Lowercased words. */
+export function fromTerms(query: string): string[][] {
+  const out: string[][] = [];
+  for (const m of String(query ?? "").matchAll(/from:(?:\(([^)]*)\)|"([^"]*)"|([^\s{}()]+))/gi)) {
+    const words = (m[1] ?? m[2] ?? m[3] ?? "").toLowerCase().replace(/["']/g, " ").split(/\s+/).filter((w) => w && !/^(or|and)$/.test(w));
+    if (words.length) out.push(words);
+  }
+  return out;
+}
+
+const matchesSender = (from: string, terms: string[][]) => {
+  const compact = from.replace(/[^a-z0-9@.]/g, "");
+  return terms.some((t) => t.every((w) => from.includes(w)) || compact.includes(t.join("")));
+};
+
+/**
+ * The time that matters for picking "the latest email": the newest message FROM the sender you asked about, or
+ * (with notFrom) the newest message that isn't your own reply or forward. A conversation where you replied today
+ * to an old email is not today's email from them. Falls back to the conversation's newest message.
+ */
+export function relevantTime(t: EmailSummary, query: string, notFrom: string[] = []): number {
+  const acts = t.activity ?? [];
+  const terms = fromTerms(query);
+  if (terms.length) {
+    const hit = acts.filter((a) => matchesSender(a.from, terms)).at(-1);
+    if (hit) return hit.at;
+  }
+  const own = notFrom.map((e) => e.toLowerCase()).filter(Boolean);
+  if (own.length) {
+    const other = acts.filter((a) => !own.some((e) => a.from.includes(e))).at(-1);
+    if (other) return other.at;
+  }
+  return acts.at(-1)?.at ?? (Date.parse(t.date ?? "") || 0);
+}
+
+/** In an opened conversation, the newest message from the sender the query asked for (else the newest message). */
+export function latestFromSender<M extends { sender: string; senderEmail: string | null }>(messages: M[], query: string): M | undefined {
+  const terms = fromTerms(query);
+  if (terms.length) {
+    const hit = messages.filter((m) => matchesSender(`${m.sender} <${m.senderEmail ?? ""}>`.toLowerCase(), terms)).at(-1);
+    if (hit) return hit;
+  }
+  return messages.at(-1);
+}
+
+/** Newest first, by relevantTime. Stable: equal times keep Gmail's order. */
+export function sortNewest<T extends EmailSummary>(threads: T[], query: string, notFrom: string[] = []): T[] {
+  return threads
+    .map((t, i) => ({ t, i, at: relevantTime(t, query, notFrom) }))
+    .sort((a, b) => b.at - a.at || a.i - b.i)
+    .map((x) => x.t);
 }
 
 const cache = new Map<string, { at: number; value: unknown }>();

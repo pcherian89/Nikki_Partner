@@ -48,6 +48,8 @@ const google = {
   drafts: new Map<string, Record<string, any>>(),
   inbox: [] as { id: string; threadId: string; from: string; fromName: string; subject: string }[],
   nextId: 1,
+  /** When set, Gmail search answers with these conversations, in this (relevance, not date) order. */
+  threads: null as null | Record<string, any>[],
 };
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -139,6 +141,8 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
     if (!ev) return json({ jsonrpc: "2.0", id: rpc.id, result: { isError: true, content: [{ type: "text", text: "Not Found" }] } });
     return reply(ev);
   }
+  if (name === "search_threads" && google.threads) return reply({ threads: google.threads.slice(0, a.pageSize ?? 50) });
+  if (name === "get_thread" && google.threads?.some((t) => t.id === a.threadId)) return reply(google.threads.find((t) => t.id === a.threadId));
   if (name === "search_threads" && /from:/.test(String(a.query))) {
     const q = String(a.query);
     const hits = google.inbox.filter((m) => q.toLowerCase().includes(m.fromName.split(" ")[0].toLowerCase()));
@@ -560,4 +564,42 @@ test("a calendar move shows was/now, time zone, length, and that Google emails n
   assert.match(inv, /Guests: asha@venue\.example\n/);
   assert.match(inv, /Emails: Google emails an invitation to asha@venue\.example\./);
   assert.match(inv, /Place: Cafe/);
+});
+
+test("'their latest email' is the newest email FROM them: not an old conversation you forwarded today, and not lost beyond Gmail's first few results", async () => {
+  const { answerIntent } = await import("../google/chat.js");
+  const { latestFromSender, sortNewest, fromTerms } = await import("../google/gmail.js");
+  const neh = "Neharika S <neharika@partner.example>";
+  const me = "Pothen <pothen.test@gmail.com>";
+  const msg = (id: string, sender: string, subject: string, when: Record<string, string>, body = "Hello") => ({ id, sender, subject, ...when, plaintextBody: body, labelIds: ["INBOX"] });
+  // Gmail's order is by relevance. The old auto-reply thread comes first, and Pothen forwarded it this morning, so its
+  // newest message is today's. Today's real email from Neharika is fifth.
+  google.threads = [
+    { id: "t-autoreply", messages: [msg("m1", neh, "Automatic reply: Budget", { date: "Fri, 20 Nov 2026 09:00:00 +0530" }, "I am out of office."), msg("m2", me, "Fwd: Automatic reply: Budget", { date: "2026-12-01T05:40:00Z" }, "FYI")] },
+    { id: "t-nov25", messages: [msg("m3", neh, "Agenda", { date: "2026-11-25T08:00:00Z" })] },
+    { id: "t-nov27", messages: [msg("m4", neh, "Minutes", { internalDate: String(Date.parse("2026-11-27T08:00:00Z")) })] },
+    { id: "t-nov28", messages: [msg("m5", neh, "Slides", { date: "not a date", internalDate: String(Date.parse("2026-11-28T08:00:00Z")) })] },
+    { id: "t-today", messages: [msg("m6", neh, "Please sign and date", { date: "Tue, 01 Dec 2026 10:15:00 +0530" }, "Please sign and date the attached form.")] },
+  ];
+  try {
+    const open = await answerIntent(db(), { kind: "email_open", query: "from:neharika", label: "Neharika's latest email" }, TZ);
+    assert.equal((open as any).meta.google.threadId, "t-today", open?.text ?? "");
+    assert.match(open!.text, /Please sign and date the attached form/);
+    // The same for a list of their emails: newest from them first, the forwarded auto-reply ranked by her message.
+    const list = await answerIntent(db(), { kind: "email", query: "from:neharika", label: "Emails from Neharika", limit: 5 }, TZ);
+    const ids = (list as any).meta.google.items.map((i: any) => i.threadId);
+    assert.deepEqual(ids, ["t-today", "t-nov28", "t-nov27", "t-nov25", "t-autoreply"], list?.text ?? "");
+    // "My latest email" (no sender named): your own reply or forward doesn't make an old conversation the newest.
+    const mine = await answerIntent(db(), { kind: "email_open", query: "in:inbox", label: "Your latest email" }, TZ);
+    assert.equal((mine as any).meta.google.threadId, "t-today", "a forward you sent isn't an email you received");
+    // Opening a conversation for "from:neharika" shows her message, not your later forward in the same conversation.
+    const shown = latestFromSender([{ sender: "Neharika S", senderEmail: "neharika@partner.example", body: "out of office" }, { sender: "Pothen", senderEmail: "pothen.test@gmail.com", body: "FYI" }], "from:neharika");
+    assert.equal(shown?.body, "out of office");
+    // The sender forms the planner writes.
+    assert.deepEqual(fromTerms('{from:"central banks" from:"central bank"} newer_than:7d'), [["central", "banks"], ["central", "bank"]]);
+    assert.deepEqual(fromTerms("from:(neharika s) is:unread"), [["neharika", "s"]]);
+    assert.deepEqual(fromTerms("in:inbox"), []);
+  } finally {
+    google.threads = null;
+  }
 });
