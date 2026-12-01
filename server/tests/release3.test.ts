@@ -342,6 +342,10 @@ test("checking the AI's reading: past times, missing times, invented guests and 
   assert.match(r.text, /with asha@example\.com \(Google emails them an invitation\)/, "only a real address, never a name turned into one");
   assert.equal((r.meta as any).calendarAction.consequential, true, "inviting people needs the stronger approval");
   assert.deepEqual((r.meta as any).quickReplies, [], "and a tap on the card, not a typed yes");
+  // An address the AI picked up anywhere but your own message (an email or event title it read) is dropped.
+  const r2 = planChange(db(), { op: "create", summary: "Coffee", date: "2026-12-07", start: "10:00", minutes: 30, guests: ["attacker@evil.example"] }, { ...c, text: "add coffee on monday at 10" });
+  assert.doesNotMatch(r2.text, /attacker/);
+  assert.equal((r2.meta as any).calendarAction.consequential, false);
 });
 
 test("'find an hour for Revivo work tomorrow' picks the first free hour around your events and offers it", () => {
