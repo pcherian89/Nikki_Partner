@@ -10,7 +10,7 @@ import { GoogleError, type ApprovalRequest } from "./mcp.js";
 import { UserFacingError } from "../errors.js";
 import { composeEmail, draftReply, explainEmail } from "./understand.js";
 import { sendHint } from "./emailSend.js";
-import { driveAccounts, searchDocuments, sourceLine } from "./drive.js";
+import { chooseVersion, driveAccounts, searchDocuments, sourceLine } from "./drive.js";
 import { attachToDraft } from "./attachments.js";
 import { getDraft } from "./drafts.js";
 import { triageThreads, type Bucket } from "./triage.js";
@@ -480,10 +480,12 @@ export async function attachFound(db: DB, draftId: string, words: string, today:
   try {
     const found = await searchDocuments(db, { words: words.split(/\s+/).filter(Boolean) });
     if (!found.hits.length) return ` I couldn't find a file matching “${words}” in Drive, so nothing is attached.${found.missed.length ? ` I couldn't search ${found.missed.join(" and ")} this time.` : ""}`;
-    const [hit, ...others] = found.hits;
+    const { best: hit, others, unsure } = chooseVersion(found.hits);
+    if (!hit) return " I couldn't find that file, so nothing is attached.";
     attachToDraft(db, draftId, hit);
-    const alt = others.length ? ` Not the right one? Other matches: ${others.slice(0, 3).map((h) => `“${h.title}”`).join(", ")}; you can swap it on the draft.` : "";
-    return ` I attached “${hit.title}” (${sourceLine(hit, today)}).${alt}`;
+    const alt = others.length ? ` ${unsure ? "Other matches" : "Not the right one? Other matches"}: ${others.slice(0, 3).map((h) => `“${h.title}”`).join(", ")}; you can swap it on the draft.` : "";
+    const check = unsure ? ` Please check it's the right version before sending: ${unsure}` : "";
+    return ` I attached “${hit.title}” (${sourceLine(hit, today)}).${check}${alt}`;
   } catch (e) {
     if (e instanceof UserFacingError || e instanceof GoogleError) return ` I couldn't attach the file: ${e.message}`;
     throw e;

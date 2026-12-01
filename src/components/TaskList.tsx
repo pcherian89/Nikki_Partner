@@ -221,7 +221,37 @@ export function TaskMetaChips({ task, state, plan }: { task: Task; state: AppSta
         </span>
       )}
       {checks.length > 0 && <span className="tag warn">+{fmtDuration(checks.reduce((a, s) => a + s.minutes, 0))} to check</span>}
+      <TaskLinkChips task={task} state={state} />
     </span>
+  );
+}
+
+/**
+ * One responsibility: what's attached to this task, on the task itself (your promise, its reminders, the email it
+ * came from), so the same thing never shows up as three separate items to manage.
+ */
+export function TaskLinkChips({ task, state }: { task: Task; state: AppState }) {
+  const l = state.taskLinks?.[task.id];
+  const rem = state.reminders.filter((r) => r.taskId === task.id || (r.anchor?.kind === "task_deadline" && r.anchor.id === task.id));
+  if (!l && !rem.length) return null;
+  return (
+    <>
+      {l?.promisedTo && <span className="tag subtle">Promised to {l.promisedTo}</span>}
+      {rem.slice(0, 1).map((r) => (
+        <span key={r.id} className="muted small" title={r.title}>
+          Reminder {r.localDate === state.today ? "today" : fmtDate(r.localDate, false)} {fmtTime(r.localTime)}
+          {rem.length > 1 ? ` +${rem.length - 1}` : ""}
+        </span>
+      ))}
+      {l?.fromEmail &&
+        (l.fromEmail.link ? (
+          <a className="tag subtle" href={l.fromEmail.link} target="_blank" rel="noreferrer" title={`“${l.fromEmail.subject}” from ${l.fromEmail.sender} (${l.fromEmail.account})`} onClick={(e) => e.stopPropagation()}>
+            {l.fromEmail.kind === "request" ? "Asked by email" : "From email"}
+          </a>
+        ) : (
+          <span className="tag subtle" title={`“${l.fromEmail.subject}” from ${l.fromEmail.sender}`}>From email</span>
+        ))}
+    </>
   );
 }
 
@@ -518,6 +548,14 @@ export function DayTasks({
       )
     : [];
   const tasks = sortTasks([...listed, ...overdue], state.taskMeta, plan);
+  // Due in the coming week but not on today's list: shown so a deadline is never out of sight.
+  const weekEnd = new Date(Date.parse(`${state.today}T00:00:00Z`) + 7 * 864e5).toISOString().slice(0, 10);
+  const dueSoon = isToday
+    ? state.tasks
+        .filter((t) => t.type === "action" && t.status !== "done" && t.deadline && t.deadline >= state.today && t.deadline <= weekEnd && !tasks.some((x) => x.id === t.id))
+        .sort((a, b) => (a.deadline! < b.deadline! ? -1 : 1))
+        .slice(0, 5)
+    : [];
   return (
     <div className="card day-tasks">
       <div className="row between center-y">
@@ -533,6 +571,16 @@ export function DayTasks({
         </ul>
       ) : (
         <p className="muted small">{empty}</p>
+      )}
+      {dueSoon.length > 0 && (
+        <>
+          <p className="small muted due-soon-label">Due this week</p>
+          <ul className="task-list">
+            {dueSoon.map((t) => (
+              <TaskRow key={t.id} task={t} state={state} actions={actions} timers={timers} plan={plan} onToggle={onToggle} isToday={false} />
+            ))}
+          </ul>
+        </>
       )}
       <AddTask actions={actions} plannedDate={date} />
     </div>

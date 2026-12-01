@@ -521,6 +521,9 @@ export function purgeGoogleData(db: DB, accountId: string, rebuild: (dates: stri
   const removedEvents = db.prepare("DELETE FROM meetings WHERE feed_id LIKE ?").run(`google:${accountId}:%`).changes;
   db.prepare("DELETE FROM google_events WHERE account_id = ?").run(accountId);
   db.prepare("DELETE FROM email_triage WHERE account_id = ?").run(accountId);
+  db.prepare("DELETE FROM inbox_seen WHERE account_id = ?").run(accountId);
+  // Findings keep what you decided (tasks and commitments are yours), but lose the email headers.
+  db.prepare("UPDATE inbox_findings SET subject = '', sender = '', sender_email = NULL, evidence = '', link = NULL WHERE account_id = ?").run(accountId);
   // Drafts are kept: they're your own writing. They show as "account disconnected" until you copy or delete them.
   // A result that mixed several accounts is removed whole, so nothing from this account stays in chat.
   const clearedMessages = clearEmailFromChat(db, (g) => g.accountId === accountId || (g.accountIds ?? []).includes(accountId) || (g as { items?: { accountId?: string }[] }).items?.some((i) => i.accountId === accountId) === true);

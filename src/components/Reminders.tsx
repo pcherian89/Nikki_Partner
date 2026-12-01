@@ -16,6 +16,14 @@ const addDays = (date: string, n: number) => {
 export const whenLabel = (r: Reminder, state: AppState) =>
   `${r.localDate === state.today ? "Today" : r.localDate === state.tomorrow.date ? "Tomorrow" : fmtDate(r.localDate, false)}, ${fmtTime(r.localTime)}`;
 
+/** What a reminder belongs to and how its time is set: "For: Send the proposal (due Fri) · fixed time". */
+export function reminderContext(r: Reminder, state: AppState): string {
+  const t = r.taskId ? state.tasks.find((x) => x.id === r.taskId) : r.anchor?.kind === "task_deadline" ? state.tasks.find((x) => x.id === r.anchor!.id) : null;
+  const how = r.anchor ? `${r.anchor.offsetMinutes ? `${r.anchor.offsetMinutes % 1440 === 0 ? `${r.anchor.offsetMinutes / 1440} day${r.anchor.offsetMinutes === 1440 ? "" : "s"}` : `${r.anchor.offsetMinutes} min`} before` : "at"} the deadline, moves with it` : "fixed time";
+  if (!t) return `Standalone reminder · ${how}`;
+  return `For: ${t.title}${t.deadline ? ` (due ${fmtDate(t.deadline, false)})` : ""} · ${how}`;
+}
+
 /** Add or edit a reminder. A reminder is separate from a task: it only reminds. */
 export function ReminderSheet({ state, actions, reminder, task, onClose, defaultDate, defaultTime }: { state: AppState; actions: AppActions; reminder?: Reminder; task?: Task | null; onClose: () => void; defaultDate?: string; defaultTime?: string }) {
   const [title, setTitle] = useState(reminder?.title ?? "");
@@ -105,7 +113,11 @@ export function ReminderStrip({ state, actions, date }: { state: AppState; actio
   const [editing, setEditing] = useState<Reminder | null>(null);
   const [menu, setMenu] = useState<Reminder | null>(null);
   const isToday = date === state.today;
-  const mine = state.reminders.filter((r) => (isToday ? r.status === "due" || r.localDate === date || r.localDate < date : r.localDate === date));
+  const todays = state.reminders.filter((r) => (isToday ? r.status === "due" || r.localDate === date || r.localDate < date : r.localDate === date));
+  // On Today, the reminders of the coming week are listed too (collapsed), so you can see what Nikki will remind you about.
+  const weekEnd = addDays(state.today, 7);
+  const coming = isToday ? state.reminders.filter((r) => r.status === "pending" && r.localDate > date && r.localDate <= weekEnd) : [];
+  const mine = [...todays, ...coming];
   if (!mine.length) return null;
   const due = mine.filter((r) => r.status === "due");
   const call = (url: string, body?: unknown) => actions.mutate("POST", url, body);
@@ -113,19 +125,21 @@ export function ReminderStrip({ state, actions, date }: { state: AppState; actio
     <div className={`reminder-strip ${due.length ? "due" : ""}`}>
       <button className="reminder-line" aria-expanded={open || due.length > 0} onClick={() => setOpen(!open)}>
         <span aria-hidden>🔔</span>{" "}
-        {due.length ? `${due.length} reminder${due.length > 1 ? "s" : ""} due` : `${mine.length} reminder${mine.length > 1 ? "s" : ""} ${isToday ? "today" : "tomorrow"}`} {open || due.length ? "⌄" : "›"}
+        {due.length
+          ? `${due.length} reminder${due.length > 1 ? "s" : ""} due`
+          : todays.length
+            ? `${todays.length} reminder${todays.length > 1 ? "s" : ""} ${isToday ? "today" : "tomorrow"}${coming.length ? ` · ${coming.length} this week` : ""}`
+            : `Reminders: ${coming.length} this week`}{" "}
+        {open || due.length ? "⌄" : "›"}
       </button>
       {(open || due.length > 0) && (
         <ul className="plain-list reminder-list">
           {mine.map((r) => (
             <li key={r.id} className={`reminder-row ${r.status}`}>
               <span className="reminder-text">
+                <span className="muted small">{r.status === "due" ? `Was ${fmtTime(r.localTime)}` : whenLabel(r, state)} · </span>
                 <strong>{r.title}</strong>
-                <span className="muted small">
-                  {" "}
-                  · {r.status === "due" ? `was ${fmtTime(r.localTime)}` : whenLabel(r, state)}
-                  {r.taskId ? ` · ${state.tasks.find((t) => t.id === r.taskId)?.title ?? ""}` : ""}
-                </span>
+                <span className="muted small block">{reminderContext(r, state)}</span>
               </span>
               <span className="row gap center-y">
                 {r.status === "due" ? (

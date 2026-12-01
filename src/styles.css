@@ -4629,3 +4629,14 @@ button.g-row { background: none; border: 0; color: inherit; font: inherit; text-
 .send-preview .label { margin: 0 0 6px; }
 .approval-details { white-space: pre-wrap; margin: 4px 0 8px; line-height: 1.5; }
 a.g-row { justify-content: space-between; color: inherit; text-decoration: none; }
+
+/* Final release: while you were away (inbox reviews) */
+.away-list { gap: 10px; display: flex; flex-direction: column; }
+.away-item { border-left: 3px solid var(--line, rgba(128,128,128,.3)); padding: 4px 0 4px 10px; display: flex; flex-direction: column; gap: 4px; }
+.away-item.important { border-left-color: var(--accent, #e08a3c); }
+.away-item p { margin: 0; }
+.away-item .btn.small { min-height: 44px; }
+.away-item .btn.quiet { border-color: transparent; text-decoration: underline; padding-inline: 6px; }
+.stand.away { text-align: left; align-items: stretch; }
+
+.due-soon-label { margin: 0.9rem 0 0.2rem; font-weight: 600; }

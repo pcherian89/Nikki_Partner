@@ -228,7 +228,7 @@ CREATE TABLE IF NOT EXISTS requests (
 const dbs = new Map<Workspace, DB>();
 
 /** Bump when the stored layout changes. Existing databases are copied aside before they are migrated. */
-export const SCHEMA_VERSION = 13; // 13: Drive attachments on drafts (Release 4, additive). 12: responsibilities and commitments (Release 2, additive). 11: email_triage, Save-to-Gmail and drafts columns (additive; bumped so a copy is saved before upgrading). 10: email_preferences (additive). 9: email_drafts (additive). 8: Phase 1A Google tables and account columns (additive). 7: Phase 0 system tables (server/system/schema.ts). 6: memory_items. 5: projects, milestones, tasks.project_id/milestone_id. 4: reminders, push_subscriptions, secrets. 2: work_sessions, block_outcomes. 3: priority, optional, deadline_time, verified sessions, pinned/provisional blocks
+export const SCHEMA_VERSION = 14; // 14: inbox review tables and commitments.task_id (final release, additive). 13: Drive attachments on drafts (Release 4, additive). 12: responsibilities and commitments (Release 2, additive). 11: email_triage, Save-to-Gmail and drafts columns (additive; bumped so a copy is saved before upgrading). 10: email_preferences (additive). 9: email_drafts (additive). 8: Phase 1A Google tables and account columns (additive). 7: Phase 0 system tables (server/system/schema.ts). 6: memory_items. 5: projects, milestones, tasks.project_id/milestone_id. 4: reminders, push_subscriptions, secrets. 2: work_sessions, block_outcomes. 3: priority, optional, deadline_time, verified sessions, pinned/provisional blocks
 const KEEP_SNAPSHOTS = 5;
 
 /**
@@ -649,7 +649,55 @@ export function updateTask(db: DB, id: string, patch: Partial<Task>): Task | nul
      deadline=@deadline, deadline_time=@deadlineTime, priority=@priority, optional=@optionalInt, planned_date=@plannedDate, project=@project, project_id=@projectId, milestone_id=@milestoneId, updated_at=@updatedAt, completed_at=@completedAt,
      actual_minutes=@actualMinutes, spent_minutes=@spentMinutes, timer_started_at=@timerStartedAt, rollover_count=@rolloverCount WHERE id=@id`,
   ).run({ ...next, deadlineTime: next.deadline ? next.deadlineTime : null, optionalInt: next.optional ? 1 : 0, steps: undefined });
+  syncLinked(db, cur, next);
   return next;
+}
+
+/**
+ * One responsibility, several parts (final release): a task can carry your promise (a commitment), reminders and a
+ * "remind me if I haven't replied" follow-up. Finishing the task closes your promise, its reminders and that
+ * follow-up; a new deadline moves your promise's date (deadline-anchored reminders follow in reminders.ts). Things
+ * other people owe you, and "tell me when they reply" follow-ups, are left alone: those aren't done by your finishing.
+ */
+/**
+ * Preparation is not delivery: "Prepare the proposal" being done does not keep a promise to send it.
+ * A task is preparatory when it starts with a preparation word and names no delivery.
+ */
+const PREP = /^(prepare|preparing|draft|drafting|outline|research|start|begin|review|work on|plan|think about|gather|collect|look into|read|check|revise|write(?! to))\b/i;
+const DELIVER = /\b(send|sent|submit|deliver|share|sign|pay|confirm|give|hand over|reply|respond|call|email|post|present|file|return|book|write to)\b/i;
+export const isPreparatory = (title: string) => PREP.test(title.trim()) && !DELIVER.test(title);
+
+function syncLinked(db: DB, cur: Task, next: Task) {
+  const at = clockIso();
+  try {
+    if (next.status === "done" && cur.status !== "done") {
+      // Close a linked promise only when finishing this task actually keeps it.
+      const promises = db.prepare("SELECT id, what FROM commitments WHERE task_id = ? AND direction = 'mine' AND status = 'open'").all(cur.id) as { id: string; what: string }[];
+      const kept = promises.filter((c) => !isPreparatory(next.title) || isPreparatory(c.what));
+      for (const c of kept) db.prepare("UPDATE commitments SET status = 'done', done_at = ?, updated_at = ? WHERE id = ?").run(at, at, c.id);
+      if (kept.length === promises.length) {
+        // Nothing left to remind about. When a promise is still open, its reminders stay.
+        db.prepare("UPDATE reminders SET status = 'cancelled', done_at = ? WHERE task_id = ? AND status IN ('pending','due')").run(at, cur.id);
+        db.prepare("UPDATE inbox_findings SET status = 'done', updated_at = ? WHERE task_id = ? AND status IN ('new','kept')").run(at, cur.id);
+        db.prepare("UPDATE responsibilities SET status = 'done', done_at = ?, updated_at = ?, last_result = 'Done: the task was finished' WHERE status = 'active' AND kind = 'follow_up' AND json_extract(config, '$.taskId') = ? AND json_extract(config, '$.mode') = 'my_reply'").run(at, at, cur.id);
+      }
+    } else if (cur.status === "done" && next.status !== "done") {
+      // Reopening reopens the promise it closed. Cancelled reminders are not brought back.
+      db.prepare("UPDATE commitments SET status = 'open', done_at = NULL, updated_at = ? WHERE task_id = ? AND direction = 'mine' AND status = 'done'").run(at, cur.id);
+    }
+    if (next.title !== cur.title && next.title.trim()) {
+      // Renaming the task renames reminders that carried its old name. Reminders you named yourself keep their text.
+      db.prepare("UPDATE reminders SET title = ? WHERE task_id = ? AND title = ? AND status IN ('pending','due')").run(next.title, cur.id, cur.title);
+    }
+    if (next.deadline !== cur.deadline && next.deadline) {
+      db.prepare("UPDATE commitments SET due = ?, updated_at = ? WHERE task_id = ? AND direction = 'mine' AND status = 'open'").run(next.deadline, at, cur.id);
+      // Reminders counting from the deadline follow it (reminders.ts). A reminder set for a fixed time
+      // ("Thursday at 4 PM") is deliberate and stays where it is.
+    }
+  } catch (e) {
+    // Older databases in tests may lack a table; the task change itself still stands.
+    if (!/no such (table|column)/.test((e as Error).message)) throw e;
+  }
 }
 
 export const elapsedMinutes = (startIso: string) => Math.max(0, Math.round((currentInstant().getTime() - new Date(startIso).getTime()) / 60000));
@@ -827,7 +875,26 @@ export function listBlockOutcomes(db: DB, date: string): BlockOutcomeRow[] {
 }
 
 export function deleteTask(db: DB, id: string) {
-  return db.prepare("UPDATE tasks SET deleted = 1, updated_at = ? WHERE id = ?").run(nowIso(), id).changes > 0;
+  const ok = db.prepare("UPDATE tasks SET deleted = 1, updated_at = ? WHERE id = ?").run(nowIso(), id).changes > 0;
+  if (ok) dropLinked(db, id);
+  return ok;
+}
+
+/**
+ * A task you deleted or dismissed takes its own parts with it: your promise for it is dropped, its reminders and its
+ * "remind me if I haven't replied" follow-up stop, and an email item behind it is marked dismissed (so the same email
+ * never brings it back). What other people owe you is left alone.
+ */
+export function dropLinked(db: DB, taskId: string) {
+  const at = clockIso();
+  try {
+    db.prepare("UPDATE commitments SET status = 'dropped', done_at = ?, updated_at = ? WHERE task_id = ? AND direction = 'mine' AND status = 'open'").run(at, at, taskId);
+    db.prepare("UPDATE reminders SET status = 'cancelled', done_at = ? WHERE task_id = ? AND status IN ('pending','due')").run(at, taskId);
+    db.prepare("UPDATE responsibilities SET status = 'done', done_at = ?, updated_at = ?, last_result = 'Stopped: the task was removed' WHERE status = 'active' AND kind = 'follow_up' AND json_extract(config, '$.taskId') = ? AND json_extract(config, '$.mode') = 'my_reply'").run(at, at, taskId);
+    db.prepare("UPDATE inbox_findings SET status = 'dismissed', updated_at = ? WHERE task_id = ? AND status IN ('new','kept')").run(at, taskId);
+  } catch (e) {
+    if (!/no such (table|column)/.test((e as Error).message)) throw e;
+  }
 }
 
 // ---------- meetings ----------

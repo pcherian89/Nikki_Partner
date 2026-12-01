@@ -6,7 +6,8 @@ import "../agents/engine.js"; // registers the agent job handler
 import { logActivity } from "./activity.js";
 import { recoverActions, runScheduledActions } from "./actions.js";
 import { makeBackup, pruneBackups } from "./backup.js";
-import { meteringSince } from "./budget.js";
+import { getBudget, meteringSince, saveBudget } from "./budget.js";
+import { getSetting, setSetting } from "../db.js";
 import { recoverJobs, registerJobHandler, upsertJob } from "./jobs.js";
 import { pruneNotifications, sendQuietDigest } from "./notifications.js";
 import { seedSpaces } from "./spaces.js";
@@ -53,4 +54,20 @@ export async function bootstrapSystem(db: DB) {
   registerHandling(db); // what Nikki is handling: runs only what you set up and confirmed
   ensureExampleAgent(db);
   meteringSince(db); // records when Nikki's own AI measurement began (no history is back-filled)
+  applyApprovedBudget(db);
+}
+
+/**
+ * Owner's approval (1 Dec 2026, final release): the monthly AI budget goes from $5 to $10, so three email reviews a
+ * day fit. Once only, and only from the old $5 default: a budget you set yourself is never changed. The $0.25 daily
+ * limit for background work stays.
+ */
+function applyApprovedBudget(db: DB) {
+  if (getSetting(db, "budget_approved_10")) return;
+  const b = getBudget(db);
+  if (b.monthlyUsd === 5) {
+    saveBudget(db, { ...b, monthlyUsd: 10 });
+    logActivity(db, "system", "budget.approved_change", null, { from: 5, to: 10 });
+  }
+  setSetting(db, "budget_approved_10", new Date().toISOString());
 }

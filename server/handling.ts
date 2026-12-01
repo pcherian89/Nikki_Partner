@@ -1,4 +1,5 @@
-import { addMessage, clockIso, getProfile, getSetting, newId, recentMessages, setSetting, type DB } from "./db.js";
+import { addMessage, clockIso, createTask, getProfile, getSetting, getTask, newId, recentMessages, setSetting, updateTask, type DB } from "./db.js";
+import { createReminder, reanchorForTask } from "./reminders.js";
 import { UserFacingError } from "./errors.js";
 import { addDays, currentInstant, localNow, weekdayOf } from "./time.js";
 import { logActivity } from "./system/activity.js";
@@ -13,6 +14,7 @@ import { eventsBetween } from "./google/calendarSync.js";
 import { searchEmail } from "./google/gmail.js";
 import { ask } from "./google/understand.js";
 import { shownEmails } from "./google/chat.js";
+import { REVIEW_ESTIMATE_USD, reviewInbox, reviewSummary, type Finding } from "./inbox.js";
 
 /**
  * What Nikki is handling for you (Release 2). One assistant, a few kinds of ongoing work, each set up in
@@ -27,7 +29,20 @@ import { shownEmails } from "./google/chat.js";
  * $0.25 daily background limit and the monthly budget. Checks for replies are plain Gmail searches (no AI, no cost).
  */
 
-export type Kind = "briefing" | "follow_up" | "meeting_prep";
+export type Kind = "briefing" | "follow_up" | "meeting_prep" | "inbox_review";
+/**
+ * "inbox_review" (final release): read what's new in Gmail at set times and organise it (inbox.ts). Off until you say
+ * yes. "notify": "important" sends one notification per review only when something important came in; "none" never
+ * notifies (it waits for Home and your briefing). "focus": "important" (for a while, e.g. a weekend) organises only
+ * what the AI marks important.
+ */
+export interface InboxReviewConfig {
+  times: string[];
+  days: number[];
+  notify: "important" | "none";
+  focus?: "all" | "important";
+  focusUntil?: string | null;
+}
 export interface BriefingConfig {
   time: string;
   days: number[];
@@ -49,7 +64,7 @@ export interface Responsibility {
   id: string;
   kind: Kind;
   title: string;
-  config: BriefingConfig | FollowUpConfig | PrepConfig;
+  config: BriefingConfig | FollowUpConfig | PrepConfig | InboxReviewConfig;
   status: "active" | "paused" | "done";
   until: string | null;
   createdAt: string;
@@ -79,6 +94,7 @@ export function daysText(days: number[]): string {
   if (d.join() === "0,6") return "at weekends";
   return `every ${d.map((x) => DAY_NAMES[x]).join(", ").replace(/, ([^,]*)$/, " and $1")}`;
 }
+export const timesText = (times: string[]) => [...times].sort().map(h12).join(", ").replace(/, ([^,]*)$/, " and $1");
 const dayLabel = (d: string, today: string) => (d === today ? "today" : d === addDays(today, 1) ? "tomorrow" : `${weekdayOf(d)} ${Number(d.slice(8))}`);
 
 // ---------- storage ----------
@@ -95,8 +111,8 @@ export const getResponsibility = (db: DB, id: string) => {
 export function addResponsibility(db: DB, r: { kind: Kind; title: string; config: Responsibility["config"]; until?: string | null }): Responsibility {
   validateConfig(r.kind, r.config);
   if (r.kind !== "follow_up") {
-    // One scheduled briefing per time, one meeting-prep setting: a second one replaces the first.
-    const same = listResponsibilities(db).filter((x) => x.kind === r.kind && (r.kind === "meeting_prep" || (x.config as BriefingConfig).time === (r.config as BriefingConfig).time));
+    // One scheduled briefing per time, one meeting-prep setting, one inbox review: a second one replaces the first.
+    const same = listResponsibilities(db).filter((x) => x.kind === r.kind && (r.kind === "meeting_prep" || r.kind === "inbox_review" || (x.config as BriefingConfig).time === (r.config as BriefingConfig).time));
     for (const x of same) db.prepare("UPDATE responsibilities SET status = 'done', done_at = ?, last_result = 'Replaced by a newer setting', updated_at = ? WHERE id = ?").run(clockIso(), clockIso(), x.id);
   }
   const id = newId("rsp");
@@ -114,6 +130,10 @@ function validateConfig(kind: Kind, c: Responsibility["config"]) {
     const f = c as FollowUpConfig;
     if (!f.person?.trim() && !f.email) throw new UserFacingError("Say whose reply to watch for.", 400, "handling_invalid");
     if (f.mode === "my_reply" && !(f.by && ISO.test(f.by))) throw new UserFacingError("Say by when you want to have replied.", 400, "handling_invalid");
+  } else if (kind === "inbox_review") {
+    const v = c as InboxReviewConfig;
+    if (!Array.isArray(v.times) || !v.times.length || v.times.length > 6 || v.times.some((t) => !HM.test(t)) || !Array.isArray(v.days) || !v.days.length || v.days.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) throw new UserFacingError("An inbox review needs one to six times and at least one day.", 400, "handling_invalid");
+    if (!["important", "none"].includes(v.notify)) throw new UserFacingError("Say whether to notify you about important emails.", 400, "handling_invalid");
   } else if (kind === "meeting_prep") {
     const p = c as PrepConfig;
     if (!(p.minutesBefore >= 10 && p.minutesBefore <= 240)) throw new UserFacingError("Meeting prep can run between 10 minutes and 4 hours before.", 400, "handling_invalid");
@@ -140,6 +160,10 @@ function ran(db: DB, id: string, result: string) {
 export function describe(kind: Kind, c: Responsibility["config"], until: string | null, today: string): string {
   let s: string;
   if (kind === "briefing") s = `A briefing ${daysText((c as BriefingConfig).days)} at ${h12((c as BriefingConfig).time)}, sent to your phone`;
+  else if (kind === "inbox_review") {
+    const v = c as InboxReviewConfig;
+    s = `Review new email ${daysText(v.days)} at ${timesText(v.times)}${v.notify === "important" ? ", and notify you only when something important comes in" : ", without notifications (results wait on Home)"}${v.focus === "important" ? `, organising only important emails${v.focusUntil ? ` until ${dayLabel(v.focusUntil, today)}` : ""}` : ""}`;
+  }
   else if (kind === "meeting_prep") s = `Prepare you ${(c as PrepConfig).minutesBefore} minutes before meetings that have other guests`;
   else {
     const f = c as FollowUpConfig;
@@ -155,12 +179,12 @@ export function describe(kind: Kind, c: Responsibility["config"], until: string 
 
 /** Messages that set up, change or ask about ongoing work. Checked before anything else in chat. */
 export const HANDLING =
-  /\b(?:every|each)\s+(?:day|morning|evening|weekday|week ?day|working day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri)\b|\bon weekdays\b|\b(?:daily|weekday|scheduled)\s+briefings?\b|\b(?:tell|let) me know (?:when|if|once)\b|\btell me when\b|\bnotify me (?:when|if|once|immediately|right away|straight away|about)\b|\balert me (?:when|if)\b|\bremind me if\b|\bif i (?:haven'?t|have not|don'?t) (?:replied|responded|answered)\b|\bowes? me\b|\bi (?:promised|owe|committed)\b|\b(?:no|don'?t send(?: me)?|stop|pause|mute)\s+(?:any\s+)?(?:routine\s+)?(?:notifications|alerts|pings)\b|\bleave me alone on\b|\b(?:pause|resume|restart|stop|cancel|remove|turn off|switch off|delete)\s+(?:the |my |that |watching )?[\w\s'.:-]{0,30}?(?:briefing|watch|follow.?up|prep|commitment|rule)s?\b|\b(?:change|move|make|switch|shift|reschedule|update|push|bring)\s+(?:the |my |that |this )?[\w\s'.:-]{0,30}?briefings?\b|\bstop watching\b|\bwhat (?:are|is) (?:you|nikki) (?:handling|watching|tracking|keeping an eye on|doing for me)\b|\b(?:before|ahead of) (?:each|every|my) meetings?\b/i;
+  /\b(?:every|each)\s+(?:day|morning|evening|weekday|week ?day|working day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri)\b|\bon weekdays\b|\b(?:daily|weekday|scheduled)\s+briefings?\b|\b(?:tell|let) me know (?:when|if|once)\b|\btell me when\b|\bnotify me (?:when|if|once|immediately|right away|straight away|about)\b|\balert me (?:when|if)\b|\bremind me if\b|\bif i (?:haven'?t|have not|don'?t) (?:replied|responded|answered)\b|\bowes? me\b|\bi (?:promised|owe|committed)\b|\b(?:no|don'?t send(?: me)?|stop|pause|mute)\s+(?:any\s+)?(?:routine\s+)?(?:notifications|alerts|pings)\b|\bleave me alone on\b|\b(?:pause|resume|restart|stop|cancel|remove|turn off|switch off|delete)\s+(?:the |my |that |watching )?[\w\s'.:-]{0,30}?(?:briefing|watch|follow.?up|prep|commitment|rule)s?\b|\b(?:change|move|make|switch|shift|reschedule|update|push|bring)\s+(?:the |my |that |this )?[\w\s'.:-]{0,30}?briefings?\b|\bstop watching\b|\bwhat (?:are|is) (?:you|nikki) (?:handling|watching|tracking|keeping an eye on|doing for me)\b|\b(?:before|ahead of) (?:each|every|my) meetings?\b|\b(?:review|check|go through|look (?:at|through)|read)\s+(?:my\s+|the\s+)?(?:e-?mails?|inbox|gmail|mail)\s+(?:at|every|each|twice|three times|daily|on weekdays|in the)\b|\breview (?:at|every)\b|\b(?:e-?mail|inbox|mail) reviews?\b|\b(?:stop|pause|cancel|remove|drop|skip|turn off)\s+(?:the\s+|my\s+)?(?:morning|midday|lunchtime|afternoon|evening|\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s+(?:e-?mail\s+|inbox\s+)?(?:review|check)\b|\bonly (?:important|urgent)(?: work)? (?:e-?mails?|correspondence|mail)\b/i;
 const LIST = /\bwhat (?:are|is) (?:you|nikki) (?:handling|watching|tracking|keeping an eye on|doing for me)\b|\b(?:show|list) (?:me )?(?:what you'?re handling|my (?:responsibilities|commitments|follow.?ups))\b/i;
 
 export type Proposal =
   | { type: "responsibility"; kind: Kind; config: Responsibility["config"]; until: string | null; text: string; replaces?: string }
-  | { type: "commitment"; direction: Direction; what: string; who: string; due: string | null; text: string }
+  | { type: "commitment"; direction: Direction; what: string; who: string; due: string | null; text: string; remind?: { date: string; time: string } | null }
   | { type: "rule"; rule: "quiet_day" | "important_now"; day?: number; until: string | null; text: string };
 
 export type HandlingReply =
@@ -171,9 +195,9 @@ export type HandlingReply =
 const SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["intent", "time", "days", "person", "what", "due", "until", "minutesBefore", "target", "useLastEmail"],
+  required: ["intent", "time", "days", "person", "what", "due", "until", "minutesBefore", "target", "useLastEmail", "times", "notify", "remind"],
   properties: {
-    intent: { type: "string", enum: ["briefing_schedule", "watch_reply", "reply_reminder", "meeting_prep", "commitment_mine", "commitment_theirs", "quiet_day", "important_now", "briefing_change", "pause", "resume", "remove", "list", "other"] },
+    intent: { type: "string", enum: ["inbox_review_schedule", "inbox_review_change", "inbox_focus", "briefing_schedule", "watch_reply", "reply_reminder", "meeting_prep", "commitment_mine", "commitment_theirs", "quiet_day", "important_now", "briefing_change", "pause", "resume", "remove", "list", "other"] },
     time: { type: "string" },
     days: { type: "array", items: { type: "integer" } },
     person: { type: "string" },
@@ -183,8 +207,14 @@ const SCHEMA = {
     minutesBefore: { type: "integer" },
     target: { type: "string" },
     useLastEmail: { type: "boolean" },
+    times: { type: "array", items: { type: "string" } },
+    remind: { type: "string" },
+    notify: { type: "string", enum: ["important", "none", ""] },
   },
 };
+
+/** What one review costs and does, said before you turn it on or change it. */
+export const REVIEW_TERMS = "Each review reads only new email (read-only), sets aside noise without AI, and costs about $0.02–0.05 of AI, within your $0.25 daily limit for background work (three a day is roughly $2–4 a month). From what it reads, Nikki adds suggested tasks, your promises, what others owe you and changed dates, each labelled as from email, linked to it, and easy to undo. Nothing is sent, nothing in Gmail is changed, and your calendar isn't touched.";
 
 /** Works out what the user wants set up or changed. The AI reads the words; code checks every value. */
 export async function understandHandling(db: DB, text: string, tz: string): Promise<HandlingReply> {
@@ -203,11 +233,15 @@ export async function understandHandling(db: DB, text: string, tz: string): Prom
 - "meeting_prep": prepare ${name} before meetings ("prepare me 30 minutes before each meeting"). "minutesBefore" (default 30).
 - "commitment_mine": ${name} owes someone something ("I promised Asha the headcount by Thursday"). "person" = who, "what" = the thing (short, no name, no date), "due" YYYY-MM-DD or "".
 - "commitment_theirs": someone owes ${name} something ("Ravi owes me the deck by Friday"). Same fields.
+With a commitment, if ${name} also asks to be reminded at a time ("remind me Thursday at 4"), "remind" = "YYYY-MM-DD HH:MM" (24h; 09:00 if no time), else "".
 - "quiet_day": no routine notifications on a day ("no routine notifications on Sundays"). "days" = that day.
 - "important_now": important things should notify straight away, even in quiet hours.
 - "pause" / "resume" / "remove": change something already set up; "target" = the words naming it.
 - "list": asks what Nikki is handling.
-- "other": anything else (a one-off reminder like "remind me tomorrow at 9" is "other").
+- "inbox_review_schedule": review new email at set times ("review my emails at 7, 1 and 6", "check my inbox three times a day"). "times" = HH:MM 24h list (three times a day with no times given = ["07:00","13:00","18:00"]); "days" (default every day); "notify" = "none" if they don't want notifications, else "important".
+- "inbox_review_change": change the email review already set up ("review at 8, 1, 7", "weekdays only", "stop the evening review", "don't notify me about reviews"). "times" = the FULL new list of times after the change (e.g. stopping the evening one of 07:00, 13:00, 18:00 gives ["07:00","13:00"]), or [] if unchanged; "days" = new days or [] if unchanged; "notify" = new setting or "".
+- "inbox_focus": for a while, only important (work) email should be organised ("only important work correspondence this weekend"). "until" = the last day.
+- "other": anything else (a one-off reminder like "remind me tomorrow at 9" is "other"; "check my emails now" is "other").
 "until" = YYYY-MM-DD if it's temporary ("this week", "until Friday"), else "". Resolve relative dates from today. Unused fields: "" or 0 or [] or false.`;
   const user = `Already set up:\n${items.map((r) => `- ${r.title}${r.status === "paused" ? " (paused)" : ""}`).join("\n") || "- nothing"}\nOpen commitments:\n${commits.map((c) => `- ${commitmentLine(c, now.date)}`).join("\n") || "- none"}\n\nMessage: ${text.slice(0, 400)}`;
   let o: Record<string, unknown>;
@@ -223,6 +257,35 @@ export async function understandHandling(db: DB, text: string, tz: string): Prom
   const person = str(o.person, 80);
   const intent = String(o.intent);
 
+  const times = Array.isArray(o.times) ? [...new Set((o.times as unknown[]).map((t) => str(t, 5).replace(/^(\d):/, "0$1:")).filter((t) => HM.test(t)))].sort().slice(0, 6) : [];
+  const notifyWord = o.notify === "none" ? "none" : o.notify === "important" ? "important" : null;
+  const review = items.find((r) => r.kind === "inbox_review");
+  if (intent === "inbox_review_schedule" || (intent === "inbox_review_change" && !review)) {
+    const config: InboxReviewConfig = { times: times.length ? times : ["07:00", "13:00", "18:00"], days: days.length ? days : [0, 1, 2, 3, 4, 5, 6], notify: notifyWord ?? "important", focus: "all" };
+    const text2 = describe("inbox_review", config, until, now.date);
+    return { kind: "propose", proposal: { type: "responsibility", kind: "inbox_review", config, until, text: text2, replaces: review?.id }, question: `${review ? "Replace your current review with this: " : "Turn on inbox reviews? "}${text2}. ${REVIEW_TERMS}` };
+  }
+  if (intent === "inbox_focus" && !review) return { kind: "done", text: "Email reviews aren't on yet, so there's nothing to narrow. Say “review my emails at 7, 1 and 6” to turn them on first." };
+  if (intent === "inbox_review_change" || intent === "inbox_focus") {
+    const old = review!.config as InboxReviewConfig;
+    if (intent === "inbox_review_change" && !times.length && !days.length && !notifyWord) return { kind: "done", text: `Your email review is set like this: ${review!.title.charAt(0).toLowerCase() + review!.title.slice(1)}. What would you like to change: the times, the days or notifications?` };
+    const config: InboxReviewConfig =
+      intent === "inbox_focus"
+        ? { ...old, focus: "important", focusUntil: until ?? addDays(now.date, 2) }
+        : { ...old, times: times.length ? times : old.times, days: days.length ? days : old.days, notify: notifyWord ?? old.notify };
+    const text2 = describe("inbox_review", config, null, now.date);
+    // "Only work email" can't be applied reliably: say so, and ask before using the nearest thing Nikki can do.
+    if (intent === "inbox_focus" && /\b(work|office|business|professional|personal|family|private|client)\b/i.test(text)) {
+      return {
+        kind: "propose",
+        proposal: { type: "responsibility", kind: "inbox_review", config, until: review!.until, text: text2, replaces: review!.id },
+        question: `I can't reliably tell work email from personal email: both accounts mix them, and nothing in an email says which it is. What I can do${config.focusUntil ? ` until ${dayLabel(config.focusUntil, now.date)}` : ""} is add only what looks important (people waiting on you, senders you marked important, topics you watch, real deadlines). Everything else is still read and listed under “what you filtered out”, and nothing changes in Gmail. Do that instead?`,
+      };
+    }
+    // A change to a review you already turned on: no new permission or cost, so it applies straight away.
+    applyProposal(db, { type: "responsibility", kind: "inbox_review", config, until: review!.until, text: text2, replaces: review!.id });
+    return { kind: "done", text: `Done. ${text2}.${intent === "inbox_focus" ? " Other email is still read and listed under “what you filtered out”, but I won't add anything from it." : ""}` };
+  }
   if (intent === "briefing_schedule") {
     const time = str(o.time, 5);
     if (!HM.test(time)) return { kind: "done", text: "What time would you like the briefing? For example “every weekday at 8 AM”." };
@@ -272,8 +335,16 @@ export async function understandHandling(db: DB, text: string, tz: string): Prom
     const existing = findSameCommitment(db, direction, what, person);
     if (existing && (!due || due === existing.due)) return { kind: "done", text: `I'm already tracking that: ${commitmentLine(existing, now.date)}.` };
     const line = commitmentLine({ direction, what, who: person, due } as Commitment, now.date);
-    if (existing) return { kind: "propose", proposal: { type: "commitment", direction, what, who: person, due, text: line }, question: `I'm already tracking this, due ${existing.due ? dayLabel(existing.due, now.date) : "with no date"}. Change it to ${dayLabel(due!, now.date)}?` };
-    return { kind: "propose", proposal: { type: "commitment", direction, what, who: person, due, text: line }, question: `Track this? ${line}. It'll be in your briefings${due ? `, and I'll tell you once if it's still open after ${dayLabel(due, now.date)}` : ""}. Nobody else is contacted.` };
+    const rm = /^(\d{4}-\d{2}-\d{2})[ T]([01]\d|2[0-3]):([0-5]\d)$/.exec(str(o.remind, 16));
+    const remind = rm && rm[1] >= now.date && (rm[1] > now.date || `${rm[2]}:${rm[3]}` > now.time) ? { date: rm[1], time: `${rm[2]}:${rm[3]}` } : null;
+    const remindText = remind ? `remind you ${dayLabel(remind.date, now.date)} at ${h12(remind.time)}` : "";
+    if (existing) return { kind: "propose", proposal: { type: "commitment", direction, what, who: person, due, text: line, remind }, question: `I'm already tracking this, due ${existing.due ? dayLabel(existing.due, now.date) : "with no date"}. Change it to ${dayLabel(due!, now.date)}${remind ? ` and ${remindText}` : ""}?` };
+    // Your promise is one responsibility: a task (on Today and in Everything) with the promise and any reminder attached.
+    const how =
+      direction === "mine"
+        ? ` I'll keep it as one task${due ? ` due ${dayLabel(due, now.date)}` : ""}, with your promise${remind ? ` and a reminder ${dayLabel(remind.date, now.date)} at ${h12(remind.time)}` : ""} attached. Finishing the task closes the promise${remind ? " and the reminder" : ""}; changing its date moves them too.`
+        : ` I'll keep it under “waiting for”${due ? ` and tell you once if it's still open after ${dayLabel(due, now.date)}` : ""}${remind ? `, and ${remindText}` : ""}.`;
+    return { kind: "propose", proposal: { type: "commitment", direction, what, who: person, due, text: line, remind }, question: `Track this? ${line}.${how} Nobody else is contacted.` };
   }
   if (intent === "quiet_day") {
     if (days.length !== 1) return { kind: "done", text: "Which day should be quiet? For example “no routine notifications on Sundays”." };
@@ -327,7 +398,7 @@ export async function understandHandling(db: DB, text: string, tz: string): Prom
 }
 
 /** Applies a proposal after the user says yes. */
-export function applyProposal(db: DB, p: Proposal): string {
+export function applyProposal(db: DB, p: Proposal, tz = notifyTz(db)): string {
   if (p.type === "responsibility") {
     if (p.replaces) {
       const old = getResponsibility(db, p.replaces);
@@ -337,10 +408,7 @@ export function applyProposal(db: DB, p: Proposal): string {
     if (p.replaces) return `Done. Changed to: ${r.title.charAt(0).toLowerCase() + r.title.slice(1)}.`;
     return `Done. ${r.title}. You can pause or stop it any time: just tell me, or use Context → What Nikki is handling.`;
   }
-  if (p.type === "commitment") {
-    addCommitment(db, { direction: p.direction, what: p.what, who: p.who, due: p.due, source: "chat" });
-    return `Tracking it: ${p.text}. You'll see it on Today and in your briefings.`;
-  }
+  if (p.type === "commitment") return db.transaction(() => applyCommitment(db, p, tz))();
   const prefs = getPrefs(db);
   if (p.rule === "quiet_day" && p.day !== undefined) {
     prefs.quietDays = [...new Set([...prefs.quietDays, p.day])];
@@ -352,6 +420,56 @@ export function applyProposal(db: DB, p: Proposal): string {
   savePrefs(db, prefs);
   logActivity(db, "user", "notifications.rule_added", p.rule, {});
   return `Saved: ${p.text}. You'll find it under Context → Reminders & notifications, where you can remove it.`;
+}
+
+/**
+ * One responsibility from one sentence. "I promised Asha the revised proposal by Friday, remind me Thursday at 4":
+ * a task (reused if you already have it) with the Friday deadline, your promise linked to it, and the reminder linked
+ * to it. Something someone owes you is a "waiting for" commitment (no task: it isn't yours to do), with its reminder.
+ */
+function applyCommitment(db: DB, p: Extract<Proposal, { type: "commitment" }>, tz: string): string {
+  let taskId: string | null = null;
+  if (p.direction === "mine") {
+    const existing = findSameCommitment(db, "mine", p.what, p.who);
+    taskId = existing?.taskId ?? sameOpenTask(db, p.what)?.id ?? sameOpenTask(db, promiseTitle(p.what, p.who))?.id ?? null;
+    if (taskId) {
+      const t = getTask(db, taskId);
+      if (t && p.due && t.deadline !== p.due) updateTask(db, taskId, { deadline: p.due });
+    } else {
+      const title = promiseTitle(p.what, p.who);
+      taskId = createTask(db, { title: title.slice(0, 160), deadline: p.due, notes: `Your promise to ${p.who || "someone"}.`, source: "nikki" } as never).id;
+    }
+    if (taskId) reanchorForTask(db, taskId, tz);
+  }
+  const c = addCommitment(db, { direction: p.direction, what: p.what, who: p.who, due: p.due, source: "chat", taskId });
+  let reminderNote = "";
+  if (p.remind) {
+    try {
+      createReminder(db, { title: p.direction === "mine" ? (taskId ? getTask(db, taskId)?.title : null) ?? promiseTitle(p.what, p.who) : `Check ${p.who || "they"} sent: ${p.what}`, taskId, when: { date: p.remind.date, time: p.remind.time } }, tz);
+      reminderNote = ` Reminder set for ${p.remind.date} at ${h12(p.remind.time)}.`;
+    } catch (e) {
+      reminderNote = ` I couldn't set the reminder: ${e instanceof UserFacingError ? e.message : "please try again"}.`;
+    }
+  }
+  return p.direction === "mine"
+    ? `Tracking it as one task: ${commitmentLine(c, localNow(tz).date)}.${reminderNote} You'll see it on Today and in your briefings; finishing the task closes everything linked to it.`
+    : `Tracking it: ${commitmentLine(c, localNow(tz).date)}.${reminderNote} You'll see it under “waiting for” on Today and in your briefings.`;
+}
+
+/** "send the revised proposal" for Ravi → "Send the revised proposal to Ravi"; other promises → "… (for Ravi)". */
+function promiseTitle(what: string, who: string) {
+  const w = `${what.charAt(0).toUpperCase()}${what.slice(1)}`;
+  if (!who || what.toLowerCase().includes(who.toLowerCase())) return w.slice(0, 160);
+  return (/^(send|give|share|deliver|email|submit|return|forward|hand over|pay)\b/i.test(what) ? `${w} to ${who}` : `${w} (for ${who})`).slice(0, 160);
+}
+
+const normTitle = (s: string) => s.toLowerCase().replace(/\(for [^)]*\)/g, " ").replace(/\b(the|a|an|my|our|your|to|for|of|and)\b/g, " ").replace(/[^a-z0-9]+/g, " ").trim();
+function sameOpenTask(db: DB, what: string) {
+  const w = normTitle(what);
+  if (w.length < 4) return null;
+  const rows = db.prepare("SELECT id, title FROM tasks WHERE deleted = 0 AND status != 'done' ORDER BY updated_at DESC LIMIT 200").all() as { id: string; title: string }[];
+  const hit = rows.find((r) => normTitle(r.title) === w);
+  return hit ? getTask(db, hit.id) : null;
 }
 
 export function removeRule(db: DB, id: string) {
@@ -395,10 +513,10 @@ async function once(db: DB, key: string, fn: () => Promise<void>): Promise<void>
 }
 
 /** Runs background AI within the budget: held first (stops at the daily or monthly limit), then settled. */
-async function withBudget<T>(db: DB, workflow: string, fn: () => Promise<T>): Promise<T | { budget: string }> {
+async function withBudget<T>(db: DB, workflow: string, fn: () => Promise<T>, estimate = BACKGROUND_ESTIMATE_USD): Promise<T | { budget: string }> {
   let rid: string | null = null;
   try {
-    rid = reserve(db, workflow, BACKGROUND_AGENT, BACKGROUND_ESTIMATE_USD);
+    rid = reserve(db, workflow, BACKGROUND_AGENT, estimate);
   } catch (e) {
     if (e instanceof BudgetError) return { budget: e.message };
     throw e;
@@ -444,6 +562,7 @@ export const needsAttention = (r: Pick<Responsibility, "lastResult" | "status">)
 export function usesLine(kind: Kind): string {
   if (kind === "follow_up") return "Uses: Gmail search, read-only. No AI cost. Never sends anything.";
   if (kind === "briefing") return "Uses: your tasks, calendar and email (read-only), plus one AI summary within your daily limit.";
+  if (kind === "inbox_review") return "Uses: Gmail (read-only, new email only), plus AI for the emails that aren't noise, within your daily limit. Adds suggested tasks and commitments you can undo. Never sends or changes anything in Gmail.";
   return "Uses: your calendar and related emails (read-only), plus one AI summary per meeting within your daily limit.";
 }
 
@@ -546,6 +665,61 @@ async function runMeetingPrep(db: DB, r: Responsibility, tz: string) {
   }
 }
 
+/** The latest review time that has passed today (within 3 hours, for a restart), if today is a review day. */
+export function dueReviewSlot(c: InboxReviewConfig, date: string, time: string): string | null {
+  const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
+  if (!c.days.includes(weekday)) return null;
+  const mins = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const slot = [...c.times].sort().filter((t) => t <= time).at(-1);
+  return slot && mins(slot) + 180 >= mins(time) ? slot : null;
+}
+
+async function runInboxReview(db: DB, r: Responsibility, tz: string) {
+  const c = r.config as InboxReviewConfig;
+  const now = localNow(tz);
+  const slot = dueReviewSlot(c, now.date, now.time);
+  if (!slot) return;
+  await once(db, `inbox:${r.id}:${now.date}:${slot}`, async () => {
+    if (!usableAccounts(db, "gmail").length) {
+      ran(db, r.id, "Waiting: Gmail isn't connected");
+      return;
+    }
+    const focus = c.focus === "important" && (!c.focusUntil || now.date <= c.focusUntil) ? "important" : "all";
+    let out = await withBudget(db, "inbox_review", () => reviewInbox(db, tz, { onlyImportant: focus === "important" }), REVIEW_ESTIMATE_USD);
+    // Over the background AI limit: still filter and record what came in (no AI, no cost); the rest waits.
+    if ("budget" in out) {
+      const budget = out.budget;
+      out = await reviewInbox(db, tz, { useAi: false });
+      out.aiNote = `${budget.replace(/\.?$/, ".")} The emails worth reading wait for the next review.`;
+    }
+    const summary = reviewSummary(out);
+    const important = out.findings.filter((f) => f.important && f.status !== "dismissed");
+    if (c.notify === "important" && important.length) {
+      await notify(db, { category: "important", priority: "high", title: important.length === 1 ? reviewHeadline(important[0]) : `${important.length} important things in your email`, body: important.slice(0, 3).map(reviewHeadline).join(" · ").slice(0, 180), sensitive: true, link: "/?view=today", dedupeKey: `inbox-${r.id}-${now.date}-${slot}` });
+    }
+    ran(db, r.id, out.checked.length ? (out.missed.length ? `Incomplete: ${summary}` : summary) : `Couldn't check Gmail: ${summary}`);
+  });
+}
+
+/** "Asha asked: send the signed contract (by Fri)". */
+export function reviewHeadline(f: Pick<Finding, "kind" | "what" | "who" | "due" | "changeNote">): string {
+  const due = f.due ? ` (by ${new Date(`${f.due}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" })})` : "";
+  // "Send the contract" reads as "asked: send the contract"; names, days and months keep their capital.
+  const first = f.what.split(/\s+/)[0] ?? "";
+  const proper = /^(I|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August|September|October|November|December)$/.test(first) || /[A-Z].*[A-Z]/.test(first) || first.toLowerCase() === first;
+  const what = proper || !/^[A-Z][a-z]+$/.test(first) || f.what === f.who ? f.what : f.what.charAt(0).toLowerCase() + f.what.slice(1);
+  switch (f.kind) {
+    case "request": return `${f.who} asked: ${what}${due}`;
+    case "my_promise": return `You promised ${f.who}: ${what}${due}`;
+    case "their_promise": return `${f.who} will ${what}${due}`;
+    case "decision": return `Decide: ${what}${due}`;
+    case "deadline_change": return f.changeNote ? `${what}: ${f.changeNote.charAt(0).toLowerCase()}${f.changeNote.slice(1)}` : `New date for ${what}`;
+    case "delivered": return `${f.who} delivered: ${what}`;
+    case "meeting_change": return `Meeting change: ${what}`;
+    default: return `${what.charAt(0).toUpperCase()}${what.slice(1)}${due}`;
+  }
+}
+
 /** Once per commitment: tell you when one passes its date while still open. */
 async function remindCommitments(db: DB, tz: string) {
   const today = localNow(tz).date;
@@ -583,13 +757,14 @@ export async function runHandling(db: DB): Promise<void> {
         if (r.kind === "briefing") await runBriefing(db, r, tz);
         else if (r.kind === "follow_up") await runFollowUp(db, r, tz);
         else if (r.kind === "meeting_prep") await runMeetingPrep(db, r, tz);
+        else if (r.kind === "inbox_review") await runInboxReview(db, r, tz);
       } catch (e) {
         ran(db, r.id, `Didn't work this time: ${(e as Error).message.slice(0, 120)}`);
       }
     }
     await remindCommitments(db, tz);
     // Run marks older than two weeks are no longer needed.
-    db.prepare("DELETE FROM settings WHERE (key LIKE 'briefing:%' OR key LIKE 'prep:%') AND value < ?").run(new Date(currentInstant().getTime() - 14 * 864e5).toISOString());
+    db.prepare("DELETE FROM settings WHERE (key LIKE 'briefing:%' OR key LIKE 'prep:%' OR key LIKE 'inbox:%') AND value < ?").run(new Date(currentInstant().getTime() - 14 * 864e5).toISOString());
   } finally {
     running = false;
   }

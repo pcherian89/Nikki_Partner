@@ -239,7 +239,7 @@ export async function gatherMeeting(db: DB, tz: string, subject: string, date?: 
   // (no file is read here, so this costs no AI). Ask "summarise the first one" to have one read.
   if (words.length && usableAccounts(db, "drive").length) {
     try {
-      const found = await searchDocuments(db, { words });
+      const found = await searchDocuments(db, { words, routine: true });
       for (const miss of found.missed) notes.push(`${miss}: couldn't search Drive this time.`);
       if (found.hits.length) sections.push({ id: "files", heading: "Related files", lines: found.hits.slice(0, 4).map((f) => ({ text: `${f.title}${f.snippet ? ` · ${f.snippet.slice(0, 120)}` : ""}`, source: sourceLine(f, today), link: f.link ?? undefined })) });
     } catch (e) {
@@ -320,7 +320,7 @@ export async function gatherProject(db: DB, tz: string, subject: string): Promis
   // Drive files (titles and dates only; ask "summarise the first one" to have one read).
   if (usableAccounts(db, "drive").length) {
     try {
-      const found = await searchDocuments(db, { words });
+      const found = await searchDocuments(db, { words, routine: true });
       for (const miss of found.missed) notes.push(`${miss}: couldn't search Drive this time.`);
       if (found.hits.length) sections.push({ id: "files", heading: "Files", lines: found.hits.slice(0, 4).map((f) => ({ text: f.title, source: sourceLine(f, today), link: f.link ?? undefined })) });
     } catch (e) {

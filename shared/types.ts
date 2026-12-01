@@ -373,6 +373,8 @@ export interface AppState {
   reminders: Reminder[];
   notifications: NotificationStatus;
   taskMeta: Record<string, TaskMeta>;
+  /** One responsibility (final release): what is attached to a task: your promise, and the email it came from. */
+  taskLinks?: Record<string, TaskLinks>;
   /** Today and the next six days, computed once for Today, Tomorrow and Week. */
   days: DaySummary[];
   /** Unfinished tasks from earlier days, visible until decided. Never assigned automatically. */
@@ -575,4 +577,9 @@ export interface WeeklyFacts {
   decisionsThisWeek: { text: string }[];
   decisionsToReview: { text: string }[];
   dataGaps: string[];
+}
+
+export interface TaskLinks {
+  promisedTo?: string | null;
+  fromEmail?: { sender: string; subject: string; account: string; link: string | null; kind: string } | null;
 }

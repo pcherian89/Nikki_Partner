@@ -1,7 +1,7 @@
 import { recentMessages, type DB } from "../db.js";
 import { UserFacingError } from "../errors.js";
 import { localNow } from "../time.js";
-import { askDocument, readDocument, searchDocuments, sourceLine, type DocHit } from "./drive.js";
+import { askDocument, chooseVersion, readDocument, searchDocuments, sourceLine, type DocHit } from "./drive.js";
 import { GoogleError } from "./mcp.js";
 
 /**
@@ -40,6 +40,7 @@ export async function documentsAnswer(db: DB, r: DocRoute, timezone: string): Pr
     let target: DocHit | null = null;
     let others: DocHit[] = [];
     let missed: string[] = [];
+    let unsure: string | null = null;
     if (r.pick) {
       target = shownDocs(db)[r.pick - 1] ?? null;
       if (!target) return notice("I've lost track of that list. Ask me to find the file again.");
@@ -57,7 +58,9 @@ export async function documentsAnswer(db: DB, r: DocRoute, timezone: string): Pr
           meta: { google: { kind: "documents", items: found.hits } },
         };
       }
-      [target, ...others] = found.hits;
+      // The version you most likely mean (final over draft, higher version over lower), and say so when unsure.
+      ({ best: target, others, unsure } = chooseVersion(found.hits));
+      if (!target) return notice("I couldn't find that file.");
     }
     const doc = await readDocument(db, target.accountId, target.id);
     if (!doc.text.trim()) return { text: `“${doc.hit.title}” has no text Nikki can read (${sourceLine(doc.hit, today)}). Open it in Google Drive instead.`, meta: { google: { kind: "documents", items: [doc.hit] } } };
@@ -65,10 +68,11 @@ export async function documentsAnswer(db: DB, r: DocRoute, timezone: string): Pr
     const points = a.points.length ? `\n\n${a.points.map((p) => `• ${p.what}${p.who ? ` (${p.who})` : ""}${p.due ? `, due ${p.due}` : ""}`).join("\n")}` : "";
     const caution = a.caution ? `\n\nCareful: ${a.caution}` : "";
     const cut = doc.cut ? " It's a long file, so I read only the first part." : "";
-    const alt = others.length ? `\nI used the newest match. Also found: ${others.slice(0, 3).map((h, i) => `${i + 2}. ${h.title}`).join("; ")}. Say “use the second one” to switch.` : "";
+    const why = unsure ? `\nWhich version? ${unsure} I used “${doc.hit.title}”.` : "";
+    const alt = others.length ? `\n${unsure ? "Other matches" : "I used the best match. Also found"}: ${others.slice(0, 3).map((h, i) => `${i + 2}. ${h.title}`).join("; ")}. Say “use the second one” to switch.` : "";
     const miss = missed.length ? `\nI couldn't search ${missed.join(" and ")} this time.` : "";
     return {
-      text: `${a.answer}${points}${caution}\n\nSource: “${doc.hit.title}”, ${sourceLine(doc.hit, today)}.${cut}${alt}${miss}`,
+      text: `${a.answer}${points}${caution}\n\nSource: “${doc.hit.title}”, ${sourceLine(doc.hit, today)}.${cut}${why}${alt}${miss}`,
       meta: { google: { kind: "documents", items: [doc.hit, ...others.slice(0, 3)], source: doc.hit.id } },
     };
   } catch (e) {

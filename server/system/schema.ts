@@ -269,6 +269,51 @@ CREATE TABLE IF NOT EXISTS commitments (
   updated_at TEXT NOT NULL,
   done_at TEXT
 );
+-- Final release: the inbox review. One row per conversation Nikki looked at (by its latest message), so each email is
+-- read once: 'filtered' (noise, with the reason, so you can see what was left out), 'reviewed' (read by the AI) or
+-- 'pending'. Headers only (sender, subject); no email text. Kept 30 days; removed when an account is disconnected.
+CREATE TABLE IF NOT EXISTS inbox_seen (
+  key TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  result TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  sender TEXT NOT NULL DEFAULT '',
+  sender_email TEXT,
+  subject TEXT NOT NULL DEFAULT '',
+  at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS inbox_seen_account ON inbox_seen(account_id, at);
+-- What a review found: an action, a request, a promise (yours or theirs), a changed deadline, something delivered, a
+-- changed meeting. Linked to the task or commitment it created or updated, and to its email. status: new | kept | done
+-- | dismissed. A dismissed finding is never recreated from the same email (same conversation and fingerprint).
+CREATE TABLE IF NOT EXISTS inbox_findings (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  what TEXT NOT NULL,
+  who TEXT NOT NULL DEFAULT '',
+  due TEXT,
+  due_firm INTEGER NOT NULL DEFAULT 0,
+  confidence TEXT NOT NULL DEFAULT 'medium',
+  why TEXT NOT NULL DEFAULT '',
+  evidence TEXT NOT NULL DEFAULT '',
+  subject TEXT NOT NULL DEFAULT '',
+  sender TEXT NOT NULL DEFAULT '',
+  sender_email TEXT,
+  link TEXT,
+  fingerprint TEXT NOT NULL,
+  important INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'new',
+  task_id TEXT,
+  commitment_id TEXT,
+  change_note TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS inbox_findings_thread ON inbox_findings(account_id, thread_id);
+CREATE INDEX IF NOT EXISTS inbox_findings_status ON inbox_findings(status, created_at);
 -- Phase 1A: how many requests Nikki made to Google each day (no content).
 CREATE TABLE IF NOT EXISTS provider_calls (
   day TEXT NOT NULL,
@@ -282,7 +327,7 @@ CREATE TABLE IF NOT EXISTS provider_calls (
 
 /** Tables cleared by "Delete my data" in addition to the planning tables. Sessions, the activity log, AI spend and
  *  system jobs are kept: they are needed for security and for the budget, and the log records ids only. */
-export const SYSTEM_WIPE_TABLES = ["notifications", "actions", "agent_runs", "job_runs", "google_events", "email_drafts", "responsibilities", "commitments"];
+export const SYSTEM_WIPE_TABLES = ["notifications", "actions", "agent_runs", "job_runs", "google_events", "email_drafts", "responsibilities", "commitments", "inbox_seen", "inbox_findings"];
 
 /** Columns added after a table first shipped (additive only). Applied on every start; a no-op once present. */
 const ADDED_COLUMNS: [table: string, column: string, type: string][] = [
@@ -312,6 +357,8 @@ const ADDED_COLUMNS: [table: string, column: string, type: string][] = [
   ["email_drafts", "gmail_draft_url", "TEXT"],
   // Release 4: Drive files attached to a draft (references only; the file is read from Drive when it's saved or sent).
   ["email_drafts", "attachments", "TEXT NOT NULL DEFAULT '[]'"],
+  // Final release: a commitment can belong to a task (one responsibility: the task, your promise, its reminders).
+  ["commitments", "task_id", "TEXT"],
   ["oauth_states", "scopes", "TEXT NOT NULL DEFAULT ''"],
 ];
 export function ensureSystemColumns(db: { prepare: (sql: string) => { all: () => unknown[]; run: () => unknown } }) {

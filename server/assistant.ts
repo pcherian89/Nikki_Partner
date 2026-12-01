@@ -55,6 +55,7 @@ import type { Viewer } from "./timer.js";
 
 export { UserFacingError } from "./errors.js";
 import { answerIntent, briefingIntent, composeAnswer, detectIntent, pickAccounts, plainAsk } from "./google/chat.js";
+import { inboxChatAnswer, isInboxAsk } from "./inboxChat.js";
 import { applyProposal, HANDLING, understandHandling, type Proposal as HandlingProposal } from "./handling.js";
 import { calendarChangeAnswer } from "./google/calendarChat.js";
 import { editableAccounts, pastTense, rememberAccount } from "./google/calendarWrite.js";
@@ -517,7 +518,7 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
       let text = handlingOffer.type === "responsibility" && handlingOffer.replaces ? "OK, I’ve left it as it was." : "OK, I haven't set anything up.";
       if (yes) {
         try {
-          text = applyProposal(db, handlingOffer);
+          text = applyProposal(db, handlingOffer, input.timezone);
         } catch (e) {
           text = e instanceof UserFacingError ? `I couldn't set that up: ${e.message}` : "I couldn't set that up. Please try again.";
         }
@@ -525,6 +526,21 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
       addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
       const message = addMessage(db, { role: "assistant", text, meta: { kind: input.kind, understood: "delegation" } as ChatMessage["meta"] });
       return { message, proposal: null };
+    }
+    // "Check my emails now", "what am I forgetting?", "what changed since yesterday?", "show me what you filtered out".
+    if (isInboxAsk(plainAsk(input.text))) {
+      inFlight.add(ws);
+      let answer: Awaited<ReturnType<typeof inboxChatAnswer>>;
+      try {
+        answer = await inboxChatAnswer(db, plainAsk(input.text), input.timezone);
+      } finally {
+        inFlight.delete(ws);
+      }
+      if (answer) {
+        addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+        const message = addMessage(db, { role: "assistant", text: answer.text, meta: { kind: input.kind, ...answer.meta, understood: "information" } as ChatMessage["meta"] });
+        return { message, proposal: null };
+      }
     }
     // "Brief me every weekday at 8", "tell me when Asha replies", "Ravi owes me the deck by Friday", "pause the briefing".
     if (HANDLING.test(plainAsk(input.text)) && input.text.length <= 400) {

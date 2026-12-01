@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
+import { requestEdit } from "../editRequest";
 import type { AppActions, View } from "../App";
 
 /**
@@ -98,9 +99,161 @@ export function HomeStand({ actions }: { actions: AppActions }) {
   );
 }
 
+// ---------- Home: while you were away (inbox reviews) ----------
+
+const FINDING_LABEL: Record<string, string> = { request: "Request", action: "To do", decision: "Decision", my_promise: "Your promise", their_promise: "Waiting for", deadline_change: "Date changed", delivered: "Arrived", meeting_change: "Meeting", development: "Update" };
+
+/**
+ * What Nikki organised from your email since you last looked, each item with its source, and one tap to keep it,
+ * finish it, dismiss it or say it isn't important. Dismissed items never come back from the same email.
+ */
+export function AwayCard({ actions }: { actions: AppActions }) {
+  const [s, setS] = useState<Any | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [offer, setOffer] = useState<{ sender: string } | null>(null);
+  const load = useCallback(() => api<Any>("GET", "/api/inbox").then(setS).catch(() => setS(null)), []);
+  useEffect(() => {
+    load();
+  }, [load]);
+  const act = async (id: string, action: string) => {
+    try {
+      const r = await api<Any>("POST", `/api/inbox/findings/${id}`, { action });
+      setS(r);
+      if (r.offer) setOffer(r.offer);
+      void actions.mutate("GET", "/api/state");
+    } catch (e) {
+      actions.toast({ text: (e as Error).message, tone: "error" });
+    }
+  };
+  if (!s) return null;
+  const fresh = s.findings.filter((f: Any) => f.status === "new");
+  if (!fresh.length && !s.last && !s.review) return null;
+  const at = s.last ? new Date(s.last.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : null;
+  return (
+    <section className="stand away" aria-label="While you were away">
+      <p className="eyebrow">While you were away</p>
+      {s.last && <p className="small">{s.last.summary}</p>}
+      {fresh.length > 0 && (
+        <ul className="plain-list away-list">
+          {fresh.slice(0, 4).map((f: Any) => (
+            <li key={f.id} className={`away-item ${f.important ? "important" : ""}`}>
+              <p>
+                <span className="tag subtle">{FINDING_LABEL[f.kind] ?? "Update"}</span> {f.headline}
+                {f.changeNote && <span className="muted small"> · {f.changeNote}</span>}
+              </p>
+              <p className="tiny muted">
+                {f.link ? (
+                  <a href={f.link} target="_blank" rel="noreferrer">
+                    “{f.subject}”
+                  </a>
+                ) : (
+                  `“${f.subject}”`
+                )}{" "}
+                · {f.sender} · {f.account}
+                {f.confidence !== "high" ? ` · ${f.confidence === "low" ? "not sure, please check" : "fairly sure"}` : ""}
+              </p>
+              <div className="row gap wrap">
+                <button className="btn small ghost" onClick={() => act(f.id, "keep")} aria-label={`Keep: ${f.headline}`}>
+                  Keep
+                </button>
+                {(f.taskId || f.commitmentId) && (
+                  <button className="btn small ghost" onClick={() => act(f.id, "done")} aria-label={`Done: ${f.headline}`}>
+                    Done
+                  </button>
+                )}
+                {f.taskId && (
+                  <button
+                    className="btn small ghost"
+                    onClick={() => {
+                      requestEdit(f.taskId);
+                      actions.setView("everything");
+                    }}
+                    aria-label={`Edit: ${f.headline}`}
+                  >
+                    Edit
+                  </button>
+                )}
+                {f.undoable && (
+                  <button className="btn small ghost" onClick={() => act(f.id, "undo")} aria-label={`Undo: ${f.headline}`}>
+                    Undo
+                  </button>
+                )}
+                <button className="btn small ghost" onClick={() => act(f.id, "dismiss")} aria-label={`Dismiss: ${f.headline}`}>
+                  Dismiss
+                </button>
+                <button className="btn small ghost quiet" onClick={() => act(f.id, "not_important")} aria-label={`Not important: ${f.headline}`}>
+                  Not important
+                </button>
+              </div>
+            </li>
+          ))}
+          {fresh.length > 4 && <li className="muted small">and {fresh.length - 4} more: ask Nikki “what came in from email?”</li>}
+        </ul>
+      )}
+      {offer && (
+        <div className="row gap wrap center-y">
+          <span className="small">You've marked several from {offer.sender} as not important. Ignore them from now on?</span>
+          <button
+            className="btn small"
+            onClick={async () => {
+              setS(await api<Any>("POST", "/api/inbox/ignore", { sender: offer.sender }));
+              setOffer(null);
+              actions.toast({ text: `Ignoring ${offer.sender}. You can undo this in Email → Senders.` });
+            }}
+          >
+            Ignore them
+          </button>
+          <button className="btn small ghost" onClick={() => setOffer(null)}>
+            No
+          </button>
+        </div>
+      )}
+      <div className="row gap wrap stand-actions">
+        <button
+          className="btn small"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              const r = await api<Any>("POST", "/api/inbox/review-now");
+              setS(r);
+              actions.toast({ text: r.result });
+              void actions.mutate("GET", "/api/state");
+            } catch (e) {
+              actions.toast({ text: (e as Error).message, tone: "error" });
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          {busy ? "Checking…" : "Check email now"}
+        </button>
+        {s.filtered > 0 && (
+          <button
+            className="btn small ghost"
+            onClick={() => {
+              actions.openChat();
+              actions.send("show me what you filtered out");
+            }}
+          >
+            {s.filtered} set aside as noise
+          </button>
+        )}
+      </div>
+      <p className="tiny muted">
+        {s.review ? `${s.review.plain}${s.review.status === "paused" ? " (paused)" : ""}.` : "Inbox reviews are off. Ask Nikki “review my emails at 7, 1 and 6” to turn them on."}
+        {at ? ` Last review ${at}.` : ""} Gmail is read only; nothing there is changed.
+      </p>
+    </section>
+  );
+}
+
 // ---------- Today: commitments both ways ----------
 
-export function CommitmentsCard({ actions }: { actions: AppActions }) {
+/** "send the proposal" → "to send the proposal"; "the revised proposal" stays as it is. */
+const promised = (what: string) => (/^(send|give|share|deliver|email|pay|return|forward|confirm|sign|call|reply|book|prepare|review|finish|submit|write|draft|update|check|introduce|arrange)\b/i.test(what) ? `to ${what}` : what);
+
+export function CommitmentsCard({ actions, tasks = [] }: { actions: AppActions; tasks?: { id: string; title: string; status: string }[] }) {
   const { data, setData } = useHandling();
   const [adding, setAdding] = useState(false);
   const [form, setForm] = useState({ direction: "mine", what: "", who: "", due: "" });
@@ -113,17 +266,29 @@ export function CommitmentsCard({ actions }: { actions: AppActions }) {
   };
   if (!data) return null;
   const open = data.commitments.filter((c: Any) => c.status === "open");
+  // People and obligations: who you owe, and who owes you. A promise that has a task says so (one responsibility):
+  // keeping the promise finishes its task, and finishing the task keeps the promise when the task is the promise itself.
   const mine = open.filter((c: Any) => c.direction === "mine");
+  const taskOf = (c: Any) => (c.taskId ? tasks.find((t) => t.id === c.taskId)?.title ?? null : null);
   const theirs = open.filter((c: Any) => c.direction === "theirs");
   const row = (c: Any) => (
     <li key={c.id} className="commit-row">
       <span>
-        <strong>{c.direction === "mine" ? (c.who ? `To ${c.who}` : "You owe") : c.who || "Someone"}</strong> · {c.what}
-        {c.due && <span className={`tag ${c.due < data.today ? "warn" : "subtle"}`}>{dayWord(c.due, data.today)}</span>}
+        <strong>{c.who || (c.direction === "mine" ? "Someone" : "Someone")}</strong>
+        {" — "}
+        {c.direction === "mine" ? `you promised ${promised(c.what)}` : `promised ${/^(send|give|share|deliver|email|pay|return|forward|confirm|sign|call|reply|book|prepare|review|finish)\b/i.test(c.what) ? `to ${c.what}` : `you ${c.what}`}`}
+        {c.due && <span className={`tag ${c.due < data.today ? "warn" : "subtle"}`}>{c.due < data.today ? dayWord(c.due, data.today) : `by ${dayWord(c.due, data.today)}`}</span>}
+        {c.taskId && (
+          <span className="muted small block">
+            On your tasks{taskOf(c) ? `: ${taskOf(c)}` : ""}
+            {tasks.find((t) => t.id === c.taskId)?.status === "done" ? " (done, but the promise is still open: mark it kept once it's delivered)" : ""}
+          </span>
+        )}
+        {c.source === "email" && !c.taskId && <span className="muted small block">Found in your email</span>}
       </span>
       <span className="row gap">
-        <button className="btn small ghost" onClick={() => call("PATCH", `/api/commitments/${c.id}`, { status: "done" })} aria-label={`Mark done: ${c.what}`}>
-          Done
+        <button className="btn small ghost" onClick={() => call("PATCH", `/api/commitments/${c.id}`, { status: "done" })} aria-label={`${c.direction === "mine" ? "Kept" : "Received"}: ${c.what}`}>
+          {c.direction === "mine" ? "Kept" : "Received"}
         </button>
         <button className="btn small ghost" onClick={() => call("PATCH", `/api/commitments/${c.id}`, { status: "dropped" })} aria-label={`Remove: ${c.what}`}>
           Remove
@@ -144,7 +309,7 @@ export function CommitmentsCard({ actions }: { actions: AppActions }) {
       {!open.length && !adding && <p className="muted small">Nothing tracked. Tell Nikki “I promised Asha the headcount by Thursday” or “Ravi owes me the deck by Friday”.</p>}
       {mine.length > 0 && (
         <>
-          <p className="label small">What you owe</p>
+          <p className="label small">What you owe others</p>
           <ul className="plain-list">{mine.map(row)}</ul>
         </>
       )}
@@ -199,7 +364,7 @@ function ago(iso: string): string {
   return new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 }
 
-const KIND_LABEL: Record<string, string> = { briefing: "Scheduled briefing", follow_up: "Follow-up", meeting_prep: "Meeting prep" };
+const KIND_LABEL: Record<string, string> = { briefing: "Scheduled briefing", follow_up: "Follow-up", meeting_prep: "Meeting prep", inbox_review: "Inbox review" };
 
 export function HandlingList({ actions, stopped }: { actions: AppActions; stopped: boolean }) {
   const { data, setData } = useHandling();
