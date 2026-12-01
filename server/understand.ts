@@ -67,7 +67,7 @@ const STATUSISH = /\b(?:is|was|are|were)\s+(?:the|my|it|that|this|those|these)\b
 const PREFISH = /\b(prioriti[sz]e|deprioriti[sz]e|ignore|(?:is|are) (?:important|a priority)|alert me (?:about|when)|watch (?:for|out for))\b/i;
 /** "Write another version", "give me an alternative": a second draft instead of revising the first. */
 const ANOTHER = /\b(another|second|alternative|different) (version|draft|option|reply)\b|\balternative\b/i;
-const CHANGEISH = /\b(?:add|put|schedule|book|block(?: out)?|move|reschedule|push|shift|bring (?:it )?forward|cancel|find (?:me )?(?:an?|some|\d+) (?:hour|hours|minutes|time|slot))\b[\s\S]{0,80}\b(?:today|tonight|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun|next week|this week|morning|afternoon|evening|\d{1,2}(?::\d{2})?\s*(?:am|pm)|at \d{1,2}|\d{1,2}(?:st|nd|rd|th)|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b|\b(?:move|reschedule|cancel|push) (?:it|that|this|the (?:meeting|call|appointment|event|dinner|lunch))\b/i;
+const CHANGEISH = /\b(?:add|put|schedule|book|block(?: out)?|move|reschedule|push|shift|bring (?:it )?forward|cancel|find (?:me )?(?:an?|some|\d+) (?:hour|hours|minutes|time|slot))\b[\s\S]{0,80}\b(?:today|tonight|tonite|tomorrow|tomorow|tommorow|tmrw|tmr|tmrrw|2moro|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun|next week|this week|morning|afternoon|evening|\d{1,2}(?::\d{2})?\s*(?:am|pm)|at \d{1,2}|\d{1,2}(?:st|nd|rd|th)|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b|\b(?:move|reschedule|cancel|push) (?:it|that|this|the (?:meeting|call|appointment|event|dinner|lunch))\b/i;
 const FOLLOW_UP = /\b(it|that|this|those|these|them|one|first|second|third|fourth|fifth|last|latest|top|full|actual|whole|original|say|says|said|mean|about|open|show|read|summari[sz]e|explain|same|instead|again|shorter|longer|warmer|move|change)\b/i;
 
 /** True when a message should be understood before it is answered (cheap: only messages that touch these areas). */
@@ -231,6 +231,18 @@ export function toRoute(o: Record<string, unknown>, c: { today: string; text: st
     return { route: "reply", text: `${why ? `${why.replace(/[.!]?$/, ".")} ` : ""}${tail}`, category: "unsupported" };
   }
   return { route: "planner", category };
+}
+
+/**
+ * A message that mixes a reminder or task with a calendar event ("remind me to call Ravi and add dinner tomorrow at 7")
+ * goes to the planner, which can't touch Google Calendar. It does the reminders and tasks and points to the one step
+ * that changes Google Calendar, so nothing is claimed that didn't happen.
+ */
+export function mixedCalendarNote(db: DB, text: string): string | undefined {
+  const t = plainAsk(text);
+  if (!CHANGEISH.test(t) || !/\b(remind|reminder|task|to-?do)\b/i.test(t)) return undefined;
+  if (!usableAccounts(db, "calendar").some((a) => a.services.includes("calendar_edit"))) return undefined;
+  return "The message also asks for a Google Calendar event. Do the reminders and tasks as usual. For the event, do NOT create a Nikki meeting and never say it is in Google Calendar: tell the user in one short line to send it on its own (for example: “add dinner tomorrow at 7”) so you can show it before adding it to Google Calendar.";
 }
 
 /** Given to the planner when the user asks for something to go in their calendar, so it never claims a Google event. */

@@ -8,7 +8,7 @@ import { getPrefs, notify, notifyTz, savePrefs } from "./system/notifications.js
 import { registerJobHandler, upsertJob } from "./system/jobs.js";
 import { dayBriefingAnswer, meetingPrepAnswer } from "./briefing.js";
 import { addCommitment, commitmentLine, findSameCommitment, listCommitments, setCommitmentStatus, type Commitment, type Direction } from "./commitments.js";
-import { accountName, usableAccounts } from "./google/accounts.js";
+import { accountName, listGoogleAccounts, usableAccounts } from "./google/accounts.js";
 import { eventsBetween } from "./google/calendarSync.js";
 import { searchEmail } from "./google/gmail.js";
 import { ask } from "./google/understand.js";
@@ -419,12 +419,9 @@ async function runBriefing(db: DB, r: Responsibility, tz: string) {
   const [h, m] = c.time.split(":").map(Number);
   if (h * 60 + m + 180 < Number(now.time.slice(0, 2)) * 60 + Number(now.time.slice(3))) return;
   await once(db, `briefing:${r.id}:${now.date}`, async () => {
-    const out = await withBudget(db, "briefing", () => dayBriefingAnswer(db, tz, undefined, { scheduled: h12(c.time) }));
-    if ("budget" in out) {
-      ran(db, r.id, `Skipped: ${out.budget}`);
-      await notify(db, { category: "budget", priority: "normal", title: "Briefing skipped", body: `${out.budget} Ask “brief me” when you want one.`, link: "/?view=context#ai-usage", dedupeKey: `briefing-budget-${now.date}` });
-      return;
-    }
+    let out = await withBudget(db, "briefing", () => dayBriefingAnswer(db, tz, undefined, { scheduled: h12(c.time) }));
+    // Over the background AI limit: still send the briefing, as plain facts (no AI, no cost), and say why.
+    if ("budget" in out) out = await dayBriefingAnswer(db, tz, undefined, { scheduled: h12(c.time), noAiReason: `${out.budget.replace(/\.?$/, ".")} No AI was used.` });
     // The chat message is written once per day: a retry after an interruption finds it and doesn't add another.
     const msgKey = `briefing:${r.id}:${now.date}:message`;
     if (!getSetting(db, msgKey)) {
@@ -466,6 +463,7 @@ async function runFollowUp(db: DB, r: Responsibility, tz: string) {
     const who = f.email || (/[\s"]/.test(f.person) ? `"${f.person}"` : f.person);
     let hit: { subject: string; account: string; link?: string | null } | null = null;
     let failed = 0;
+    const missed: string[] = [];
     for (const a of accounts) {
       try {
         const t = (await searchEmail(db, { accountId: a.id, query: `from:(${who}) after:${epoch(f.since)}`, limit: 3, fresh: true })).threads[0];
@@ -474,9 +472,12 @@ async function runFollowUp(db: DB, r: Responsibility, tz: string) {
           break;
         }
       } catch {
-        failed++; // checked again next time; reported below if no account could be checked
+        failed++; // checked again next time; reported below
+        missed.push(accountName(a));
       }
     }
+    // Accounts that need signing in again aren't checked at all: say so rather than report "no reply".
+    if (!f.accountId) for (const a of listGoogleAccounts(db)) if (a.status === "needs_reconnect" && a.services.includes("gmail") && !accounts.some((x) => x.id === a.id)) missed.push(`${accountName(a)} (needs you to sign in again)`);
     if (!hit && failed === accounts.length) {
       ran(db, r.id, "Couldn't check Gmail this time (Google didn't answer or needs you to reconnect). Trying again in 30 minutes");
       return;
@@ -486,12 +487,13 @@ async function runFollowUp(db: DB, r: Responsibility, tz: string) {
       finish(db, r.id, `${f.person} replied (“${hit.subject.slice(0, 60)}”)`);
       return;
     }
+    const partly = missed.length ? ` Couldn't check ${missed.join(" or ")} this time.` : "";
     if (f.by && now.date > f.by) {
-      await notify(db, { category: "follow_up", priority: "normal", title: `No reply from ${f.person} yet`, body: `You asked me to watch for it until ${dayLabel(f.by, now.date)}. Want to send a nudge? Ask me to draft one.`, link: CHAT_LINK, dedupeKey: `followup-late-${r.id}` });
-      finish(db, r.id, `No reply by ${f.by}`);
+      await notify(db, { category: "follow_up", priority: "normal", title: `No reply from ${f.person} yet`, body: `You asked me to watch for it until ${dayLabel(f.by, now.date)}.${partly} Want to send a nudge? Ask me to draft one.`, link: CHAT_LINK, dedupeKey: `followup-late-${r.id}` });
+      finish(db, r.id, `No reply by ${f.by}${partly ? ` (${partly.trim()})` : ""}`);
       return;
     }
-    ran(db, r.id, "No reply yet");
+    ran(db, r.id, missed.length ? `Couldn't check ${missed.join(" or ")} this time; no reply in the others yet` : "No reply yet");
     if (r.until && now.date > r.until) finish(db, r.id, "Ended (it was temporary)");
     return;
   }

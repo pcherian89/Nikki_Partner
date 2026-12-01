@@ -76,7 +76,7 @@ test("'did you save it to Gmail?' answers the question first, and says where the
 });
 
 const { setProvider } = await import("../provider/index.js");
-const { HANDLING, understandHandling, applyProposal, runHandling, listResponsibilities, changeResponsibility } = await import("../handling.js");
+const { HANDLING, understandHandling, applyProposal, runHandling, listResponsibilities, changeResponsibility, addResponsibility } = await import("../handling.js");
 const { listCommitments } = await import("../commitments.js");
 const { getPrefs, holdNow, listNotifications } = await import("../system/notifications.js");
 const { setControl } = await import("../system/controls.js");
@@ -394,6 +394,30 @@ test("your own chat never uses up the $0.25 background limit; background work do
     assert.ok(spend(db()).dayUsd >= 0.23);
     assert.throws(() => reserve(db(), "briefing", "nikki.background", 0.08), /Today's AI limit/);
   } finally {
+    delete process.env.NIKKI_FAKE_NOW;
+  }
+});
+
+test("over the background AI limit, a scheduled briefing still comes, as plain facts at no cost, and says why", async () => {
+  const { recordUsage, spend } = await import("../system/budget.js");
+  process.env.NIKKI_FAKE_NOW = "2026-12-10T07:35:00Z"; // Thu 10 Dec, 1:05 PM in India
+  fakeAi({ intent: "other" });
+  try {
+    for (const r of listResponsibilities(db())) changeResponsibility(db(), r.id, "remove");
+    await recordUsage(db(), { workflow: "briefing", agentId: "nikki.background", model: "claude-opus-5-5", usage: { inputTokens: 45_000, outputTokens: 4_000 }, status: "ok" });
+    assert.ok(spend(db()).dayUsd >= 0.23, "background spend near the limit");
+    const before = spend(db()).monthUsd;
+    addResponsibility(db(), { kind: "briefing", title: "A briefing every day at 1 PM", config: { time: "13:00", days: [0, 1, 2, 3, 4, 5, 6] } });
+    await runHandling(db());
+    const msg = recentMessages(db(), 1)[0];
+    assert.match(msg.text, /^Your 1 PM briefing\./);
+    assert.match(msg.text, /Today's AI limit .*No AI was used\. Here are the facts without a write-up/);
+    assert.equal(spend(db()).monthUsd, before, "no AI cost");
+    assert.equal(listNotifications(db()).items.filter((n) => n.title === "Briefing skipped").length, 0);
+    assert.equal(listNotifications(db()).items.filter((n) => n.title === "Your 1 PM briefing").length, 1);
+    assert.match(listResponsibilities(db())[0].lastResult ?? "", /^Sent as plain facts/);
+  } finally {
+    setProvider(null);
     delete process.env.NIKKI_FAKE_NOW;
   }
 });

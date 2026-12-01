@@ -64,7 +64,7 @@ import { proposeSend } from "./google/emailSend.js";
 const SEND_IT = /^\s*(?:ok(?:ay)?,?\s*|yes,?\s*|great,?\s*)?(?:please\s+)?send (?:it|this|that|the (?:draft|reply|email|mail))(?: now| please| for me)*[.!]?\s*$/i;
 import { approveAction, executeAction, getAction, rejectAction } from "./system/actions.js";
 import { usableAccounts } from "./google/accounts.js";
-import { needsUnderstanding, understandMessage } from "./understand.js";
+import { mixedCalendarNote, needsUnderstanding, understandMessage } from "./understand.js";
 import { statusAnswer } from "./actionStatus.js";
 import { addPreference, prefQuestion, prefSentence, type PrefKind } from "./google/preferences.js";
 
@@ -417,7 +417,7 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
   if (inFlight.has(ws)) throw new UserFacingError("Nikki is still working on your previous message.", 409, "busy");
   // Email and calendar look-ups ("show my latest emails", "what's on tomorrow?") are answered by the app itself, with
   // no AI and no cost. Anything else goes to the planner exactly as before. Personal workspace only.
-  let plannerNote: string | undefined;
+  let plannerNote: string | undefined = mixedCalendarNote(db, input.text);
   if (ws === "personal" && input.kind === "chat") {
     const profile = getProfile(db);
     const today = localNow(input.timezone).date;
@@ -602,7 +602,7 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
         const message = addMessage(db, { role: "assistant", text: answer.text, meta: { kind: input.kind, ...answer.meta, understood: route.category } as ChatMessage["meta"] });
         return { message, proposal: null };
       } else if (route?.route === "planner") {
-        plannerNote = route.note;
+        plannerNote = route.note ?? plannerNote;
         intent = null;
       } else intent = patterns();
     } else intent = patterns();

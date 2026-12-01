@@ -46,6 +46,7 @@ const google = {
   failNext: null as null | "network" | "refuse",
   sent: [] as Record<string, any>[],
   drafts: new Map<string, Record<string, any>>(),
+  inbox: [] as { id: string; threadId: string; from: string; fromName: string; subject: string }[],
   nextId: 1,
 };
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
@@ -137,6 +138,11 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
     const ev = google.events.find((e) => e.id === a.eventId);
     if (!ev) return json({ jsonrpc: "2.0", id: rpc.id, result: { isError: true, content: [{ type: "text", text: "Not Found" }] } });
     return reply(ev);
+  }
+  if (name === "search_threads" && /from:/.test(String(a.query))) {
+    const q = String(a.query);
+    const hits = google.inbox.filter((m) => q.toLowerCase().includes(m.fromName.split(" ")[0].toLowerCase()));
+    return reply({ threads: hits.map((m) => ({ id: m.threadId, messages: [{ id: m.id, sender: `${m.fromName} <${m.from}>`, subject: m.subject, date: "2026-12-01T06:20:00Z", labelIds: ["INBOX"] }] })) });
   }
   if (name === "search_threads") {
     const q = String(a.query ?? "");
@@ -462,4 +468,46 @@ test("turning sending off stops it at once, even for an email you'd already conf
   assert.equal(r.json.action.status, "failed");
   assert.match(r.json.action.error, /Sending is turned off/);
   assert.equal(sends().filter((m) => m.subject === "Later").length, 0);
+});
+
+// ---------- Release 2 checks: follow-ups across two Gmail accounts ----------
+
+test("a follow-up across two Gmail accounts: one that can't be checked is named (never a silent 'no reply'); a reply in the other is found once", async () => {
+  const { addResponsibility, runHandling, listResponsibilities, needsAttention } = await import("../handling.js");
+  const notif = await import("../system/notifications.js");
+  // A second Gmail ("Revivo") whose Google access isn't working this time.
+  db().prepare("INSERT INTO connected_accounts (id, provider, label, space_id, status, services, created_at, updated_at, email) VALUES ('acc-revivo', 'google_personal', 'Revivo', 'personal', 'connected', '[\"gmail\"]', datetime('now'), datetime('now'), 'pothen@revivo.example')").run();
+  const r = addResponsibility(db(), { kind: "follow_up", title: "Tell you when Ravi Menon replies", config: { mode: "their_reply", person: "Ravi Menon", since: "2026-11-30T00:00:00Z" } as any });
+  await runHandling(db());
+  let now = listResponsibilities(db()).find((x) => x.id === r.id)!;
+  assert.match(now.lastResult ?? "", /^Couldn't check Revivo this time; no reply in the others yet/);
+  assert.equal(needsAttention(now), true, "shown as needing a look");
+  // Ravi replies (in the first account). The next check finds it and tells you once.
+  google.inbox.push({ id: "m-ravi", threadId: "t-ravi", from: "ravi@sponsor.example", fromName: "Ravi Menon", subject: "Re: Sponsorship deck" });
+  db().prepare("UPDATE responsibilities SET last_run_at = ? WHERE id = ?").run(new Date(Date.parse("2026-12-01T06:30:00Z") - 31 * 60_000).toISOString(), r.id);
+  await runHandling(db());
+  now = listResponsibilities(db(), { includeDone: true }).find((x) => x.id === r.id)!;
+  assert.match(now.lastResult ?? "", /^Ravi Menon replied/);
+  assert.notEqual(now.status, "active");
+  const n = notif.listNotifications(db()).items.filter((x: any) => x.title === "Ravi Menon replied");
+  assert.equal(n.length, 1);
+  await runHandling(db());
+  assert.equal(notif.listNotifications(db()).items.filter((x: any) => x.title === "Ravi Menon replied").length, 1, "never twice");
+  // An account that needs signing in again is named too.
+  db().prepare("UPDATE connected_accounts SET status = 'needs_reconnect' WHERE id = 'acc-revivo'").run();
+  const r2 = addResponsibility(db(), { kind: "follow_up", title: "Tell you when Meera replies", config: { mode: "their_reply", person: "Meera", since: "2026-11-30T00:00:00Z" } as any });
+  await runHandling(db());
+  assert.match(listResponsibilities(db()).find((x) => x.id === r2.id)!.lastResult ?? "", /Couldn't check Revivo \(needs you to sign in again\) this time/);
+  db().prepare("DELETE FROM connected_accounts WHERE id = 'acc-revivo'").run();
+});
+
+test("calendar wording: informal phrasing and small slips reach the calendar step; reminders and questions don't; mixed requests are handled honestly", async () => {
+  const { needsUnderstanding, mixedCalendarNote } = await import("../understand.js");
+  const yes = ["add dinner tmrw at 7", "pls add gym tomorow 6am", "Put the call on Friday at 3pm!!", "move that meeting to friday", "push the board call to next week", "cancel the appointment we discussed", "find me an hour for Revivo work tomorrow", "block out 2 hours on thursday for the proposal", "reschedule it to monday 10am", "book lunch with Asha on fri at 1"];
+  const no = ["remind me to call Ravi tomorrow at 5", "add a task to send the deck by friday", "thanks!", "what's the weather like"];
+  for (const t of yes) assert.equal(needsUnderstanding(db(), t), true, t);
+  for (const t of no) assert.equal(needsUnderstanding(db(), t) && /remind|task/.test(t), false, t);
+  assert.match(mixedCalendarNote(db(), "remind me to call Ravi and add dinner tomorrow at 7")!, /never say it is in Google Calendar/);
+  assert.equal(mixedCalendarNote(db(), "remind me to call Ravi tomorrow"), undefined);
+  assert.equal(mixedCalendarNote(db(), "add dinner tomorrow at 7"), undefined);
 });
