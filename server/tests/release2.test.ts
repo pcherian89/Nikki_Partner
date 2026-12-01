@@ -374,3 +374,26 @@ test("with two briefings, 'stop the 1:15 briefing' stops that one; an unclear re
     delete process.env.NIKKI_FAKE_NOW;
   }
 });
+
+test("your own chat never uses up the $0.25 background limit; background work does", async () => {
+  const { reserve, releaseReservation, recordUsage, runAsBackground, spend, backgroundAgent } = await import("../system/budget.js");
+  process.env.NIKKI_FAKE_NOW = "2026-12-09T07:00:00Z";
+  try {
+    // Heavy chat today: $0.40 of planning and email (in the foreground).
+    await recordUsage(db(), { workflow: "planner", model: "claude-opus-5-5", usage: { inputTokens: 50_000, outputTokens: 10_000 }, status: "ok" });
+    assert.ok(spend(db()).monthUsd >= 0.39);
+    assert.equal(spend(db()).dayUsd, 0, "chat isn't background spend");
+    const rid = reserve(db(), "briefing", "nikki.background", 0.08);
+    releaseReservation(db(), rid);
+    // Background calls are recorded as background, and they do count.
+    await runAsBackground(async () => {
+      assert.equal(backgroundAgent(), "nikki.background");
+      await recordUsage(db(), { workflow: "briefing", agentId: backgroundAgent(), model: "claude-opus-5-5", usage: { inputTokens: 40_000, outputTokens: 4_000 }, status: "ok" });
+    });
+    assert.equal(backgroundAgent(), null, "outside, chat is foreground");
+    assert.ok(spend(db()).dayUsd >= 0.23);
+    assert.throws(() => reserve(db(), "briefing", "nikki.background", 0.08), /Today's AI limit/);
+  } finally {
+    delete process.env.NIKKI_FAKE_NOW;
+  }
+});

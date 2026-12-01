@@ -287,8 +287,10 @@ function BudgetCard({ ov, call }: { ov: Any; call: Call }) {
       <h2 className="h3">AI usage</h2>
       <div className="stat-grid">
         <div>
-          <span className="stat-label">Today</span>
-          <strong className="stat-value">{money(s.dayUsd)}</strong>
+          <span className="stat-label">Background today</span>
+          <strong className="stat-value">
+            {money(s.dayUsd)} <span className="tiny muted">of {money(s.dailyUsd)}</span>
+          </strong>
         </div>
         <div>
           <span className="stat-label">This month</span>
