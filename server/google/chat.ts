@@ -5,7 +5,7 @@ import { listSpaces } from "../system/spaces.js";
 import { accountName, listGoogleAccounts, usableAccounts, type GoogleAccount } from "./accounts.js";
 import { eventsBetween, STALE_MS, syncGoogleCalendar, UNAVAILABLE_RETRY_MS } from "./calendarSync.js";
 import { getFeeds } from "../calendar.js";
-import { getConversation, reasonText, searchEmail, type EmailSummary } from "./gmail.js";
+import { getConversation, latestFromSender, reasonText, searchEmail, sortNewest, type EmailSummary } from "./gmail.js";
 import { GoogleError, type ApprovalRequest } from "./mcp.js";
 import { UserFacingError } from "../errors.js";
 import { composeEmail, draftReply, explainEmail } from "./understand.js";
@@ -298,13 +298,13 @@ export function broaderQueries(query: string): string[] {
 }
 
 /** searchEmail, then the broader forms of a sender search if the first found nothing. */
-async function searchWithFallback(db: DB, o: { accountId: string; query: string; limit: number }, tz: string) {
-  let r = await searchEmail(db, { accountId: o.accountId, query: gmailDates(o.query, tz), limit: o.limit });
+async function searchWithFallback(db: DB, o: { accountId: string; query: string; limit: number; fresh?: boolean }, tz: string) {
+  let r = await searchEmail(db, { accountId: o.accountId, query: gmailDates(o.query, tz), limit: o.limit, fresh: o.fresh });
   const omitted = [...r.omitted];
   let used = o.query;
   if (!r.threads.length) {
     for (const q of broaderQueries(o.query)) {
-      const next = await searchEmail(db, { accountId: o.accountId, query: gmailDates(q, tz), limit: o.limit });
+      const next = await searchEmail(db, { accountId: o.accountId, query: gmailDates(q, tz), limit: o.limit, fresh: o.fresh });
       omitted.push(...next.omitted);
       if (next.threads.length) {
         r = next;
@@ -320,6 +320,9 @@ const heldBack = (omitted: { reason: string; count: number }[]) => {
   const held = omitted.reduce((n, o) => n + o.count, 0);
   return held ? ` Google held back ${held} conversation${held === 1 ? "" : "s"} for safety (${[...new Set(omitted.map((o) => reasonText(o.reason)))].join(", ")}), so I can't see ${held === 1 ? "it" : "them"}; open Gmail to check.` : "";
 };
+
+/** Conversations looked at per account to find "their latest email". */
+export const PICK_SEARCH_LIMIT = 10;
 
 /** Up to this many Gmail accounts are searched together. */
 export const MAX_SEARCH_ACCOUNTS = 5;
@@ -349,18 +352,23 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
   const accounts = pickAccounts(all, intent.account);
   if (!accounts) return { text: `I don't have an account called “${intent.account}”. Your connected Gmail accounts are: ${accountList(all)}.`, meta: { google: { kind: "notice" } } };
   let target: { accountId: string; threadId: string } | null = null;
+  let usedQuery = intent.query ?? "";
   if (intent.query === null) {
     target = lastShownEmail(db, intent.pick ?? 1);
     if (!target) return null; // nothing shown yet: "what does it say?" is the planner's question
   } else {
-    const found: EmailSummary[] = [];
+    let found: EmailSummary[] = [];
     const errors: string[] = [];
     const omitted: { reason: string; count: number }[] = [];
     const tried = new Set<string>([intent.query]);
+    const usedBy = new Map<string, string>();
     for (const a of accounts) {
       try {
-        const r = await searchWithFallback(db, { accountId: a.id, query: intent.query, limit: 3 }, tz);
+        // "Their latest email": look at enough conversations (Gmail doesn't always list the newest first) and
+        // fetch fresh, so an email that arrived a minute ago isn't missed.
+        const r = await searchWithFallback(db, { accountId: a.id, query: intent.query, limit: PICK_SEARCH_LIMIT, fresh: true }, tz);
         found.push(...r.threads);
+        r.threads.forEach((t) => usedBy.set(t.threadId, r.used));
         omitted.push(...r.omitted);
         if (!r.threads.length) broaderQueries(intent.query).forEach((q) => tried.add(q));
       } catch (e) {
@@ -368,7 +376,8 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
         errors.push(`${a.email}: ${(e as Error).message}`);
       }
     }
-    found.sort((x, y) => (Date.parse(y.date ?? "") || 0) - (Date.parse(x.date ?? "") || 0));
+    // Newest by the message that matters: from the person you named, never your own later reply or forward.
+    found = sortNewest(found, intent.query, all.map((a) => a.email ?? ""));
     if (!found.length) {
       return {
         text: errors.length ? `I couldn't search Gmail just now. ${errors[0]}` : `I couldn't find an email ${intent.label.replace(/^(?:Email|Reply to the email)\s*/, "") || "like that"}. I searched Gmail for: ${[...tried].join(", then ")}.${heldBack(omitted)} Try their name as it appears in Gmail, or their email address.`,
@@ -376,6 +385,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
       };
     }
     target = { accountId: found[0].accountId, threadId: found[0].threadId };
+    usedQuery = usedBy.get(found[0].threadId) ?? intent.query;
   }
   const acct = all.find((a) => a.id === target!.accountId);
   const via = all.length > 1 && acct ? ` · ${accountName(acct)}` : "";
@@ -383,7 +393,7 @@ async function understandAnswer(db: DB, intent: Extract<Intent, { kind: "email_e
     if (intent.kind === "email_open") {
       // Word for word, no AI: the latest message in the conversation, as Gmail has it.
       const c = await getConversation(db, target.accountId, target.threadId);
-      const m = c.messages.at(-1);
+      const m = latestFromSender(c.messages, usedQuery);
       const body = (m?.body || "(No text. Open it in Gmail to see it.)").trim();
       const cut = body.length > 4000;
       const head = `From: ${m?.sender ?? ""}${m?.senderEmail && m.senderEmail !== m.sender ? ` <${m.senderEmail}>` : ""}\nDate: ${m?.date ? fmtWhen(m.date, tz) : ""}\nSubject: ${c.subject}${m?.attachments.length ? `\nAttachments: ${m.attachments.map((a) => a.filename).join(", ")}` : ""}`;
@@ -733,7 +743,7 @@ export async function answerIntent(db: DB, intent: Intent, tz: string): Promise<
       }
     }
     if (approvals.length && !results.length) return approvalAnswer(db, approvals[0]);
-    results.sort((x, y) => (Date.parse(y.date ?? "") || 0) - (Date.parse(x.date ?? "") || 0));
+    results.splice(0, results.length, ...sortNewest(results, intent.query));
     if (intent.triage) return triageAnswer(db, intent, results.slice(0, intent.limit), { accounts, all, errors, approvals, searchUrl, tz });
     const items = results.slice(0, intent.limit).map((r) => ({
       accountId: r.accountId,
