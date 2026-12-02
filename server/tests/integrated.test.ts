@@ -149,7 +149,7 @@ test("6–7. an urgent commitment changes the day; the day is revised without lo
 test("8. a reminder is created from chat and fires; closed-app push counts as verified only after the device confirms", async () => {
   reply({ actions: [act("create_reminder", { title: "Follow up on the proposal", date: "2026-10-22", time: "09:00" })] });
   const r = await chat("Remind me tomorrow morning to follow up on the proposal.");
-  assert.equal(r.json.state.reminders[0].localTime, "09:00");
+  assert.equal(r.json.state.reminders.find((x: any) => x.title === "Follow up on the proposal").localTime, "09:00");
   assert.equal(r.json.state.tasks.filter((t: any) => /follow up/i.test(t.title)).length, 0, "a reminder is not a task");
   await api("POST", "/api/push/subscribe", { endpoint: "https://push.example.test/x", keys: { p256dh: "k", auth: "a" } });
   const sent: any[] = [];
@@ -164,7 +164,7 @@ test("8. a reminder is created from chat and fires; closed-app push counts as ve
   const fired = await tickReminders(getDb("personal"), TZ, deliverByPush(getDb("personal")));
   assert.deepEqual(fired[0].channels, ["in-app", "push"]);
   assert.equal(sent.at(-1).body, "Follow up on the proposal");
-  assert.equal((await state()).reminders[0].status, "due");
+  assert.equal((await state()).reminders.find((x: any) => x.title === "Follow up on the proposal").status, "due");
   setPushSender(null);
 });
 
@@ -211,7 +211,7 @@ test("13. days later, after a restart, Nikki still has the context", async () =>
   assert.equal(f.projects.active_and_paused[0].target_date, "2027-01-21");
   assert.ok(f.reminders.length >= 1, "the due reminder is still there");
   const s = await state();
-  assert.equal(s.reminders[0].status, "due");
+  assert.equal(s.reminders.find((x: any) => x.title === "Follow up on the proposal").status, "due");
 });
 
 test("14–15. the weekly review separates what was done, what wasn't, project progress and what can't be known", async () => {

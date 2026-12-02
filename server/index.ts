@@ -1,4 +1,5 @@
 import express, { NextFunction, Request, Response } from "express";
+import { alignPlannedReminders } from "./autoRemind.js";
 import { timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -1037,6 +1038,13 @@ if (isMain) {
       const tz = resolveTimezone(getProfile(db), getSetting(db, "last_timezone") ?? undefined);
       syncStale(db, tz);
       if (ws === "personal") syncGoogleStale(db, tz);
+      if (ws === "personal") {
+        try {
+          alignPlannedReminders(db, tz); // today's and tomorrow's tasks each have a reminder on their day
+        } catch (e) {
+          console.warn(`[reminders] ${(e as Error).message}`);
+        }
+      }
     }
   }, 15 * 60 * 1000).unref();
   // Fire reminders when their time comes, whether or not the app is open. Delivery to closed apps is by push (opt-in).

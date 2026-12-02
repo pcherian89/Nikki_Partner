@@ -714,9 +714,9 @@ test("a task from email lands on the right day with its suggested reminder, says
   assert.equal(t.deadline, "2026-12-10");
   assert.equal(t.plannedDate, inbox.dayFor("this_week", { today, due: "2026-12-10", urgent: false }), "on this week's list, not only in Everything");
   const r = db().prepare("SELECT remind_at FROM reminders WHERE task_id = ? AND status = 'pending'").get(t.id) as { remind_at: string };
-  assert.equal(r.remind_at, "2026-12-09T03:30:00.000Z", "reminder at 9:00 AM India time the day before");
+  assert.equal(r.remind_at, "2026-12-03T03:30:00.000Z", "Nikki's reminder sits on the day it's planned (9:00 AM India time kept)");
   const f = inbox.listFindings(db()).find((x) => x.taskId === t.id)!;
-  assert.match(inbox.placementOf(db(), f, TZ)!, /^In Tasks for .+ · due Thu 10 Dec · reminder Wed 9 Dec, 9:00 AM$/);
+  assert.match(inbox.placementOf(db(), f, TZ)!, /^In Tasks for .+ · due Thu 10 Dec · reminder Thu 3 Dec, 9:00 AM$/);
   updateTask(db(), t.id, { plannedDate: "2026-12-08" });
   assert.match(inbox.placementOf(db(), f, TZ)!, /^In Tasks for Tue 8 Dec/, "moving it is reflected");
 

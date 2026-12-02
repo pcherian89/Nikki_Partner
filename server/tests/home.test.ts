@@ -12,8 +12,9 @@ process.env.NIKKI_FAKE_NOW = "2026-12-01T03:30:00Z"; // 09:00 in India
 
 const { getDb, wipe, createTask, getTask } = (await import("../db.js")) as any;
 const { homeDashboard, actOnHome, undoHome, lastHomeItems } = await import("../home.js");
-const { autoRemind, suggestReminderTime } = await import("../autoRemind.js");
-const { createReminder, editReminder } = await import("../reminders.js");
+const { autoRemind, suggestReminderTime, alignPlannedReminders } = await import("../autoRemind.js");
+const { setTaskFields } = await import("../commands.js");
+const { createReminder, editReminder, cancelReminder } = await import("../reminders.js");
 const { addCommitment } = await import("../commitments.js");
 const { ruleTriage, OWN_ACCOUNTS_REASON } = await import("../google/triage.js");
 const { HOMEISH } = await import("../understand.js");
@@ -108,4 +109,39 @@ test("mail between your own accounts is never waiting on others", () => {
 test("Home phrases go to the planner, other edits don't", () => {
   for (const s of ["You can remove the security alerts , as I checked it", "I've paid the bill", "Remove this from Home", "This isn't important"]) assert.ok(HOMEISH.test(s), s);
   for (const s of ["remove the link from the draft", "what's on my calendar today?"]) assert.ok(!HOMEISH.test(s), s);
+});
+
+const ctx = { tz: TZ, viewer: { clientId: null, prevSeenAt: null } } as any;
+const localDay = (iso: string) => new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(new Date(iso));
+
+test("a task on today has a reminder today; moving the task moves Nikki's reminder, never yours", async () => {
+  const t = createTask(db(), { title: "Pay the card bill", type: "action", status: "open", deadline: "2026-12-01" });
+  alignPlannedReminders(db(), TZ);
+  assert.equal(localDay(reminders(t.id)[0].remind_at), "2026-12-01", "due today, nothing planned: reminded today");
+  const mine = createReminder(db(), { title: "Call them first", taskId: t.id, when: { date: "2026-12-05", time: "10:00" } }, TZ).reminder;
+  setTaskFields(db(), t.id, { plannedDate: "2026-12-03" }, ctx);
+  const rs = reminders(t.id);
+  assert.equal(localDay(rs.find((r) => r.source === "nikki").remind_at), "2026-12-03", "Nikki's reminder follows the task");
+  assert.equal(rs.find((r) => r.id === mine.id).remind_at, mine.remindAt, "yours stays where you put it");
+  assert.equal(getTask(db(), t.id).deadline, "2026-12-01", "the deadline is unchanged");
+});
+
+test("a reminder you removed isn't added back; a finished task shows under Done today and closes its reminders", async () => {
+  const t = createTask(db(), { title: "Send the invoice", type: "action", status: "open", plannedDate: "2026-12-01" });
+  alignPlannedReminders(db(), TZ);
+  const r = reminders(t.id)[0];
+  assert.equal(r.source, "nikki");
+  cancelReminder(db(), r.id, TZ);
+  alignPlannedReminders(db(), TZ);
+  assert.equal(reminders(t.id).length, 0, "not added back");
+  setTaskFields(db(), t.id, { status: "done" }, ctx);
+  const t2 = createTask(db(), { title: "Book the room", type: "action", status: "open", plannedDate: "2026-12-01" });
+  alignPlannedReminders(db(), TZ);
+  let d = await homeDashboard(db(), TZ, { fresh: true });
+  assert.match([d.next, ...d.attention].find((i) => i?.id === `task:${t2.id}`)?.detail ?? "", /Reminder 4:00 PM/, "the reminder shows on the task");
+  setTaskFields(db(), t2.id, { status: "done" }, ctx);
+  assert.equal(reminders(t2.id).length, 0, "its reminder is closed");
+  d = await homeDashboard(db(), TZ, { fresh: true });
+  assert.deepEqual(d.done.map((x) => x.title).sort(), ["Book the room", "Send the invoice"]);
+  assert.match(d.tiles.tasks.line, /2 done/);
 });

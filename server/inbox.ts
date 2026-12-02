@@ -10,7 +10,7 @@ import { ask } from "./google/understand.js";
 import { AUTOMATED, isOrganisation, MARKETING, MATTERS } from "./google/emailRules.js";
 import { BUCKETS, ownEmails, triageKey } from "./google/triage.js";
 import { createReminder, reanchorForTask } from "./reminders.js";
-import { autoRemind } from "./autoRemind.js";
+import { alignTaskReminders } from "./autoRemind.js";
 import { forgetHomeCache } from "./briefing.js";
 
 /**
@@ -367,7 +367,7 @@ function organise(db: DB, c: Candidate, raw: Record<string, unknown>, ctx: { ite
     remindFor(db, t.id, t.title, raw.remindAt, ctx.tz);
     // Something to do today or tomorrow with no time in the email: Nikki's own reminder at a sensible time. Not for a
     // request you haven't agreed to, unless it's urgent.
-    if (fixedKind !== "request" || ctx.urgent) autoRemind(db, ctx.tz, t);
+    alignTaskReminders(db, ctx.tz, t.id); // a reminder on the day it is planned
   } else if (due && dueFirm && sameTask && !sameTask.deadline) {
     updateTask(db, sameTask.id, { deadline: due });
   }

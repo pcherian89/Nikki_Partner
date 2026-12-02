@@ -286,7 +286,9 @@ if (!process.env.PREVIEW_FRESH) {
   const today1 = createTask(db, { title: "Book the physio room for Saturday", type: "action", status: "open", plannedDate: "2026-12-01" } as any);
   const { autoRemind } = await import("../server/autoRemind.js");
   autoRemind(db, "Asia/Kolkata", { id: today1.id, title: today1.title, plannedDate: "2026-12-01", deadline: null });
-  createTask(db, { title: "Send the November invoice", type: "action", status: "done", plannedDate: "2026-12-01" } as any);
+  const inv = createTask(db, { title: "Send the November invoice", type: "action", status: "open", plannedDate: "2026-12-01" } as any);
+  const { updateTask } = (await import("../server/db.js")) as any;
+  updateTask(db, inv.id, { status: "done" });
   const { clearFromHome } = await import("../server/home.js");
   clearFromHome(db, `email:${start.accountId}|t-sec01`, "handled", "1", "Google: new sign-in on Mac");
   createTask(db, { title: "Supplier: Kerala Sports Kits, GST 32ABCDE1234F1Z5, contact Anil (example)", type: "reference", status: "open" } as any);
