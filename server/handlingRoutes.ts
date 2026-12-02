@@ -8,7 +8,7 @@ import { changeResponsibility, reviewHeadline, describe, listResponsibilities, n
 import { addCommitment, deleteCommitment, editCommitment, getCommitment, listCommitments, setCommitmentStatus } from "./commitments.js";
 import { getTask, updateTask } from "./db.js";
 import { activeReminders, reanchorForTask } from "./reminders.js";
-import { actOnFinding, filteredRecently, ignoreSender, listFindings, reviewInbox, reviewSummary, sinceSummary } from "./inbox.js";
+import { MAX_THREADS_ON_REQUEST, actOnFinding, filteredRecently, ignoreSender, listFindings, placeEmailTasksOnce, placementOf, reviewInbox, reviewSummary, sinceSummary } from "./inbox.js";
 import { forgetHomeCache, whereThingsStand } from "./briefing.js";
 import { usableAccounts } from "./google/accounts.js";
 import { getPrefs } from "./system/notifications.js";
@@ -115,8 +115,9 @@ function inboxState() {
   const since = new Date(Date.now() - 3 * 864e5).toISOString();
   const { last } = sinceSummary(d, since);
   const review = listResponsibilities(d).find((r) => r.kind === "inbox_review") ?? null;
+  placeEmailTasksOnce(d, tz());
   return {
-    findings: listFindings(d, { status: ["new", "kept", "done"], since, limit: 40 }).map((f) => ({ ...f, headline: reviewHeadline(f) })),
+    findings: listFindings(d, { status: ["new", "kept", "done"], since, limit: 40 }).map((f) => ({ ...f, headline: reviewHeadline(f), placed: placementOf(d, f, tz()) })),
     last: last ? { ...last, summary: reviewSummary(last) } : null,
     filtered: filteredRecently(d, 2).length,
     review: review ? { id: review.id, status: review.status, plain: describe(review.kind, review.config, review.until, localNow(tz()).date) } : null,
@@ -142,7 +143,7 @@ handlingRouter.post("/api/inbox/review-now", h(async (_req, res) => {
   if (reviewing) throw new UserFacingError("A review is already running.", 409, "busy");
   reviewing = true;
   try {
-    const r = await reviewInbox(db(), tz());
+    const r = await reviewInbox(db(), tz(), { maxThreads: MAX_THREADS_ON_REQUEST });
     forgetHomeCache();
     res.json({ ...inboxState(), result: reviewSummary(r) });
   } finally {

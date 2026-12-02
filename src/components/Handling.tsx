@@ -38,16 +38,26 @@ export function useHandling() {
 
 // ---------- Home ----------
 
+/** Fired when something changes what Home should show (an email review, a finding acted on). */
+const HOME_REFRESH = "nikki:home-refresh";
+const refreshHome = () => window.dispatchEvent(new Event(HOME_REFRESH));
+
 export function HomeStand({ actions }: { actions: AppActions }) {
   const [s, setS] = useState<Any | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let live = true;
-    api<Any>("GET", "/api/home/stand")
-      .then((r) => live && setS(r))
-      .catch(() => live && setFailed(true));
+    const load = (fresh = false) =>
+      api<Any>("GET", `/api/home/stand${fresh ? "?fresh=1" : ""}`)
+        .then((r) => live && setS(r))
+        .catch(() => live && setFailed(true));
+    load();
+    // After an email review (or acting on its items), Home shows the new picture straight away.
+    const again = () => void load(true);
+    window.addEventListener(HOME_REFRESH, again);
     return () => {
       live = false;
+      window.removeEventListener(HOME_REFRESH, again);
     };
   }, []);
   const go = (v: View) => actions.setView(v);
@@ -151,7 +161,10 @@ export function AwayCard({ actions }: { actions: AppActions }) {
     try {
       const r = await api<Any>("POST", `/api/inbox/findings/${id}`, { action });
       setS(r);
+      refreshHome();
       if (r.offer) setOffer(r.offer);
+      const f = (r.findings as Any[]).find((x) => x.id === id);
+      if (action === "keep") actions.toast({ text: f?.placed ? `Kept. ${f.placed}.` : "Kept." });
       void actions.mutate("GET", "/api/state");
     } catch (e) {
       actions.toast({ text: (e as Error).message, tone: "error" });
@@ -181,6 +194,7 @@ export function AwayCard({ actions }: { actions: AppActions }) {
                 <span className="tag subtle">{FINDING_LABEL[f.kind] ?? "Update"}</span> {f.headline}
                 {f.changeNote && <span className="muted small"> · {f.changeNote}</span>}
               </p>
+              {f.placed && <p className="small placed">{f.placed}</p>}
               <p className="tiny muted">
                 {f.link ? (
                   <a href={f.link} target="_blank" rel="noreferrer">
@@ -208,9 +222,9 @@ export function AwayCard({ actions }: { actions: AppActions }) {
                       requestEdit(f.taskId);
                       actions.setView("everything");
                     }}
-                    aria-label={`Edit: ${f.headline}`}
+                    aria-label={`Move or change: ${f.headline}`}
                   >
-                    Edit
+                    Move or change
                   </button>
                 )}
                 {f.undoable && (
@@ -257,6 +271,7 @@ export function AwayCard({ actions }: { actions: AppActions }) {
             try {
               const r = await api<Any>("POST", "/api/inbox/review-now");
               setS(r);
+              refreshHome();
               actions.toast({ text: r.result });
               void actions.mutate("GET", "/api/state");
             } catch (e) {

@@ -4663,3 +4663,5 @@ a.g-row { justify-content: space-between; color: inherit; text-decoration: none;
   .add-row.capture > :first-child { flex: 1 1 100%; width: 100%; }
   .add-row.capture select { flex: 1 1 auto; }
 }
+.away-item .placed { color: var(--ink, inherit); font-weight: 500; }
+.away-item .placed::before { content: "→ "; color: var(--accent, #e08a3c); }
