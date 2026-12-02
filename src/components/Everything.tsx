@@ -31,6 +31,7 @@ type Group = { key: string; title: string; hint: string; items: Task[] };
  */
 export function Everything({ state, actions }: { state: AppState; actions: AppActions }) {
   const [title, setTitle] = useState("");
+  const [kind, setKind] = useState<"auto" | "action" | "idea" | "reference">("auto");
   const complete = useCompletion(state, actions);
   const [openProject, setOpenProject] = useState<string | null>(null);
   const { data: handling, setData: setHandling } = useHandling();
@@ -59,9 +60,9 @@ export function Everything({ state, actions }: { state: AppState; actions: AppAc
   const add = async () => {
     const t = title.trim();
     if (!t) return;
-    // Without live AI (demo, or no key) it's added as a plain task, as before.
-    if (state.workspace === "demo" || !state.liveAvailable) {
-      if (await actions.mutate("POST", "/api/tasks", { title: t, type: "action" })) setTitle("");
+    // Chosen by hand (or no live AI): added exactly as that type, no AI involved.
+    if (kind !== "auto" || state.workspace === "demo" || !state.liveAvailable) {
+      if (await actions.mutate("POST", "/api/tasks", { title: t, type: kind === "auto" ? "action" : kind })) setTitle("");
       return;
     }
     // Nikki works out what it is (task, reminder, commitment, waiting-for, saved information) and says where it went.
@@ -119,12 +120,18 @@ export function Everything({ state, actions }: { state: AppState; actions: AppAc
         }}
       >
         <AutoTextarea
-          placeholder="Add anything in your own words: “Finish the proposal by Friday”, “Ravi promised to send me the revised budget”, “Remind me to call the supplier tomorrow”, “Remember these supplier details: …”"
+          placeholder="Tell Nikki what you'd like to add, for example “Finish the report by Friday” or “I'm waiting for the revised budget”"
           value={title}
           onChange={setTitle}
           submitOnEnter
           aria-label="Add anything"
         />
+        <select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)} aria-label="Add as">
+          <option value="auto">Nikki decides</option>
+          <option value="action">Task</option>
+          <option value="idea">Idea</option>
+          <option value="reference">Note</option>
+        </select>
         <button className="btn primary" disabled={!title.trim()}>
           Add
         </button>
@@ -148,7 +155,7 @@ export function Everything({ state, actions }: { state: AppState; actions: AppAc
 
       <section className="card list-section" aria-label="Commitments and waiting for">
         <h2 className="h3">Commitments and waiting for {count(commitments.length + waitingTasks.length)}</h2>
-        {!commitments.length && !waitingTasks.length && <p className="muted small">Nothing tracked. Say “I promised Asha the headcount by Thursday” or “Ravi owes me the deck”.</p>}
+        {!commitments.length && !waitingTasks.length && <p className="muted small">Nothing tracked. Say “I promised to send the proposal tomorrow” or “I'm waiting for the revised budget”.</p>}
         {mine.length > 0 && (
           <div className="group">
             <p className="label small">What you promised ({mine.length})</p>
@@ -193,12 +200,12 @@ export function Everything({ state, actions }: { state: AppState; actions: AppAc
 
       <section className="card list-section" aria-label="Ideas">
         <h2 className="h3">Ideas {count(ideas.length)}</h2>
-        {ideas.length ? <TaskList items={ideas} state={state} actions={actions} onToggle={complete} /> : <p className="muted small">No ideas saved. Say “Idea: …” to keep one.</p>}
+        {ideas.length ? <TaskList items={ideas} state={state} actions={actions} onToggle={complete} /> : <p className="muted small">No ideas saved yet.</p>}
       </section>
 
-      <section className="card list-section" aria-label="Saved information">
-        <h2 className="h3">Saved information {count(saved.length)}</h2>
-        <p className="muted small">Notes and details you asked Nikki to keep. What Nikki has learnt about you and how you work is under Context.</p>
+      <section className="card list-section" aria-label="Notes and saved information">
+        <h2 className="h3">Notes and saved information {count(saved.length)}</h2>
+        <p className="section-sub">Details you asked Nikki to keep. What Nikki knows about you and how you like to work is under Context.</p>
         {saved.length ? <TaskList items={saved} state={state} actions={actions} onToggle={complete} /> : <p className="muted small">Nothing saved yet.</p>}
       </section>
 

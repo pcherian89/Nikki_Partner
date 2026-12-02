@@ -248,7 +248,7 @@ function DraftsList({ tz, actions, onCount, onOpen }: { tz: string; actions: App
       <p className="small muted">
         Emails Nikki wrote for you, kept in Nikki until you delete them. Send one from here where you’ve allowed sending (you check exactly what goes first), save it to Gmail’s Drafts, or copy it and send it yourself. Asking for a new version keeps the earlier one, so nothing is lost.
       </p>
-      {!shown.length && <p className="empty-note small">{open.length || done.length ? "No open drafts." : "No drafts yet. Ask Nikki in chat, e.g. “Reply to Asha’s email saying I’ll confirm on Monday” or “Write an email to the accountant asking for the November statement”."}</p>}
+      {!shown.length && <p className="empty-note small">{open.length || done.length ? "No open drafts." : "No drafts yet. Ask Nikki in chat, e.g. “Reply to the bank’s latest email saying I’ll call on Monday” or “Write an email to the accountant asking for the November statement”."}</p>}
       <ul className="draft-list">
         {shown.map((d) => (
           <li key={d.id} className={`draft-item ${d.status}`}>
@@ -440,7 +440,7 @@ function SendersPanel() {
   return (
     <div className="card senders">
       <p className="small muted">
-        Tell Nikki which senders matter. Important senders get a ★ and come first in briefings; ignored ones are left out of them. Nothing changes in Gmail. You can also say it in chat, like “treat emails from Asha as important”.
+        Tell Nikki which senders matter. Important senders get a ★ and come first in briefings; ignored ones are left out of them. Nothing changes in Gmail. You can also say it in chat, like “treat emails from my bank as important”.
       </p>
       <form className="pref-add" onSubmit={add}>
         <select aria-label="Kind" value={kind} onChange={(e) => setKind(e.target.value)}>

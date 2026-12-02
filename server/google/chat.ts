@@ -100,7 +100,7 @@ export function emailIntent(text: string, today: string): Extract<Intent, { kind
   if (fromWho && !/^(me|myself)$/i.test(fromWho[1].trim())) {
     const fromM = fromWho;
     const who = fromM[1].replace(/^(?:my|the)\s+/i, "").trim();
-    if (PRONOUN_PERSON.test(who)) return { kind: "clarify", text: "Who do you mean? Tell me their name or email address, for example: “latest email from Asha”." };
+    if (PRONOUN_PERSON.test(who)) return { kind: "clarify", text: "Who do you mean? Tell me their name or email address, for example: “latest email from the bank”." };
     if (who && fromWho === ownM && !/['’]s$|s['’]$/.test(who) && /[a-z]{3,}s$/i.test(who)) {
       // "central banks last email": the s may be a possessive, so look for both spellings.
       const one = who.slice(0, -1);

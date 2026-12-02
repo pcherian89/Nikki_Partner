@@ -4656,3 +4656,10 @@ a.g-row { justify-content: space-between; color: inherit; text-decoration: none;
 .warn-text { color: var(--warn); }
 .capture textarea { min-height: 56px; }
 .reminders-card.due { border-color: var(--warn); }
+.section-sub { margin: 2px 0 8px; font-size: 13px; color: var(--text-3); }
+.stand-intro { margin: 0; }
+@media (max-width: 640px) {
+  .add-row.capture { flex-wrap: wrap; }
+  .add-row.capture > :first-child { flex: 1 1 100%; width: 100%; }
+  .add-row.capture select { flex: 1 1 auto; }
+}

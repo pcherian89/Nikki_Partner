@@ -298,7 +298,7 @@ test("Home uses the same judgement as the review: Asha needs a reply, the bank n
   // The review status line: when, which accounts, and that scheduled reviews are off.
   const s = (await api("GET", "/api/inbox")).json.status;
   assert.match(s.line, /^Last email review: Today, \d{1,2}:\d{2} [AP]M\. Your account was checked\./);
-  assert.equal(s.schedule, "Scheduled reviews are off.");
+  assert.equal(s.schedule, "Automatic email reviews are off.");
   assert.equal(s.scheduled, false);
 });
 

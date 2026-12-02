@@ -154,12 +154,15 @@ export function RemindersCard({ state, actions, date }: { state: AppState; actio
   return (
     <section className={`card reminders-card ${due.length ? "due" : ""}`} aria-label="Reminders">
       <div className="row between center-y">
-        <h3 className="h3">Reminders</h3>
+        <span>
+          <h3 className="h3">Reminders</h3>
+          <p className="section-sub">Nikki will notify you at these times</p>
+        </span>
         <button className="btn small ghost" onClick={() => setAdding(true)}>
           + Add
         </button>
       </div>
-      {todays.length ? <ul className="plain-list reminder-list">{todays.map(row)}</ul> : <p className="muted small">No reminders {word}.</p>}
+      {todays.length ? <ul className="plain-list reminder-list">{todays.map(row)}</ul> : <p className="muted small">No reminders scheduled {word}.</p>}
       {coming.length > 0 && (
         <>
           <button className="link small" aria-expanded={open} onClick={() => setOpen(!open)}>

@@ -179,7 +179,7 @@ export function describe(kind: Kind, c: Responsibility["config"], until: string 
 
 /** Messages that set up, change or ask about ongoing work. Checked before anything else in chat. */
 export const HANDLING =
-  /\b(?:every|each)\s+(?:day|morning|evening|weekday|week ?day|working day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri)\b|\bon weekdays\b|\b(?:daily|weekday|scheduled)\s+briefings?\b|\b(?:tell|let) me know (?:when|if|once)\b|\btell me when\b|\bnotify me (?:when|if|once|immediately|right away|straight away|about)\b|\balert me (?:when|if)\b|\bremind me if\b|\bif i (?:haven'?t|have not|don'?t) (?:replied|responded|answered)\b|\bowes? me\b|\bi (?:promised|owe|committed)\b|\b(?:promised|agreed|said (?:he|she|they)(?:'d| would| will))\s+(?:to\s+)?(?:send|share|get|give|deliver|forward|email|return|pay)\s+(?:me|us)\b|\bpromised me\b|\b(?:no|don'?t send(?: me)?|stop|pause|mute)\s+(?:any\s+)?(?:routine\s+)?(?:notifications|alerts|pings)\b|\bleave me alone on\b|\b(?:pause|resume|restart|stop|cancel|remove|turn off|switch off|delete)\s+(?:the |my |that |watching )?[\w\s'.:-]{0,30}?(?:briefing|watch|follow.?up|prep|commitment|rule)s?\b|\b(?:change|move|make|switch|shift|reschedule|update|push|bring)\s+(?:the |my |that |this )?[\w\s'.:-]{0,30}?briefings?\b|\bstop watching\b|\bwhat (?:are|is) (?:you|nikki) (?:handling|watching|tracking|keeping an eye on|doing for me)\b|\b(?:before|ahead of) (?:each|every|my) meetings?\b|\b(?:review|check|go through|look (?:at|through)|read)\s+(?:my\s+|the\s+)?(?:e-?mails?|inbox|gmail|mail)\s+(?:at|every|each|twice|three times|daily|on weekdays|in the)\b|\breview (?:at|every)\b|\b(?:e-?mail|inbox|mail) reviews?\b|\b(?:stop|pause|cancel|remove|drop|skip|turn off)\s+(?:the\s+|my\s+)?(?:morning|midday|lunchtime|afternoon|evening|\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s+(?:e-?mail\s+|inbox\s+)?(?:review|check)\b|\bonly (?:important|urgent)(?: work)? (?:e-?mails?|correspondence|mail)\b/i;
+  /\b(?:every|each)\s+(?:day|morning|evening|weekday|week ?day|working day|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri)\b|\bon weekdays\b|\b(?:daily|weekday|scheduled)\s+briefings?\b|\b(?:tell|let) me know (?:when|if|once)\b|\btell me when\b|\bnotify me (?:when|if|once|immediately|right away|straight away|about)\b|\balert me (?:when|if)\b|\bremind me if\b|\bif i (?:haven'?t|have not|don'?t) (?:replied|responded|answered)\b|\bowes? me\b|\bi (?:promised|owe|committed)\b|\b(?:promised|agreed|said (?:he|she|they)(?:'d| would| will))\s+(?:to\s+)?(?:send|share|get|give|deliver|forward|email|return|pay)\s+(?:me|us)\b|\bpromised me\b|\b(?:i['’]?m|i am|we['’]?re|still) waiting (?:for|on)\b|\b(?:no|don'?t send(?: me)?|stop|pause|mute)\s+(?:any\s+)?(?:routine\s+)?(?:notifications|alerts|pings)\b|\bleave me alone on\b|\b(?:pause|resume|restart|stop|cancel|remove|turn off|switch off|delete)\s+(?:the |my |that |watching )?[\w\s'.:-]{0,30}?(?:briefing|watch|follow.?up|prep|commitment|rule)s?\b|\b(?:change|move|make|switch|shift|reschedule|update|push|bring)\s+(?:the |my |that |this )?[\w\s'.:-]{0,30}?briefings?\b|\bstop watching\b|\bwhat (?:are|is) (?:you|nikki) (?:handling|watching|tracking|keeping an eye on|doing for me)\b|\b(?:before|ahead of) (?:each|every|my) meetings?\b|\b(?:review|check|go through|look (?:at|through)|read)\s+(?:my\s+|the\s+)?(?:e-?mails?|inbox|gmail|mail)\s+(?:at|every|each|twice|three times|daily|on weekdays|in the)\b|\breview (?:at|every)\b|\b(?:e-?mail|inbox|mail) reviews?\b|\b(?:stop|pause|cancel|remove|drop|skip|turn off)\s+(?:the\s+|my\s+)?(?:morning|midday|lunchtime|afternoon|evening|\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s+(?:e-?mail\s+|inbox\s+)?(?:review|check)\b|\bonly (?:important|urgent)(?: work)? (?:e-?mails?|correspondence|mail)\b/i;
 const LIST = /\bwhat (?:are|is) (?:you|nikki) (?:handling|watching|tracking|keeping an eye on|doing for me)\b|\b(?:show|list) (?:me )?(?:what you'?re handling|my (?:responsibilities|commitments|follow.?ups))\b/i;
 
 export type Proposal =
@@ -232,7 +232,7 @@ export async function understandHandling(db: DB, text: string, tz: string): Prom
 - "reply_reminder": remind ${name} if ${name} hasn't replied to an email by a date ("remind me if I haven't replied to this by Friday"). "due" = YYYY-MM-DD; "person" = whose email; "useLastEmail" = true if it refers to "this"/"that email".
 - "meeting_prep": prepare ${name} before meetings ("prepare me 30 minutes before each meeting"). "minutesBefore" (default 30).
 - "commitment_mine": ${name} owes someone something ("I promised Asha the headcount by Thursday"). "person" = who, "what" = the thing (short, no name, no date), "due" YYYY-MM-DD or "".
-- "commitment_theirs": someone owes ${name} something ("Ravi owes me the deck by Friday", "Ravi promised to send me the revised budget"). Same fields.
+- "commitment_theirs": someone owes ${name} something ("Ravi owes me the deck by Friday", "Ravi promised to send me the revised budget", "I'm waiting for the revised budget": person may be "" when no one is named). Same fields.
 With a commitment, if ${name} also asks to be reminded at a time ("remind me Thursday at 4"), "remind" = "YYYY-MM-DD HH:MM" (24h; 09:00 if no time), else "".
 - "quiet_day": no routine notifications on a day ("no routine notifications on Sundays"). "days" = that day.
 - "important_now": important things should notify straight away, even in quiet hours.
@@ -329,7 +329,7 @@ With a commitment, if ${name} also asks to be reminded at a time ("remind me Thu
   }
   if (intent === "commitment_mine" || intent === "commitment_theirs") {
     const what = str(o.what, 200);
-    if (!what) return { kind: "done", text: "What is the commitment? For example “I promised Asha the headcount by Thursday”." };
+    if (!what) return { kind: "done", text: "What is the commitment? For example “I promised to send the proposal by Friday”." };
     const direction: Direction = intent === "commitment_mine" ? "mine" : "theirs";
     const due = date(o.due);
     const existing = findSameCommitment(db, direction, what, person);
@@ -485,12 +485,12 @@ export function handlingSummary(db: DB, today: string): string {
   const items = listResponsibilities(db);
   const commits = listCommitments(db);
   const rules = getPrefs(db).rules;
-  if (!items.length && !commits.length && !rules.length) return "I'm not handling anything in the background yet. You can ask me things like “brief me every weekday at 8”, “tell me when Asha replies” or “Ravi owes me the deck by Friday”.";
+  if (!items.length && !commits.length && !rules.length) return "I'm not handling anything in the background yet. You can ask me things like “brief me every weekday at 8”, “tell me when the client replies” or “I’m waiting for the revised budget”.";
   const parts: string[] = [];
   if (items.length) parts.push(`What I'm handling:\n${items.map((r) => `• ${r.title}${r.status === "paused" ? " (paused)" : ""}`).join("\n")}`);
   if (commits.length) parts.push(`Commitments I'm tracking:\n${commits.slice(0, 8).map((c) => `• ${commitmentLine(c, today)}`).join("\n")}`);
   if (rules.length) parts.push(`Notification rules:\n${rules.map((r) => `• ${r.text}`).join("\n")}`);
-  return `${parts.join("\n\n")}\n\nSay “pause the briefing”, “stop watching Asha” or “resume it” to change any of these.`;
+  return `${parts.join("\n\n")}\n\nSay “pause the briefing”, “stop the follow-up” or “resume it” to change any of these.`;
 }
 
 // ---------- running ----------

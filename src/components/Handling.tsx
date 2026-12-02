@@ -71,10 +71,16 @@ export function HomeStand({ actions }: { actions: AppActions }) {
     }
     go(it.view);
   };
+  // The briefing appears in the chat, so go there and say so (on phones the chat is the Nikki side of Today).
+  const brief = () => {
+    actions.openChat();
+    actions.toast({ text: "Preparing your briefing in the chat…" });
+    void actions.send("brief me");
+  };
   if (failed) return null;
   return (
-    <section className="stand" aria-label="Where things stand">
-      <p className="eyebrow">Where things stand</p>
+    <section className="stand" aria-label="What needs your attention">
+      <p className="lead stand-intro">{!s ? "Let me check what needs your attention…" : s.items.length ? "Here's what needs your attention." : ""}</p>
       {!s ? (
         <ul className="stand-list" aria-busy="true">
           {[0, 1, 2].map((i) => (
@@ -94,22 +100,23 @@ export function HomeStand({ actions }: { actions: AppActions }) {
               </button>
             </li>
           ))}
-          {s.more > 0 && <li className="muted small stand-more">and {s.more} more in your briefing</li>}
+          {s.more > 0 && (
+            <li className="stand-more">
+              <button className="link small" onClick={brief}>
+                {s.more} more: see your full briefing
+              </button>
+            </li>
+          )}
         </ul>
       ) : (
-        <p className="lead">Nothing needs you right now. Your calendar, tasks{s.gmail ? " and email" : ""} are clear.</p>
+        <p className="lead">Nothing needs your attention right now. Your calendar, tasks{s.gmail ? " and reviewed email" : ""} are clear.</p>
       )}
-      {s?.emailCounts && <p className="tiny muted">Email, last 2 days: {s.emailCounts.replace(/ \(last 2 days\)\.$/, ".")}</p>}
+      {s?.unsorted > 0 && <p className="small muted">{s.unsorted === 1 ? "1 recent email hasn't" : `${s.unsorted} recent emails haven't`} been reviewed yet, so I haven't judged {s.unsorted === 1 ? "it" : "them"}.</p>}
       {s?.notes?.length ? <p className="small muted">{s.notes.join(" ")}</p> : null}
       <div className="row gap wrap stand-actions">
         <button
           className="btn small"
-          onClick={() => {
-            // The briefing appears in the chat, so go there and say so (on phones the chat is the Nikki side of Today).
-            actions.openChat();
-            actions.toast({ text: "Preparing your briefing in the chat…" });
-            actions.send("brief me");
-          }}
+          onClick={brief}
         >
           Full briefing
         </button>
@@ -119,7 +126,7 @@ export function HomeStand({ actions }: { actions: AppActions }) {
           </button>
         )}
       </div>
-      {s && <p className="tiny muted">From your calendar, tasks, commitments{s.gmail ? " and Gmail (read-only), sorted the same way as your email reviews" : ""}. No AI is spent on this summary.</p>}
+      
     </section>
   );
 }
@@ -270,7 +277,7 @@ export function AwayCard({ actions }: { actions: AppActions }) {
               actions.send("review my emails at 7, 1 and 6");
             }}
           >
-            Set up reviews at 7, 1 and 6
+            Turn on reviews at 7 AM, 1 PM and 6 PM
           </button>
         )}
         {s.filtered > 0 && (
@@ -281,12 +288,12 @@ export function AwayCard({ actions }: { actions: AppActions }) {
               actions.send("show me what you filtered out");
             }}
           >
-            {s.filtered} set aside as noise
+            {s.filtered} set aside (promotions and newsletters)
           </button>
         )}
       </div>
       <p className="tiny muted">
-        {s.review ? `${s.review.plain}${s.review.status === "paused" ? " (paused)" : ""}. ` : ""}Gmail is read only; nothing there is changed.
+        I only read your email: nothing in Gmail is changed.
       </p>
     </section>
   );
@@ -363,7 +370,10 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
   return (
     <div className="card commitments">
       <div className="row between center-y">
-        <h3 className="h3">Commitments</h3>
+        <span>
+          <h3 className="h3">Commitments</h3>
+          <p className="section-sub">What you owe others, and what others owe you</p>
+        </span>
         {!adding && (
           <button className="btn small ghost" onClick={() => setAdding(true)}>
             + Add
@@ -372,7 +382,7 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
       </div>
       {!open.length && !adding && (
         <p className="muted small">
-          {day ? `Nothing due ${day.word}.` : "Nothing tracked."} Tell Nikki “I promised Asha the headcount by Thursday” or “Ravi owes me the deck by Friday”.
+          {day ? `Nothing due ${day.word}.` : "Nothing tracked."} Tell Nikki, for example “I promised to send the proposal tomorrow” or “I’m waiting for the revised budget”.
         </p>
       )}
       {mine.length > 0 && (
@@ -410,7 +420,7 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
               Someone owes me
             </button>
           </div>
-          <input placeholder={form.direction === "mine" ? "To whom (e.g. Asha)" : "Who (e.g. Ravi)"} value={form.who} onChange={(e) => setForm({ ...form, who: e.target.value })} aria-label="Who" />
+          <input placeholder={form.direction === "mine" ? "To whom (e.g. the client)" : "Who (e.g. the accountant)"} value={form.who} onChange={(e) => setForm({ ...form, who: e.target.value })} aria-label="Who" />
           <input placeholder="What (e.g. the signed contract)" value={form.what} onChange={(e) => setForm({ ...form, what: e.target.value })} aria-label="What" />
           <input type="date" value={form.due} onChange={(e) => setForm({ ...form, due: e.target.value })} aria-label="Due date (optional)" />
           <div className="row gap">
@@ -463,8 +473,8 @@ export function HandlingList({ actions, stopped }: { actions: AppActions; stoppe
       )}
       {!live.length && !commits.length && !data.rules.length ? (
         <p className="small">
-          Nothing yet. Ask Nikki in chat, for example: “brief me every weekday at 8”, “tell me when Asha replies”, “remind me if I haven't replied to this by Friday”,
-          “prepare me 30 minutes before each meeting” or “Ravi owes me the deck by Friday”. Nothing starts until you say yes.
+          Nothing yet. Ask Nikki in chat, for example: “brief me every weekday at 8”, “tell me when the client replies”, “remind me if I haven't replied to this by Friday”,
+          “prepare me 30 minutes before each meeting” or “I’m waiting for the revised budget”. Nothing starts until you say yes.
         </p>
       ) : (
         <ul className="plain-list handling-list">

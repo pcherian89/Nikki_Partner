@@ -96,9 +96,9 @@ export function reviewStatus(d: ReturnType<typeof db>, zone: string) {
     const [hh, mm] = t.split(":").map(Number);
     return `${((hh + 11) % 12) + 1}${mm ? `:${String(mm).padStart(2, "0")}` : ""} ${hh < 12 ? "AM" : "PM"}`;
   };
-  const schedule = !review ? "Scheduled reviews are off." : review.status === "paused" || stopped ? "Scheduled reviews are paused." : `Scheduled at ${[...times].sort().map(h12).join(", ").replace(/, ([^,]*)$/, " and $1")}.`;
-  if (!total) return { state: "none" as const, line: "Gmail isn't connected, so no email is reviewed.", schedule, scheduled: false };
-  if (!last) return { state: "never" as const, line: "Email hasn't been reviewed yet.", schedule, scheduled: !!review && review.status === "active" && !stopped };
+  const schedule = !review ? "Automatic email reviews are off." : review.status === "paused" || stopped ? "Automatic email reviews are paused." : `Automatic reviews are on: ${[...times].sort().map(h12).join(", ").replace(/, ([^,]*)$/, " and $1")}.`;
+  if (!total) return { state: "none" as const, line: "Gmail isn't connected, so I can't review your email.", schedule, scheduled: false };
+  if (!last) return { state: "never" as const, line: "Your inbox hasn't been reviewed yet.", schedule, scheduled: !!review && review.status === "active" && !stopped };
   const now = localNow(zone).date;
   const at = new Date(last.at);
   const day = new Intl.DateTimeFormat("en-CA", { timeZone: zone }).format(at);

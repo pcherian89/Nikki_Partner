@@ -424,3 +424,9 @@ test("over the background AI limit, a scheduled briefing still comes, as plain f
     delete process.env.NIKKI_FAKE_NOW;
   }
 });
+
+test("plain capture: promises and waiting-for in everyday words reach the commitment understanding (curly apostrophes too)", async () => {
+  const { HANDLING } = await import("../handling.js");
+  for (const t of ["I’m waiting for the revised budget", "I'm waiting on the invoice", "I promised to submit the report by Friday", "The accountant promised to send me the statement"]) assert.ok(HANDLING.test(t), t);
+  for (const t of ["Finish the report by Friday", "Remind me to call the bank tomorrow", "Explore new wellness packages"]) assert.ok(!HANDLING.test(t), t);
+});

@@ -133,8 +133,9 @@ export async function gatherDay(db: DB, tz: string, date?: string, o: { useAi?: 
   if (email.connected) {
     const acct = (t: EmailSummary) => (email.multi ? ` · ${t.accountEmail ?? ""}` : "");
     const ref = (t: EmailSummary): LineRef => ({ type: "email", accountId: t.accountId, threadId: t.threadId });
-    const line = (kind: Line["kind"], prefix: string) => ({ t, tr }: { t: EmailSummary; tr: { urgent: boolean; reason: string } }): Line => ({
-      text: `${tr.urgent ? "Urgent: " : ""}${prefix}${t.standing === "important" ? "★ " : ""}${senderName(t.sender, t.senderEmail)}: “${t.subject}”${tr.reason ? ` (${tr.reason})` : ""}${acct(t)}`,
+    // Only the AI's reason is worth showing ("Asks you to confirm Thursday's venue"); a rule's reason is bookkeeping.
+    const line = (kind: Line["kind"], prefix: string) => ({ t, tr }: { t: EmailSummary; tr: { urgent: boolean; reason: string; byAi: boolean } }): Line => ({
+      text: `${tr.urgent ? "Urgent: " : ""}${prefix}${t.standing === "important" ? "★ " : ""}${senderName(t.sender, t.senderEmail)}: “${t.subject}”${tr.reason && tr.byAi ? ` (${tr.reason})` : ""}${acct(t)}`,
       source: "Gmail, sorted by Nikki",
       link: t.link,
       ref: ref(t),
@@ -530,6 +531,6 @@ async function buildStand(db: DB, tz: string) {
   const waitingOn = email.find((l) => l.kind === "waiting");
   if (waitingOn) out.push({ text: waitingOn.text.replace(/^Waiting on others: /, ""), tag: "Waiting on others", view: "email", target: { type: "email_list" } });
   const items = out.slice(0, 6);
-  const counts = email.find((l) => /\(last 2 days\)\.$/.test(l.text))?.text ?? null;
-  return { items, more: Math.max(0, out.length - items.length), notes: f.notes, gmail: usableAccounts(db, "gmail").length, emailCounts: counts, at: new Date().toISOString() };
+  const unsorted = Number(email.find((l) => /\(last 2 days\)\.$/.test(l.text))?.text.match(/(\d+) not sorted yet/)?.[1] ?? 0);
+  return { items, more: Math.max(0, out.length - items.length), notes: f.notes, gmail: usableAccounts(db, "gmail").length, unsorted, at: new Date().toISOString() };
 }

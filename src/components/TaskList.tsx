@@ -559,9 +559,10 @@ export function DayTasks({
   return (
     <div className="card day-tasks">
       <div className="row between center-y">
-        <h3 className="h3">{isToday ? "Today’s tasks" : date === state.tomorrow.date ? "Tomorrow’s tasks" : "Tasks"}</h3>
+        <h3 className="h3">Tasks</h3>
         <span className="muted small">{tasks.length ? `${tasks.length} open` : ""}</span>
       </div>
+      <p className="section-sub">Things you need to do</p>
       <WorkloadLine state={state} date={date} />
       {tasks.length ? (
         <ul className="task-list">

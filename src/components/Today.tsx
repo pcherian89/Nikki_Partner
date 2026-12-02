@@ -595,7 +595,10 @@ function Meetings({
   return (
     <div className="card meetings">
       <div className="row between center-y">
-        <h3 className="h3">Schedule</h3>
+        <span>
+          <h3 className="h3">Schedule</h3>
+          <p className="section-sub">Meetings, appointments and events</p>
+        </span>
         {!adding && (
           <button className="btn small ghost" onClick={() => { setAdding(true); setEditId(null); setForm({ title: "", start: "", end: "" }); }}>
             + Add
