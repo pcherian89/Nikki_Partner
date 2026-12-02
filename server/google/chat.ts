@@ -11,7 +11,7 @@ import { UserFacingError } from "../errors.js";
 import { composeEmail, draftReply, explainEmail } from "./understand.js";
 import { sendHint } from "./emailSend.js";
 import { chooseVersion, driveAccounts, failureText, searchDocuments, sourceLine, type DocHit } from "./drive.js";
-import { mentionsAttachment, mentionsMissingLink, MISSING_ATTACHMENT, MISSING_LINK } from "../../shared/types.js";
+import { mentionsAttachment, mentionsMissingLink, MISSING_ATTACHMENT, MISSING_LINK, placeholdersIn, placeholderWarning } from "../../shared/types.js";
 import { getDraft } from "./drafts.js";
 import { addressFor, applyFiles, draftFile, findFile, rememberAsk, takeAttachAsk, type FileMode } from "./draftFiles.js";
 export { attachFound, takeAttachAsk, withLink } from "./draftFiles.js";
@@ -100,7 +100,7 @@ export function emailIntent(text: string, today: string): Extract<Intent, { kind
   if (fromWho && !/^(me|myself)$/i.test(fromWho[1].trim())) {
     const fromM = fromWho;
     const who = fromM[1].replace(/^(?:my|the)\s+/i, "").trim();
-    if (PRONOUN_PERSON.test(who)) return { kind: "clarify", text: "Who do you mean? Tell me their name or email address, for example: “latest email from Asha”." };
+    if (PRONOUN_PERSON.test(who)) return { kind: "clarify", text: "Who do you mean? Tell me their name or email address, for example: “latest email from the bank”." };
     if (who && fromWho === ownM && !/['’]s$|s['’]$/.test(who) && /[a-z]{3,}s$/i.test(who)) {
       // "central banks last email": the s may be a possessive, so look for both spellings.
       const one = who.slice(0, -1);
@@ -486,7 +486,9 @@ function missingAttachmentNote(db: DB, draftId: string): string {
   const d = getDraft(db, draftId);
   if (!d) return "";
   if (!(d.attachments ?? []).length && mentionsAttachment(d.body ?? "")) return ` Careful: ${MISSING_ATTACHMENT}`;
-  return mentionsMissingLink(d.body ?? "") ? ` Careful: ${MISSING_LINK}` : "";
+  if (mentionsMissingLink(d.body ?? "")) return ` Careful: ${MISSING_LINK}`;
+  const gaps = placeholdersIn(d.body ?? "");
+  return gaps.length ? ` Careful: ${placeholderWarning(gaps)}` : "";
 }
 
 const attachAskMeta = (draftId: string, words: string | undefined, mode?: FileMode) => {
@@ -718,7 +720,7 @@ async function triageAnswer(
     return { text, meta: { google: { kind: "notice" } } };
   }
   const { map, aiUnavailable } = await triageThreads(db, results, { today });
-  const order: Record<Bucket, number> = { needs_reply: 0, action: 1, waiting: 2, fyi: 3, noise: 4 };
+  const order: Record<Bucket, number> = { needs_reply: 0, action: 1, important: 2, waiting: 3, fyi: 4, noise: 5 };
   const rows = results
     .map((r) => ({ r, t: map.get(`${r.accountId}|${r.threadId}`)! }))
     .sort((a, b) => order[a.t.bucket] - order[b.t.bucket] || Number(b.t.urgent) - Number(a.t.urgent) || Number(b.r.standing === "important") - Number(a.r.standing === "important") || (Date.parse(b.r.date ?? "") || 0) - (Date.parse(a.r.date ?? "") || 0));
@@ -734,8 +736,11 @@ async function triageAnswer(
   const parts: string[] = [];
   parts.push(needs.length ? `${needs.length} need${needs.length === 1 ? "s" : ""} your reply:\n${needs.slice(0, 6).map(line).join("\n")}${needs.length > 6 ? `\n…and ${needs.length - 6} more below.` : ""}` : "Nobody is waiting for a reply from you.");
   if (todo.length) parts.push(`Needs your action, not a reply (${todo.length}):\n${todo.slice(0, 3).map(line).join("\n")}`);
+  const known = rows.filter((x) => x.t.bucket === "important");
+  if (known.length) parts.push(`Important information (${known.length}):\n${known.slice(0, 3).map(line).join("\n")}`);
   if (waiting.length) parts.push(`Waiting on others (${waiting.length}):\n${waiting.slice(0, 3).map(line).join("\n")}`);
-  const rest = [count("fyi") ? `${count("fyi")} worth knowing` : "", count("noise") ? `${count("noise")} newsletters or automated` : ""].filter(Boolean).join(", ");
+  const unsorted = rows.filter((x) => x.t.unsorted && x.t.bucket === "fyi").length;
+  const rest = [count("fyi") - unsorted ? `${count("fyi") - unsorted} routine` : "", count("noise") ? `${count("noise")} promotional or newsletters` : "", unsorted ? `${unsorted} not sorted yet` : ""].filter(Boolean).join(", ");
   if (rest) parts.push(`Also: ${rest} (below).`);
   if (aiUnavailable) parts.push(`(Sorted with simple rules, not AI: ${aiUnavailable})`);
   if (c.errors.length) parts.push(`(Couldn't reach ${c.errors.length} account${c.errors.length === 1 ? "" : "s"}.)`);

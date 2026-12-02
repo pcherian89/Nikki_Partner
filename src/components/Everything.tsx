@@ -1,7 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import type { AppState, Task, TaskPriority, TaskStatus, TaskType } from "../../shared/types";
+import type { AppState, Task, TaskPriority, TaskStatus } from "../../shared/types";
 import type { AppActions } from "../App";
-import { fmtDuration } from "../util";
+import { fmtDate, fmtDuration } from "../util";
+import { api } from "../api";
+import { useHandling } from "./Handling";
+import { whenLabel } from "./Reminders";
+
+type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+const addDays = (date: string, n: number) => {
+  const d = new Date(`${date}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+};
 import { useCompletion, useMoveTask } from "./Today";
 import { StepList } from "./TaskTools";
 import { ActionSheet, MoveSheet } from "./MoveSheet";
@@ -11,73 +21,212 @@ import { takeEdit } from "../editRequest";
 import { dueLabel, TaskLinkChips } from "./TaskList";
 import { ProjectPage, ProjectsSection } from "./Projects";
 
+type Group = { key: string; title: string; hint: string; items: Task[] };
+
+/**
+ * Everything, in plain groups over the same records the rest of Nikki uses (no separate lists): all tasks by when
+ * they're due, commitments both ways with what you're waiting for, every reminder, ideas, saved information, and
+ * what's completed. Adding is one box: say it in your own words and Nikki files it (task, reminder, commitment,
+ * waiting-for or saved information), the same as in the chat.
+ */
 export function Everything({ state, actions }: { state: AppState; actions: AppActions }) {
   const [title, setTitle] = useState("");
-  const [type, setType] = useState<TaskType>("action");
+  const [kind, setKind] = useState<"auto" | "action" | "idea" | "reference">("auto");
   const complete = useCompletion(state, actions);
   const [openProject, setOpenProject] = useState<string | null>(null);
+  const { data: handling, setData: setHandling } = useHandling();
   const live = state.tasks;
+  const today = state.today;
+  const weekEnd = addDays(today, 6);
 
-  const sections: { key: string; title: string; hint: string; items: Task[] }[] = [
-    { key: "active", title: "Actions", hint: "", items: live.filter((t) => t.type === "action" && t.status === "open") },
-    { key: "waiting", title: "Waiting", hint: "", items: live.filter((t) => t.status === "waiting" || t.status === "blocked") },
-    { key: "ideas", title: "Ideas", hint: "", items: live.filter((t) => t.type === "idea" && t.status === "open") },
-    { key: "reference", title: "Reference", hint: "", items: live.filter((t) => t.type === "reference" && t.status === "open") },
-    { key: "done", title: "Done", hint: "", items: live.filter((t) => t.status === "done").reverse() },
+  const open = live.filter((t) => t.type === "action" && t.status === "open");
+  const byDue = (a: Task, b: Task) => (a.deadline ?? "9999").localeCompare(b.deadline ?? "9999");
+  const taskGroups: Group[] = [
+    { key: "overdue", title: "Overdue", hint: "", items: open.filter((t) => t.deadline && t.deadline < today).sort(byDue) },
+    { key: "week", title: "Due in the next 7 days", hint: "", items: open.filter((t) => t.deadline && t.deadline >= today && t.deadline <= weekEnd).sort(byDue) },
+    { key: "later", title: "Due later", hint: "", items: open.filter((t) => t.deadline && t.deadline > weekEnd).sort(byDue) },
+    { key: "nodate", title: "No due date", hint: "", items: open.filter((t) => !t.deadline) },
   ];
+  const waitingTasks = live.filter((t) => t.status === "waiting" || t.status === "blocked");
+  const commitments = ((handling?.commitments ?? []) as Any[]).filter((c) => c.status === "open");
+  const mine = commitments.filter((c) => c.direction === "mine");
+  const theirs = commitments.filter((c) => c.direction === "theirs");
+  const reminders = state.reminders.filter((r) => r.status === "pending" || r.status === "due").sort((a, b) => a.remindAt.localeCompare(b.remindAt));
+  const ideas = live.filter((t) => t.type === "idea" && t.status === "open");
+  const saved = live.filter((t) => t.type === "reference" && t.status === "open");
+  const done = live.filter((t) => t.status === "done").reverse();
+  const kept = ((handling?.commitments ?? []) as Any[]).filter((c) => c.status === "done");
 
   const add = async () => {
-    if (!title.trim()) return;
-    const ok = await actions.mutate("POST", "/api/tasks", { title: title.trim(), type });
-    if (ok) setTitle("");
+    const t = title.trim();
+    if (!t) return;
+    // Chosen by hand (or no live AI): added exactly as that type, no AI involved.
+    if (kind !== "auto" || state.workspace === "demo" || !state.liveAvailable) {
+      if (await actions.mutate("POST", "/api/tasks", { title: t, type: kind === "auto" ? "action" : kind })) setTitle("");
+      return;
+    }
+    // Nikki works out what it is (task, reminder, commitment, waiting-for, saved information) and says where it went.
+    actions.openChat();
+    if (await actions.send(t)) setTitle("");
   };
+  const setCommit = async (id: string, status: "done" | "dropped") => {
+    try {
+      setHandling(await api<Any>("PATCH", `/api/commitments/${id}`, { status }));
+    } catch (e) {
+      actions.toast({ text: (e as Error).message, tone: "error" });
+    }
+  };
+  const commitRow = (c: Any) => (
+    <li key={c.id} className="commit-row">
+      <span>
+        {c.direction === "mine" ? (
+          <>
+            You promised <strong>{c.who || "someone"}</strong>: {c.what}
+          </>
+        ) : (
+          <>
+            <strong>{c.who || "Someone"}</strong> owes you: {c.what}
+          </>
+        )}
+        {c.due ? <span className={`tag ${c.due < today ? "warn" : "subtle"}`}>{c.due < today ? `Overdue (${fmtDate(c.due, false)})` : `By ${fmtDate(c.due, false)}`}</span> : <span className="tag subtle">No date</span>}
+        {c.source === "email" && <span className="muted small block">Found in your email</span>}
+      </span>
+      <span className="row gap">
+        <button className="btn small ghost" onClick={() => setCommit(c.id, "done")}>
+          {c.direction === "mine" ? "Kept" : "Received"}
+        </button>
+        <button className="btn small ghost quiet" onClick={() => setCommit(c.id, "dropped")}>
+          Drop
+        </button>
+      </span>
+    </li>
+  );
 
   if (openProject) return <ProjectPage state={state} actions={actions} projectId={openProject} onBack={() => setOpenProject(null)} />;
 
+  const count = (n: number) => <span className="muted">({n})</span>;
+  const openTotal = open.length;
   return (
     <div className="page">
       <div className="page-head">
         <h1 className="h2">Everything</h1>
+        <p className="muted small">Every task, commitment, reminder, idea and saved note in one place. Today and Week show only their own days.</p>
       </div>
-      <ProjectsSection state={state} actions={actions} onOpen={setOpenProject} />
       <form
-        className="card add-row"
+        className="card add-row capture"
         onSubmit={(e) => {
           e.preventDefault();
           add();
         }}
       >
-        <AutoTextarea placeholder="Add something…" value={title} onChange={setTitle} submitOnEnter aria-label="New item title" />
-        <select value={type} onChange={(e) => setType(e.target.value as TaskType)} aria-label="Item type">
-          <option value="action">Action</option>
+        <AutoTextarea
+          placeholder="Tell Nikki what you'd like to add, for example “Finish the report by Friday” or “I'm waiting for the revised budget”"
+          value={title}
+          onChange={setTitle}
+          submitOnEnter
+          aria-label="Add anything"
+        />
+        <select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)} aria-label="Add as">
+          <option value="auto">Nikki decides</option>
+          <option value="action">Task</option>
           <option value="idea">Idea</option>
-          <option value="reference">Reference</option>
+          <option value="reference">Note</option>
         </select>
         <button className="btn primary" disabled={!title.trim()}>
           Add
         </button>
       </form>
+      <ProjectsSection state={state} actions={actions} onOpen={setOpenProject} />
 
-      {sections.map((s) => (
-        <section key={s.key} className="card list-section">
-          {s.key === "done" ? (
-            <details>
-              <summary className="h3">
-                {s.title} ({s.items.length})
-              </summary>
-              <TaskList items={s.items} state={state} actions={actions} onToggle={complete} />
-            </details>
-          ) : (
-            <>
-              <h2 className="h3">
-                {s.title} <span className="muted">({s.items.length})</span>
-              </h2>
-              {s.hint && <p className="muted small">{s.hint}</p>}
-              {s.items.length ? <TaskList items={s.items} state={state} actions={actions} onToggle={complete} /> : <p className="muted small">Nothing here.</p>}
-            </>
+      <section className="card list-section" aria-label="All tasks">
+        <h2 className="h3">All tasks {count(openTotal)}</h2>
+        {!openTotal && <p className="muted small">No open tasks.</p>}
+        {taskGroups
+          .filter((g) => g.items.length)
+          .map((g) => (
+            <div key={g.key} className="group">
+              <p className={`label small ${g.key === "overdue" ? "warn-text" : ""}`}>
+                {g.title} ({g.items.length})
+              </p>
+              <TaskList items={g.items} state={state} actions={actions} onToggle={complete} />
+            </div>
+          ))}
+      </section>
+
+      <section className="card list-section" aria-label="Commitments and waiting for">
+        <h2 className="h3">Commitments and waiting for {count(commitments.length + waitingTasks.length)}</h2>
+        {!commitments.length && !waitingTasks.length && <p className="muted small">Nothing tracked. Say “I promised to send the proposal tomorrow” or “I'm waiting for the revised budget”.</p>}
+        {mine.length > 0 && (
+          <div className="group">
+            <p className="label small">What you promised ({mine.length})</p>
+            <ul className="plain-list">{mine.map(commitRow)}</ul>
+          </div>
+        )}
+        {(theirs.length > 0 || waitingTasks.length > 0) && (
+          <div className="group">
+            <p className="label small">Waiting for others ({theirs.length + waitingTasks.length})</p>
+            {theirs.length > 0 && <ul className="plain-list">{theirs.map(commitRow)}</ul>}
+            {waitingTasks.length > 0 && <TaskList items={waitingTasks} state={state} actions={actions} onToggle={complete} />}
+          </div>
+        )}
+      </section>
+
+      <section className="card list-section" aria-label="All reminders">
+        <h2 className="h3">All reminders {count(reminders.length)}</h2>
+        {reminders.length ? (
+          <ul className="plain-list">
+            {reminders.map((r) => (
+              <li key={r.id} className={`reminder-row ${r.status}`}>
+                <span className="reminder-text">
+                  <span className="muted small">{whenLabel(r, state)} · </span>
+                  <strong>{r.title}</strong>
+                  {r.status === "due" && <span className="tag warn">Due</span>}
+                </span>
+                <span className="row gap">
+                  <button className="btn small ghost" onClick={() => actions.mutate("POST", `/api/reminders/${r.id}/done`)}>
+                    Done
+                  </button>
+                  <button className="btn small ghost quiet" onClick={() => actions.mutate("POST", `/api/reminders/${r.id}/cancel`)}>
+                    Cancel
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted small">No reminders set.</p>
+        )}
+      </section>
+
+      <section className="card list-section" aria-label="Ideas">
+        <h2 className="h3">Ideas {count(ideas.length)}</h2>
+        {ideas.length ? <TaskList items={ideas} state={state} actions={actions} onToggle={complete} /> : <p className="muted small">No ideas saved yet.</p>}
+      </section>
+
+      <section className="card list-section" aria-label="Notes and saved information">
+        <h2 className="h3">Notes and saved information {count(saved.length)}</h2>
+        <p className="section-sub">Details you asked Nikki to keep. What Nikki knows about you and how you like to work is under Context.</p>
+        {saved.length ? <TaskList items={saved} state={state} actions={actions} onToggle={complete} /> : <p className="muted small">Nothing saved yet.</p>}
+      </section>
+
+      <section className="card list-section" aria-label="Completed">
+        <details>
+          <summary className="h3">Completed ({done.length + kept.length})</summary>
+          <p className="muted small">Finished tasks and kept commitments.</p>
+          {done.length > 0 && <TaskList items={done} state={state} actions={actions} onToggle={complete} />}
+          {kept.length > 0 && (
+            <ul className="plain-list">
+              {kept.map((c) => (
+                <li key={c.id} className="commit-row done">
+                  <span>
+                    {c.direction === "mine" ? `You kept your promise to ${c.who || "someone"}: ${c.what}` : `${c.who || "Someone"} delivered: ${c.what}`}
+                  </span>
+                </li>
+              ))}
+            </ul>
           )}
-        </section>
-      ))}
+        </details>
+      </section>
     </div>
   );
 }
@@ -177,7 +326,7 @@ function TaskRow({ task, state, actions, onToggle }: { task: Task; state: AppSta
           title={task.title}
           onClose={() => setSheet(null)}
           items={[
-            ...(task.type === "idea" && task.status === "open" ? [{ label: "Make it an action", run: () => setPromoting(true) }] : []),
+            ...(task.type === "idea" && task.status === "open" ? [{ label: "Make it a task", run: () => setPromoting(true) }] : []),
             ...(task.type === "action" && task.status !== "done"
               ? [
                   { label: "Move…", run: () => setSheet("move") },

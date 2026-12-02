@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { AppState, Reminder, Task } from "../../shared/types";
 import { api, ApiError } from "../api";
 import type { AppActions } from "../App";
-import { fmtDate, fmtTime } from "../util";
+import { fmtDate, fmtTime, toMin } from "../util";
 import { ActionSheet } from "./MoveSheet";
 import { FormSheet } from "./TaskList";
 import { NotificationChoices } from "./Safety";
@@ -108,57 +108,68 @@ export function ReminderSheet({ state, actions, reminder, task, onClose, default
 }
 
 /** A one-line strip: only when there are reminders for this day (or any that are due). Everything else is a tap away. */
-export function ReminderStrip({ state, actions, date }: { state: AppState; actions: AppActions; date: string }) {
+/**
+ * The Reminders section of a day (Today and Tomorrow look the same): what is due, what is set for that day, and on
+ * Today the rest of the week folded away. Adding a reminder happens here, in its own section.
+ */
+export function RemindersCard({ state, actions, date }: { state: AppState; actions: AppActions; date: string }) {
   const [open, setOpen] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<Reminder | null>(null);
   const [menu, setMenu] = useState<Reminder | null>(null);
   const isToday = date === state.today;
-  const todays = state.reminders.filter((r) => (isToday ? r.status === "due" || r.localDate === date || r.localDate < date : r.localDate === date));
-  // On Today, the reminders of the coming week are listed too (collapsed), so you can see what Nikki will remind you about.
-  const weekEnd = addDays(state.today, 7);
+  const word = isToday ? "today" : date === state.tomorrow.date ? "tomorrow" : "on this day";
+  const todays = state.reminders.filter((r) => (isToday ? r.status === "due" || (r.status === "pending" && r.localDate <= date) : r.status === "pending" && r.localDate === date));
+  // On Today, the reminders of the coming week are listed too (folded), so you can see what Nikki will remind you about.
+  const weekEnd = addDays(state.today, 6);
   const coming = isToday ? state.reminders.filter((r) => r.status === "pending" && r.localDate > date && r.localDate <= weekEnd) : [];
-  const mine = [...todays, ...coming];
-  if (!mine.length) return null;
-  const due = mine.filter((r) => r.status === "due");
+  const due = todays.filter((r) => r.status === "due");
   const call = (url: string, body?: unknown) => actions.mutate("POST", url, body);
+  const nextHour = `${String(Math.min(23, Math.floor(toMin(state.now) / 60) + 1)).padStart(2, "0")}:00`;
+  const row = (r: Reminder) => (
+    <li key={r.id} className={`reminder-row ${r.status}`}>
+      <span className="reminder-text">
+        <span className="muted small">{r.status === "due" ? `Was ${fmtTime(r.localTime)}` : whenLabel(r, state)} · </span>
+        <strong>{r.title}</strong>
+        {r.status === "due" && <span className="tag warn">Due</span>}
+        <span className="muted small block">{reminderContext(r, state)}</span>
+      </span>
+      <span className="row gap center-y">
+        {r.status === "due" ? (
+          <>
+            <button className="btn small primary" onClick={() => call(`/api/reminders/${r.id}/done`)}>
+              Done
+            </button>
+            <button className="btn small ghost" onClick={() => call(`/api/reminders/${r.id}/snooze`, { minutes: 60 })}>
+              +1 hour
+            </button>
+          </>
+        ) : null}
+        <button className="icon-btn" aria-label={`More for reminder ${r.title}`} onClick={() => setMenu(r)}>
+          ⋯
+        </button>
+      </span>
+    </li>
+  );
   return (
-    <div className={`reminder-strip ${due.length ? "due" : ""}`}>
-      <button className="reminder-line" aria-expanded={open || due.length > 0} onClick={() => setOpen(!open)}>
-        <span aria-hidden>🔔</span>{" "}
-        {due.length
-          ? `${due.length} reminder${due.length > 1 ? "s" : ""} due`
-          : todays.length
-            ? `${todays.length} reminder${todays.length > 1 ? "s" : ""} ${isToday ? "today" : "tomorrow"}${coming.length ? ` · ${coming.length} this week` : ""}`
-            : `Reminders: ${coming.length} this week`}{" "}
-        {open || due.length ? "⌄" : "›"}
-      </button>
-      {(open || due.length > 0) && (
-        <ul className="plain-list reminder-list">
-          {mine.map((r) => (
-            <li key={r.id} className={`reminder-row ${r.status}`}>
-              <span className="reminder-text">
-                <span className="muted small">{r.status === "due" ? `Was ${fmtTime(r.localTime)}` : whenLabel(r, state)} · </span>
-                <strong>{r.title}</strong>
-                <span className="muted small block">{reminderContext(r, state)}</span>
-              </span>
-              <span className="row gap center-y">
-                {r.status === "due" ? (
-                  <>
-                    <button className="btn small primary" onClick={() => call(`/api/reminders/${r.id}/done`)}>
-                      Done
-                    </button>
-                    <button className="btn small ghost" onClick={() => call(`/api/reminders/${r.id}/snooze`, { minutes: 60 })}>
-                      +1 hour
-                    </button>
-                  </>
-                ) : null}
-                <button className="icon-btn" aria-label={`More for reminder ${r.title}`} onClick={() => setMenu(r)}>
-                  ⋯
-                </button>
-              </span>
-            </li>
-          ))}
-        </ul>
+    <section className={`card reminders-card ${due.length ? "due" : ""}`} aria-label="Reminders">
+      <div className="row between center-y">
+        <span>
+          <h3 className="h3">Reminders</h3>
+          <p className="section-sub">Nikki will notify you at these times</p>
+        </span>
+        <button className="btn small ghost" onClick={() => setAdding(true)}>
+          + Add
+        </button>
+      </div>
+      {todays.length ? <ul className="plain-list reminder-list">{todays.map(row)}</ul> : <p className="muted small">No reminders scheduled {word}.</p>}
+      {coming.length > 0 && (
+        <>
+          <button className="link small" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? "Hide" : "Show"} the rest of this week ({coming.length})
+          </button>
+          {open && <ul className="plain-list reminder-list">{coming.map(row)}</ul>}
+        </>
       )}
       {menu && (
         <ActionSheet
@@ -173,7 +184,8 @@ export function ReminderStrip({ state, actions, date }: { state: AppState; actio
         />
       )}
       {editing && <ReminderSheet state={state} actions={actions} reminder={editing} onClose={() => setEditing(null)} />}
-    </div>
+      {adding && <ReminderSheet state={state} actions={actions} defaultDate={date} defaultTime={isToday ? nextHour : "09:00"} onClose={() => setAdding(false)} />}
+    </section>
   );
 }
 

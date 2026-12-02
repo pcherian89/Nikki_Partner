@@ -6,6 +6,7 @@ import { fmtDate, fmtDuration, fmtRange, fmtTime } from "../util";
 import { ProposalCard } from "./ProposalCard";
 import { useCompletion, useMoveTask } from "./Today";
 import { MoveSheet } from "./MoveSheet";
+import { useHandling } from "./Handling";
 
 const addDays = (date: string, n: number) => {
   const d = new Date(`${date}T12:00:00Z`);
@@ -46,13 +47,17 @@ export function Week({ state, actions, onOpenDay, busy }: { state: AppState; act
 
   const setPlanned = (t: Task, d: string | null) => actions.mutate("PATCH", `/api/tasks/${t.id}`, { plannedDate: d });
   const [moving, setMoving] = useState<Task | null>(null);
+  // Commitments both ways, on the day they're due (overdue ones on today), like Today and Tomorrow.
+  const { data: handling } = useHandling();
+  const commitsOn = (d: string, first: boolean) =>
+    ((handling?.commitments ?? []) as { id: string; status: string; due: string | null; direction: string; who: string; what: string }[]).filter((c) => c.status === "open" && c.due && (c.due === d || (first && c.due < d)));
   const move = useMoveTask(state, actions, complete);
 
   return (
     <>
       <div className="today-head">
         <div>
-          <h2 className="h2">This week</h2>
+          <h2 className="h2">Next 7 days</h2>
           <div className="muted small">
             {dayNum(days[0])} – {dayNum(end)}
           </div>
@@ -82,11 +87,12 @@ export function Week({ state, actions, onOpenDay, busy }: { state: AppState; act
           const meetings = meetingsOn(d);
           const planned = plannedOn(d);
           const due = [...dueOn(d), ...(i === 0 ? overdueDeadlines : [])];
-          const rems = state.reminders.filter((r) => r.localDate === d || (i === 0 && r.status === "due" && r.localDate < d));
+          const rems = state.reminders.filter((r) => (r.status === "pending" || r.status === "due") && (r.localDate === d || (i === 0 && r.localDate < d)));
+          const commits = state.workspace === "demo" ? [] : commitsOn(d, i === 0);
           const dayPlan = d === state.today ? state.plan : d === state.tomorrow.date ? state.tomorrow.plan : null;
           const label = i === 0 ? "Today" : i === 1 ? "Tomorrow" : weekdayShort(d);
           const sum = state.days.find((x) => x.date === d);
-          const empty = !meetings.length && !planned.length && !due.length && !dayPlan && !rems.length;
+          const empty = !meetings.length && !planned.length && !due.length && !dayPlan && !rems.length && !commits.length;
           return (
             <section key={d} className={`week-day ${i === 0 ? "is-today" : ""}`}>
               <div className="week-date">
@@ -128,6 +134,15 @@ export function Week({ state, actions, onOpenDay, busy }: { state: AppState; act
                       <span className="muted small">{fmtTime(r.localTime)} · </span>
                       {r.title}
                       {r.status === "due" && <span className="tag warn">Due</span>}
+                    </span>
+                  </div>
+                ))}
+                {commits.map((c) => (
+                  <div key={`c-${c.id}`} className="week-item commitment">
+                    <span className="agenda-dot" aria-hidden />
+                    <span>
+                      {c.direction === "mine" ? `You promised ${c.who || "someone"}: ${c.what}` : `${c.who || "Someone"} owes you: ${c.what}`}{" "}
+                      <span className={`tag ${c.due! < state.today ? "warn" : "subtle"}`}>{c.due! < state.today ? "Overdue" : "Commitment"}</span>
                     </span>
                   </div>
                 ))}

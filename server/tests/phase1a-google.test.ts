@@ -993,7 +993,7 @@ test("email triage: 'what needs my reply?' sorts the inbox, works without AI, an
   let m = r.json.state.messages.at(-1);
   assert.equal(m.meta.google.triage, true);
   assert.match(m.text, /simple rules/);
-  assert.ok(m.meta.google.items.every((i: any) => i.triage && ["needs_reply", "action", "waiting", "fyi", "noise"].includes(i.triage.bucket)));
+  assert.ok(m.meta.google.items.every((i: any) => i.triage && ["needs_reply", "action", "important", "waiting", "fyi", "noise"].includes(i.triage.bucket)));
 
   const calls: any[] = [];
   setProvider({
@@ -1015,7 +1015,7 @@ test("email triage: 'what needs my reply?' sorts the inbox, works without AI, an
     m = r.json.state.messages.at(-1);
     assert.match(m.text, /1 needs your reply/);
     assert.match(m.text, /⚠ Asha Rao: “Venue contract” \(Asha needs the signed contract by Monday\)/);
-    assert.match(m.text, /1 worth knowing/);
+    assert.match(m.text, /Important information \(1\):\n• Bank: “Statement”/, "a bank notice is important, not routine");
     assert.equal(m.meta.google.items[0].triage.bucket, "needs_reply", "what needs a reply comes first");
     assert.equal(calls.length, 1);
     // Asked again: the stored sort is used, no new AI call.

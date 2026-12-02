@@ -17,7 +17,9 @@ export function Welcome({ state, actions, sendError }: { state: AppState; action
   const liveOff = !demo && !state.liveAvailable;
   const returning = state.hasAnyData;
   const name = state.profile.name;
-  const greeting = returning ? (name ? `Welcome back, ${name}.` : "Welcome back.") : name ? `Hi ${name}, I'm Nikki.` : "Hi, I'm Nikki.";
+  const hour = Number((state.now ?? "12:00").slice(0, 2));
+  const part = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+  const greeting = returning ? (name ? `${part}, ${name}.` : `${part}.`) : name ? `Hi ${name}, I'm Nikki.` : "Hi, I'm Nikki.";
   const openActions = state.tasks.filter((t) => t.type === "action" && t.status === "open").length;
   const summary = state.plan
     ? "Your plan for today is set."
@@ -51,14 +53,14 @@ export function Welcome({ state, actions, sendError }: { state: AppState; action
       </div>
 
       <div className="welcome-input card">
-        <label htmlFor="dump" className="sr-only">
-          What's on your mind?
+        <label htmlFor="dump" className={returning ? "eyebrow" : "sr-only"}>
+          Ask Nikki
         </label>
         <textarea
           id="dump"
           ref={ref}
-          rows={4}
-          placeholder="e.g. I have about 5 hours today and a call at 2. I need to finish the proposal, follow up with two clients, and I keep thinking about a podcast idea…"
+          rows={returning ? 2 : 4}
+          placeholder={returning ? "What's on your mind?" : "e.g. I have about 5 hours today and a call at 2. I need to finish the proposal, follow up with two clients, and I keep thinking about a podcast idea…"}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
@@ -73,11 +75,16 @@ export function Welcome({ state, actions, sendError }: { state: AppState; action
                 Try an example
               </button>
             )}
+            {returning && !liveOff && (
+              <button className="btn small ghost" onClick={() => submit("Plan my day")}>
+                Plan my day
+              </button>
+            )}
           </div>
           <div className="row gap center-y">
           {!liveOff && <MicButton onText={(t) => setText((cur) => (cur ? `${cur.trimEnd()} ${t}` : t))} />}
           <button className="btn primary" onClick={() => submit()} disabled={!text.trim() || liveOff}>
-            Plan my day
+            {returning ? "Ask Nikki" : "Plan my day"}
           </button>
           </div>
         </div>

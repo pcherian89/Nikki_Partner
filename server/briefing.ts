@@ -29,7 +29,9 @@ import { commitmentLine, openCommitments } from "./commitments.js";
 export const BRIEFING_DAILY_LIMIT = 12;
 const WORKFLOW = "briefing";
 
-type Line = { text: string; source: string; link?: string | null };
+/** What a line is about, so Home can open exactly that: the email, the task or the commitment. */
+export type LineRef = { type: "email"; accountId: string; threadId: string } | { type: "task"; id: string } | { type: "commitment"; id: string };
+type Line = { text: string; source: string; link?: string | null; ref?: LineRef; kind?: "reply" | "action" | "important" | "waiting" };
 export interface BriefingFacts {
   title: string;
   sections: { id: string; heading: string; lines: Line[] }[];
@@ -46,24 +48,35 @@ export function briefingsToday(db: DB): number {
   return (db.prepare("SELECT COUNT(*) AS n FROM ai_usage WHERE day = ? AND workflow = ?").get(spend(db).day, WORKFLOW) as { n: number }).n;
 }
 
-/** Email that needs you, across every connected Gmail (read-only), sorted by the triage. */
+/** Email that needs you, across every connected Gmail (read-only), sorted by the one shared judgement (triage.ts). */
 async function emailFacts(db: DB, today: string, query = "in:inbox newer_than:2d", useAi = true) {
   const accounts = usableAccounts(db, "gmail");
   const notes: string[] = [];
   const threads: EmailSummary[] = [];
+  const empty = { needs: [], todo: [], important: [], waiting: [], counts: { fyi: 0, noise: 0, unsorted: 0 } };
   for (const a of accounts) {
     try {
-      threads.push(...(await searchEmail(db, { accountId: a.id, query, limit: 20 })).threads);
+      threads.push(...(await searchEmail(db, { accountId: a.id, query, limit: 40 })).threads);
     } catch (e) {
       notes.push(e instanceof GoogleError && e.code === "approval_needed" ? `${accountName(a)}: Google wants your permission first (answer it under Accounts).` : `${accountName(a)}: couldn't check email (${(e as Error).message.slice(0, 80)}).`);
     }
   }
-  if (!threads.length) return { connected: accounts.length > 0, needs: [], todo: [], waiting: [], counts: { fyi: 0, noise: 0 }, notes, multi: accounts.length > 1 };
+  if (!threads.length) return { connected: accounts.length > 0, ...empty, notes, multi: accounts.length > 1 };
   const { map, aiUnavailable } = await triageThreads(db, threads, { today, useAi });
-  if (aiUnavailable) notes.push("Email was sorted with simple rules, not AI.");
+  if (aiUnavailable) notes.push("Some email couldn't be sorted by the AI just now, so it's listed as not sorted yet.");
   const of = (b: string) => threads.filter((t) => map.get(`${t.accountId}|${t.threadId}`)?.bucket === b).map((t) => ({ t, tr: map.get(`${t.accountId}|${t.threadId}`)! }));
-  const needs = of("needs_reply").sort((a, b) => Number(b.tr.urgent) - Number(a.tr.urgent) || Number(b.t.standing === "important") - Number(a.t.standing === "important"));
-  return { connected: true, needs, todo: of("action"), waiting: of("waiting"), counts: { fyi: of("fyi").length, noise: of("noise").length }, notes, multi: accounts.length > 1 };
+  const first = (a: { t: EmailSummary; tr: { urgent: boolean } }, b: { t: EmailSummary; tr: { urgent: boolean } }) => Number(b.tr.urgent) - Number(a.tr.urgent) || Number(b.t.standing === "important") - Number(a.t.standing === "important") || (Date.parse(b.t.date ?? "") || 0) - (Date.parse(a.t.date ?? "") || 0);
+  const fyi = of("fyi");
+  return {
+    connected: true,
+    needs: of("needs_reply").sort(first),
+    todo: of("action").sort(first),
+    important: of("important").sort(first),
+    waiting: of("waiting"),
+    counts: { fyi: fyi.filter((x) => !x.tr.unsorted).length, noise: of("noise").length, unsorted: fyi.filter((x) => x.tr.unsorted).length },
+    notes,
+    multi: accounts.length > 1,
+  };
 }
 
 /** Everything for a day's briefing. */
@@ -93,13 +106,13 @@ export async function gatherDay(db: DB, tz: string, date?: string, o: { useAi?: 
   const plan = currentPlan(db, day);
   const focus = (plan?.blocks ?? []).filter((b) => (b.kind === "task" || b.kind === "focus") && (day !== today || b.end > now.time));
   const due = db
-    .prepare("SELECT title, deadline FROM tasks WHERE deleted = 0 AND status != 'done' AND deadline IS NOT NULL AND deadline <= ? ORDER BY deadline LIMIT 12")
-    .all(addDays(day, 1)) as { title: string; deadline: string }[];
+    .prepare("SELECT id, title, deadline FROM tasks WHERE deleted = 0 AND status != 'done' AND deadline IS NOT NULL AND deadline <= ? ORDER BY deadline LIMIT 12")
+    .all(addDays(day, 1)) as { id: string; title: string; deadline: string }[];
   sections.push({
     id: "tasks",
     heading: "Tasks and plan",
     lines: [
-      ...due.map((t) => ({ text: `${t.deadline < today ? "Overdue" : t.deadline === day ? "Due today" : "Due tomorrow"}: ${t.title}${t.deadline < today ? ` (was due ${t.deadline})` : ""}`, source: "Your tasks" })),
+      ...due.map((t) => ({ text: `${t.deadline < today ? "Overdue" : t.deadline === day ? "Due today" : "Due tomorrow"}: ${t.title}${t.deadline < today ? ` (was due ${t.deadline})` : ""}`, source: "Your tasks", ref: { type: "task" as const, id: t.id } })),
       ...focus.slice(0, 6).map((b) => ({ text: `Planned ${h12(b.start)}–${h12(b.end)}: ${b.title}`, source: "Your confirmed plan" })),
       ...(!plan && day === today ? [{ text: "No confirmed plan for today yet.", source: "Your plan" }] : []),
     ],
@@ -113,20 +126,32 @@ export async function gatherDay(db: DB, tz: string, date?: string, o: { useAi?: 
     sections.push({ id: "reminders", heading: "Reminders", lines: rems.map((r) => ({ text: `${fmt.format(new Date(r.remind_at))}: ${r.title}`, source: "Your reminders" })) });
   }
 
-  // Email that needs you.
+  // Email that needs you: the same six kinds everywhere (needs reply, needs action, important, waiting, routine,
+  // promotional), each line pointing at its own email.
   const email = await emailFacts(db, today, undefined, o.useAi !== false);
   notes.push(...email.notes);
   if (email.connected) {
     const acct = (t: EmailSummary) => (email.multi ? ` · ${t.accountEmail ?? ""}` : "");
+    const ref = (t: EmailSummary): LineRef => ({ type: "email", accountId: t.accountId, threadId: t.threadId });
+    // Only the AI's reason is worth showing ("Asks you to confirm Thursday's venue"); a rule's reason is bookkeeping.
+    const line = (kind: Line["kind"], prefix: string) => ({ t, tr }: { t: EmailSummary; tr: { urgent: boolean; reason: string; byAi: boolean } }): Line => ({
+      text: `${tr.urgent ? "Urgent: " : ""}${prefix}${t.standing === "important" ? "★ " : ""}${senderName(t.sender, t.senderEmail)}: “${t.subject}”${tr.reason && tr.byAi ? ` (${tr.reason})` : ""}${acct(t)}`,
+      source: "Gmail, sorted by Nikki",
+      link: t.link,
+      ref: ref(t),
+      kind,
+    });
+    const c = email.counts;
     sections.push({
       id: "email",
       heading: "Email that needs you",
       lines: [
-        ...email.needs.slice(0, 6).map(({ t, tr }) => ({ text: `${tr.urgent ? "Urgent: " : ""}${t.standing === "important" ? "★ " : ""}${senderName(t.sender, t.senderEmail)}: “${t.subject}”${tr.reason ? ` (${tr.reason})` : ""}${acct(t)}`, source: "Gmail, sorted by Nikki", link: t.link })),
+        ...email.needs.slice(0, 6).map(line("reply", "")),
         ...(email.needs.length > 6 ? [{ text: `…and ${email.needs.length - 6} more needing a reply.`, source: "Gmail" }] : []),
-        ...email.todo.slice(0, 3).map(({ t, tr }) => ({ text: `${tr.urgent ? "Urgent: " : ""}Needs your action (not a reply): ${senderName(t.sender, t.senderEmail)}: “${t.subject}”${acct(t)}`, source: "Gmail, sorted by Nikki", link: t.link })),
-        ...(email.waiting.length ? [{ text: `Waiting on others: ${email.waiting.slice(0, 3).map(({ t }) => `“${t.subject}”`).join(", ")}${email.waiting.length > 3 ? ` and ${email.waiting.length - 3} more` : ""}`, source: "Gmail" }] : []),
-        ...(email.counts.fyi + email.counts.noise ? [{ text: `${email.counts.fyi} worth knowing, ${email.counts.noise} newsletters or automated (last 2 days).`, source: "Gmail" }] : []),
+        ...email.todo.slice(0, 4).map(line("action", "Needs your action (not a reply): ")),
+        ...email.important.slice(0, 4).map(line("important", "Important: ")),
+        ...(email.waiting.length ? [{ text: `Waiting on others: ${email.waiting.slice(0, 3).map(({ t }) => `“${t.subject}”`).join(", ")}${email.waiting.length > 3 ? ` and ${email.waiting.length - 3} more` : ""}`, source: "Gmail", kind: "waiting" as const }] : []),
+        ...(c.fyi + c.noise + c.unsorted ? [{ text: `${[c.fyi ? `${c.fyi} routine` : "", c.noise ? `${c.noise} promotional or newsletters` : "", c.unsorted ? `${c.unsorted} not sorted yet` : ""].filter(Boolean).join(", ")} (last 2 days).`, source: "Gmail" }] : []),
       ],
     });
   }
@@ -137,7 +162,7 @@ export async function gatherDay(db: DB, tz: string, date?: string, o: { useAi?: 
     sections.push({
       id: "commitments",
       heading: "Commitments",
-      lines: commits.slice(0, 8).map((c) => ({ text: commitmentLine(c, today), source: c.source === "email" ? "Your commitments (from email)" : "Your commitments" })),
+      lines: commits.slice(0, 8).map((c) => ({ text: commitmentLine(c, today), source: c.source === "email" ? "Your commitments (from email)" : "Your commitments", ref: { type: "commitment" as const, id: c.id } })),
     });
   }
 
@@ -472,28 +497,40 @@ export async function whereThingsStand(db: DB, tz: string, o: { fresh?: boolean 
 }
 export const forgetHomeCache = () => homeCache.clear();
 
+/** A Home line: what kind it is (in the same words as everywhere else) and exactly what it opens. */
+export type StandItem = {
+  text: string;
+  tag: "Needs reply" | "Needs action" | "Important" | "Waiting on others" | "Overdue" | "Due today" | "Next" | "Clash" | "Commitment" | "In Nikki" | "Not sorted yet";
+  view: "email" | "today" | "inbox" | "context" | "everything";
+  urgent?: boolean;
+  target?: LineRef | { type: "email_list" } | { type: "drafts" };
+  link?: string | null;
+};
+
 async function buildStand(db: DB, tz: string) {
   const f = await gatherDay(db, tz, undefined, { useAi: false });
   const by = (id: string) => f.sections.find((s) => s.id === id)?.lines ?? [];
-  type Item = { text: string; view: "email" | "today" | "inbox" | "context"; urgent?: boolean };
-  const out: Item[] = [];
+  const out: StandItem[] = [];
   const email = by("email");
-  for (const l of email.filter((l) => /^Urgent: /.test(l.text))) out.push({ text: l.text.replace(/^Urgent: /, ""), view: "email", urgent: true });
-  for (const l of by("commitments").filter((l) => /overdue|due today/.test(l.text))) out.push({ text: l.text, view: "today", urgent: /overdue/.test(l.text) });
-  for (const l of by("tasks").filter((l) => /^(Overdue|Due today)/.test(l.text))) out.push({ text: l.text, view: "today", urgent: /^Overdue/.test(l.text) });
+  const mail = (l: Line, tag: StandItem["tag"]): StandItem => ({ text: l.text.replace(/^Urgent: /, "").replace(/^(Needs your action \(not a reply\)|Important): /, ""), tag, view: "email", urgent: /^Urgent: /.test(l.text), target: l.ref, link: l.link });
+  // Urgent email first, whatever kind it is.
+  for (const l of email.filter((l) => /^Urgent: /.test(l.text))) out.push(mail(l, l.kind === "reply" ? "Needs reply" : l.kind === "action" ? "Needs action" : "Important"));
+  for (const l of by("commitments").filter((l) => /overdue|due today/.test(l.text))) out.push({ text: l.text, tag: /overdue/.test(l.text) ? "Overdue" : "Due today", view: "today", urgent: /overdue/.test(l.text), target: l.ref });
+  for (const l of by("tasks").filter((l) => /^(Overdue|Due today)/.test(l.text))) out.push({ text: l.text.replace(/^(Overdue|Due today): /, ""), tag: /^Overdue/.test(l.text) ? "Overdue" : "Due today", view: "today", urgent: /^Overdue/.test(l.text), target: l.ref });
   const next = by("schedule").find((l) => !/^(All day|Clash)/.test(l.text));
-  if (next) out.push({ text: `Next: ${next.text}`, view: "today" });
-  for (const l of by("schedule").filter((l) => /^Clash/.test(l.text))) out.push({ text: l.text, view: "today", urgent: true });
-  const replies = email.filter((l) => !/^Urgent: /.test(l.text) && !/^(Waiting on others|…and|\d+ worth knowing)/.test(l.text));
-  if (replies.length === 1) out.push({ text: replies[0].text, view: "email" });
-  else if (replies.length > 1) {
-    const urgentShown = out.some((x) => x.view === "email");
-    out.push({ text: `${replies.length} ${urgentShown ? "more emails need" : "emails need"} your reply, starting with ${replies[0].text.replace(/ \(.*$/, "")}`, view: "email" });
-  }
-  for (const l of by("commitments").filter((l) => !/overdue|due today/.test(l.text)).slice(0, 1)) out.push({ text: l.text, view: "today" });
-  for (const l of by("waiting")) out.push({ text: l.text, view: /draft/.test(l.text) ? "email" : /approval/.test(l.text) ? "inbox" : "today" });
-  const waitingOn = email.find((l) => /^Waiting on others/.test(l.text));
-  if (waitingOn) out.push({ text: waitingOn.text, view: "email" });
-  const items = out.slice(0, 5);
-  return { items, more: Math.max(0, out.length - items.length), notes: f.notes, gmail: usableAccounts(db, "gmail").length, at: new Date().toISOString() };
+  if (next) out.push({ text: next.text, tag: "Next", view: "today", link: next.link });
+  for (const l of by("schedule").filter((l) => /^Clash/.test(l.text))) out.push({ text: l.text.replace(/^Clash: /, ""), tag: "Clash", view: "today", urgent: true });
+  const calm = email.filter((l) => !/^Urgent: /.test(l.text));
+  const replies = calm.filter((l) => l.kind === "reply");
+  if (replies.length === 1) out.push(mail(replies[0], "Needs reply"));
+  else if (replies.length > 1) out.push({ text: `${replies.length} emails need your reply, starting with ${replies[0].text.replace(/ \(.*$/, "").replace(/^★ /, "")}`, tag: "Needs reply", view: "email", target: { type: "email_list" } });
+  for (const l of calm.filter((l) => l.kind === "action").slice(0, 2)) out.push(mail(l, "Needs action"));
+  for (const l of calm.filter((l) => l.kind === "important").slice(0, 2)) out.push(mail(l, "Important"));
+  for (const l of by("commitments").filter((l) => !/overdue|due today/.test(l.text)).slice(0, 1)) out.push({ text: l.text, tag: "Commitment", view: "today", target: l.ref });
+  for (const l of by("waiting")) out.push({ text: l.text, tag: "In Nikki", view: /draft/.test(l.text) ? "email" : /approval/.test(l.text) ? "inbox" : "today", target: /draft/.test(l.text) ? { type: "drafts" } : undefined });
+  const waitingOn = email.find((l) => l.kind === "waiting");
+  if (waitingOn) out.push({ text: waitingOn.text.replace(/^Waiting on others: /, ""), tag: "Waiting on others", view: "email", target: { type: "email_list" } });
+  const items = out.slice(0, 6);
+  const unsorted = Number(email.find((l) => /\(last 2 days\)\.$/.test(l.text))?.text.match(/(\d+) not sorted yet/)?.[1] ?? 0);
+  return { items, more: Math.max(0, out.length - items.length), notes: f.notes, gmail: usableAccounts(db, "gmail").length, unsorted, at: new Date().toISOString() };
 }

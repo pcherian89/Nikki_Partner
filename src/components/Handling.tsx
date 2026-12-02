@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import { requestEdit } from "../editRequest";
+import { openDrafts, openEmailThread } from "./Email";
 import type { AppActions, View } from "../App";
 
 /**
@@ -50,10 +51,36 @@ export function HomeStand({ actions }: { actions: AppActions }) {
     };
   }, []);
   const go = (v: View) => actions.setView(v);
+  // Each line opens exactly what it's about: the email itself, the task, the commitment, or the filtered list.
+  const open = (it: Any) => {
+    const t = it.target;
+    if (t?.type === "email") return openEmailThread(actions, t.accountId, t.threadId);
+    if (t?.type === "task") {
+      requestEdit(t.id);
+      return go("everything");
+    }
+    if (t?.type === "commitment") {
+      focusCommitment(t.id);
+      return go("today");
+    }
+    if (t?.type === "drafts") return openDrafts(actions);
+    if (t?.type === "email_list") {
+      // The sorted list, with every email that needs you and why, in the chat.
+      actions.openChat();
+      return void actions.send("what needs my reply?");
+    }
+    go(it.view);
+  };
+  // The briefing appears in the chat, so go there and say so (on phones the chat is the Nikki side of Today).
+  const brief = () => {
+    actions.openChat();
+    actions.toast({ text: "Preparing your briefing in the chat…" });
+    void actions.send("brief me");
+  };
   if (failed) return null;
   return (
-    <section className="stand" aria-label="Where things stand">
-      <p className="eyebrow">Where things stand</p>
+    <section className="stand" aria-label="What needs your attention">
+      <p className="lead stand-intro">{!s ? "Let me check what needs your attention…" : s.items.length ? "Here's what needs your attention." : ""}</p>
       {!s ? (
         <ul className="stand-list" aria-busy="true">
           {[0, 1, 2].map((i) => (
@@ -64,27 +91,32 @@ export function HomeStand({ actions }: { actions: AppActions }) {
         <ul className="stand-list">
           {s.items.map((it: Any, i: number) => (
             <li key={i}>
-              <button className={`stand-item ${it.urgent ? "urgent" : ""}`} onClick={() => go(it.view)}>
+              <button className={`stand-item ${it.urgent ? "urgent" : ""}`} onClick={() => open(it)}>
                 <span className="stand-dot" aria-hidden />
-                <span>{it.text}</span>
+                <span>
+                  {it.tag && <span className={`stand-tag ${it.urgent ? "urgent" : ""}`}>{it.urgent && !/Overdue|Clash/.test(it.tag) ? `Urgent · ${it.tag}` : it.tag}</span>}
+                  {it.text}
+                </span>
               </button>
             </li>
           ))}
-          {s.more > 0 && <li className="muted small stand-more">and {s.more} more in your briefing</li>}
+          {s.more > 0 && (
+            <li className="stand-more">
+              <button className="link small" onClick={brief}>
+                {s.more} more: see your full briefing
+              </button>
+            </li>
+          )}
         </ul>
       ) : (
-        <p className="lead">Nothing needs you right now. Your calendar, tasks{s.gmail ? " and email" : ""} are clear.</p>
+        <p className="lead">Nothing needs your attention right now. Your calendar, tasks{s.gmail ? " and reviewed email" : ""} are clear.</p>
       )}
+      {s?.unsorted > 0 && <p className="small muted">{s.unsorted === 1 ? "1 recent email hasn't" : `${s.unsorted} recent emails haven't`} been reviewed yet, so I haven't judged {s.unsorted === 1 ? "it" : "them"}.</p>}
       {s?.notes?.length ? <p className="small muted">{s.notes.join(" ")}</p> : null}
       <div className="row gap wrap stand-actions">
         <button
           className="btn small"
-          onClick={() => {
-            // The briefing appears in the chat, so go there and say so (on phones the chat is the Nikki side of Today).
-            actions.openChat();
-            actions.toast({ text: "Preparing your briefing in the chat…" });
-            actions.send("brief me");
-          }}
+          onClick={brief}
         >
           Full briefing
         </button>
@@ -94,7 +126,7 @@ export function HomeStand({ actions }: { actions: AppActions }) {
           </button>
         )}
       </div>
-      {s && <p className="tiny muted">From your calendar, tasks, commitments{s.gmail ? " and Gmail (read-only)" : ""}. No AI used for this summary.</p>}
+      
     </section>
   );
 }
@@ -127,12 +159,20 @@ export function AwayCard({ actions }: { actions: AppActions }) {
   };
   if (!s) return null;
   const fresh = s.findings.filter((f: Any) => f.status === "new");
-  if (!fresh.length && !s.last && !s.review) return null;
-  const at = s.last ? new Date(s.last.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : null;
+  const st = s.status;
   return (
     <section className="stand away" aria-label="While you were away">
       <p className="eyebrow">While you were away</p>
+      {st && (
+        <p className={`review-status ${st.state}`} role="status">
+          <span className="stand-dot" aria-hidden />
+          <span>
+            {st.line} <span className="muted">{st.schedule}</span>
+          </span>
+        </p>
+      )}
       {s.last && <p className="small">{s.last.summary}</p>}
+      {!fresh.length && st?.state !== "never" && <p className="small muted">Nothing new from your email needs organising.</p>}
       {fresh.length > 0 && (
         <ul className="plain-list away-list">
           {fresh.slice(0, 4).map((f: Any) => (
@@ -226,8 +266,20 @@ export function AwayCard({ actions }: { actions: AppActions }) {
             }
           }}
         >
-          {busy ? "Checking…" : "Check email now"}
+          {busy ? "Checking…" : "Check emails now"}
         </button>
+        {st && !st.scheduled && st.state !== "none" && (
+          <button
+            className="btn small ghost"
+            onClick={() => {
+              // Only asks: Nikki shows what it would do and waits for your Yes before anything is scheduled.
+              actions.openChat();
+              actions.send("review my emails at 7, 1 and 6");
+            }}
+          >
+            Turn on reviews at 7 AM, 1 PM and 6 PM
+          </button>
+        )}
         {s.filtered > 0 && (
           <button
             className="btn small ghost"
@@ -236,13 +288,12 @@ export function AwayCard({ actions }: { actions: AppActions }) {
               actions.send("show me what you filtered out");
             }}
           >
-            {s.filtered} set aside as noise
+            {s.filtered} set aside (promotions and newsletters)
           </button>
         )}
       </div>
       <p className="tiny muted">
-        {s.review ? `${s.review.plain}${s.review.status === "paused" ? " (paused)" : ""}.` : "Inbox reviews are off. Ask Nikki “review my emails at 7, 1 and 6” to turn them on."}
-        {at ? ` Last review ${at}.` : ""} Gmail is read only; nothing there is changed.
+        I only read your email: nothing in Gmail is changed.
       </p>
     </section>
   );
@@ -250,13 +301,22 @@ export function AwayCard({ actions }: { actions: AppActions }) {
 
 // ---------- Today: commitments both ways ----------
 
+/** Home → Today: which commitment to scroll to and highlight once Today opens. */
+let focusedCommitment: string | null = null;
+export const focusCommitment = (id: string) => {
+  focusedCommitment = id;
+};
 /** "send the proposal" → "to send the proposal"; "the revised proposal" stays as it is. */
 const promised = (what: string) => (/^(send|give|share|deliver|email|pay|return|forward|confirm|sign|call|reply|book|prepare|review|finish|submit|write|draft|update|check|introduce|arrange)\b/i.test(what) ? `to ${what}` : what);
 
-export function CommitmentsCard({ actions, tasks = [] }: { actions: AppActions; tasks?: { id: string; title: string; status: string }[] }) {
+/**
+ * Commitments both ways. `day` limits it to one day (Today: overdue and due today; Tomorrow: due tomorrow), with the
+ * rest one tap away in Everything, so each screen shows only its own period.
+ */
+export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActions; tasks?: { id: string; title: string; status: string }[]; day?: { date: string; isToday: boolean; word: string } }) {
   const { data, setData } = useHandling();
   const [adding, setAdding] = useState(false);
-  const [form, setForm] = useState({ direction: "mine", what: "", who: "", due: "" });
+  const [form, setForm] = useState({ direction: "mine", what: "", who: "", due: day?.date ?? "" });
   const call = async (method: string, url: string, body?: unknown) => {
     try {
       setData(await api<Any>(method, url, body));
@@ -265,14 +325,25 @@ export function CommitmentsCard({ actions, tasks = [] }: { actions: AppActions; 
     }
   };
   if (!data) return null;
-  const open = data.commitments.filter((c: Any) => c.status === "open");
+  const allOpen = data.commitments.filter((c: Any) => c.status === "open");
+  const open = day ? allOpen.filter((c: Any) => c.due && (day.isToday ? c.due <= day.date : c.due === day.date)) : allOpen;
+  const elsewhere = allOpen.length - open.length;
   // People and obligations: who you owe, and who owes you. A promise that has a task says so (one responsibility):
   // keeping the promise finishes its task, and finishing the task keeps the promise when the task is the promise itself.
   const mine = open.filter((c: Any) => c.direction === "mine");
   const taskOf = (c: Any) => (c.taskId ? tasks.find((t) => t.id === c.taskId)?.title ?? null : null);
   const theirs = open.filter((c: Any) => c.direction === "theirs");
   const row = (c: Any) => (
-    <li key={c.id} className="commit-row">
+    <li
+      key={c.id}
+      className={`commit-row ${focusedCommitment === c.id ? "flash" : ""}`}
+      ref={(el) => {
+        if (el && focusedCommitment === c.id) {
+          focusedCommitment = null;
+          el.scrollIntoView({ block: "center", behavior: "smooth" });
+        }
+      }}
+    >
       <span>
         <strong>{c.who || (c.direction === "mine" ? "Someone" : "Someone")}</strong>
         {" — "}
@@ -299,14 +370,21 @@ export function CommitmentsCard({ actions, tasks = [] }: { actions: AppActions; 
   return (
     <div className="card commitments">
       <div className="row between center-y">
-        <h3 className="h3">Commitments</h3>
+        <span>
+          <h3 className="h3">Commitments</h3>
+          <p className="section-sub">What you owe others, and what others owe you</p>
+        </span>
         {!adding && (
           <button className="btn small ghost" onClick={() => setAdding(true)}>
             + Add
           </button>
         )}
       </div>
-      {!open.length && !adding && <p className="muted small">Nothing tracked. Tell Nikki “I promised Asha the headcount by Thursday” or “Ravi owes me the deck by Friday”.</p>}
+      {!open.length && !adding && (
+        <p className="muted small">
+          {day ? `Nothing due ${day.word}.` : "Nothing tracked."} Tell Nikki, for example “I promised to send the proposal tomorrow” or “I’m waiting for the revised budget”.
+        </p>
+      )}
       {mine.length > 0 && (
         <>
           <p className="label small">What you owe others</p>
@@ -319,6 +397,11 @@ export function CommitmentsCard({ actions, tasks = [] }: { actions: AppActions; 
           <ul className="plain-list">{theirs.map(row)}</ul>
         </>
       )}
+      {day && elsewhere > 0 && (
+        <button className="link small" onClick={() => actions.setView("everything")}>
+          {elsewhere} more open commitment{elsewhere === 1 ? "" : "s"} on other dates or without a date, in Everything
+        </button>
+      )}
       {adding && (
         <form
           className="commit-form"
@@ -326,7 +409,7 @@ export function CommitmentsCard({ actions, tasks = [] }: { actions: AppActions; 
             e.preventDefault();
             await call("POST", "/api/commitments", { direction: form.direction, what: form.what, who: form.who || undefined, due: form.due || null });
             setAdding(false);
-            setForm({ direction: "mine", what: "", who: "", due: "" });
+            setForm({ direction: "mine", what: "", who: "", due: day?.date ?? "" });
           }}
         >
           <div className="chips" role="radiogroup" aria-label="Whose commitment">
@@ -337,7 +420,7 @@ export function CommitmentsCard({ actions, tasks = [] }: { actions: AppActions; 
               Someone owes me
             </button>
           </div>
-          <input placeholder={form.direction === "mine" ? "To whom (e.g. Asha)" : "Who (e.g. Ravi)"} value={form.who} onChange={(e) => setForm({ ...form, who: e.target.value })} aria-label="Who" />
+          <input placeholder={form.direction === "mine" ? "To whom (e.g. the client)" : "Who (e.g. the accountant)"} value={form.who} onChange={(e) => setForm({ ...form, who: e.target.value })} aria-label="Who" />
           <input placeholder="What (e.g. the signed contract)" value={form.what} onChange={(e) => setForm({ ...form, what: e.target.value })} aria-label="What" />
           <input type="date" value={form.due} onChange={(e) => setForm({ ...form, due: e.target.value })} aria-label="Due date (optional)" />
           <div className="row gap">
@@ -390,8 +473,8 @@ export function HandlingList({ actions, stopped }: { actions: AppActions; stoppe
       )}
       {!live.length && !commits.length && !data.rules.length ? (
         <p className="small">
-          Nothing yet. Ask Nikki in chat, for example: “brief me every weekday at 8”, “tell me when Asha replies”, “remind me if I haven't replied to this by Friday”,
-          “prepare me 30 minutes before each meeting” or “Ravi owes me the deck by Friday”. Nothing starts until you say yes.
+          Nothing yet. Ask Nikki in chat, for example: “brief me every weekday at 8”, “tell me when the client replies”, “remind me if I haven't replied to this by Friday”,
+          “prepare me 30 minutes before each meeting” or “I’m waiting for the revised budget”. Nothing starts until you say yes.
         </p>
       ) : (
         <ul className="plain-list handling-list">

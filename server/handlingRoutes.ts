@@ -9,7 +9,8 @@ import { addCommitment, deleteCommitment, editCommitment, getCommitment, listCom
 import { getTask, updateTask } from "./db.js";
 import { activeReminders, reanchorForTask } from "./reminders.js";
 import { actOnFinding, filteredRecently, ignoreSender, listFindings, reviewInbox, reviewSummary, sinceSummary } from "./inbox.js";
-import { whereThingsStand } from "./briefing.js";
+import { forgetHomeCache, whereThingsStand } from "./briefing.js";
+import { usableAccounts } from "./google/accounts.js";
 import { getPrefs } from "./system/notifications.js";
 import { controls } from "./system/controls.js";
 
@@ -81,6 +82,34 @@ handlingRouter.get("/api/home/stand", h(async (req, res) => {
 
 // ---------- inbox reviews (final release) ----------
 
+/**
+ * One honest line for Home about the email reviews: when the last one ran, which accounts it checked, what failed,
+ * and whether reviews are scheduled. "Never run" and "off" are said plainly.
+ */
+export function reviewStatus(d: ReturnType<typeof db>, zone: string) {
+  const { last } = sinceSummary(d, new Date(0).toISOString());
+  const review = listResponsibilities(d).find((r) => r.kind === "inbox_review" && r.status !== "done") ?? null;
+  const total = usableAccounts(d, "gmail").length;
+  const stopped = controls(d).agentsPaused;
+  const times = (review?.config as { times?: string[] } | undefined)?.times ?? [];
+  const h12 = (t: string) => {
+    const [hh, mm] = t.split(":").map(Number);
+    return `${((hh + 11) % 12) + 1}${mm ? `:${String(mm).padStart(2, "0")}` : ""} ${hh < 12 ? "AM" : "PM"}`;
+  };
+  const schedule = !review ? "Automatic email reviews are off." : review.status === "paused" || stopped ? "Automatic email reviews are paused." : `Automatic reviews are on: ${[...times].sort().map(h12).join(", ").replace(/, ([^,]*)$/, " and $1")}.`;
+  if (!total) return { state: "none" as const, line: "Gmail isn't connected, so I can't review your email.", schedule, scheduled: false };
+  if (!last) return { state: "never" as const, line: "Your inbox hasn't been reviewed yet.", schedule, scheduled: !!review && review.status === "active" && !stopped };
+  const now = localNow(zone).date;
+  const at = new Date(last.at);
+  const day = new Intl.DateTimeFormat("en-CA", { timeZone: zone }).format(at);
+  const when = `${day === now ? "Today" : "On " + at.toLocaleDateString("en-GB", { timeZone: zone, weekday: "short", day: "numeric", month: "short" })}, ${at.toLocaleTimeString("en-GB", { timeZone: zone, hour: "numeric", minute: "2-digit", hour12: true }).toUpperCase()}`;
+  const checked = last.checked.length;
+  const accounts = checked === 0 ? "No account could be checked." : checked === total ? (total === 1 ? "Your account was checked." : total === 2 ? "Both accounts checked." : `All ${total} accounts checked.`) : `${last.checked.join(" and ")} checked; ${last.missed.length ? `not checked: ${last.missed.join("; ")}` : `${total - checked} not checked`}.`;
+  const problem = checked < total || !!last.aiNote;
+  const extra = last.aiNote ? ` ${last.aiNote}` : last.leftOver ? ` ${last.leftOver} waiting for the next review.` : "";
+  return { state: problem ? ("problem" as const) : ("ok" as const), line: `Last email review: ${when}. ${accounts}${extra}`, schedule, scheduled: !!review && review.status === "active" && !stopped };
+}
+
 function inboxState() {
   const d = db();
   const since = new Date(Date.now() - 3 * 864e5).toISOString();
@@ -91,6 +120,8 @@ function inboxState() {
     last: last ? { ...last, summary: reviewSummary(last) } : null,
     filtered: filteredRecently(d, 2).length,
     review: review ? { id: review.id, status: review.status, plain: describe(review.kind, review.config, review.until, localNow(tz()).date) } : null,
+    status: reviewStatus(d, tz()),
+    gmail: usableAccounts(d, "gmail").length,
   };
 }
 
@@ -112,6 +143,7 @@ handlingRouter.post("/api/inbox/review-now", h(async (_req, res) => {
   reviewing = true;
   try {
     const r = await reviewInbox(db(), tz());
+    forgetHomeCache();
     res.json({ ...inboxState(), result: reviewSummary(r) });
   } finally {
     reviewing = false;
