@@ -69,7 +69,8 @@ const LINK_INSTEAD = /^(?=.*\blinks?\b)(?=.*\b(?:attach|add|put|insert|paste|cop
 const SEND_IT = /^\s*(?:ok(?:ay)?,?\s*|yes,?\s*|great,?\s*)?(?:please\s+)?send (?:it|this|that|the (?:draft|reply|email|mail))(?: now| please| for me)*[.!]?\s*$/i;
 import { approveAction, executeAction, getAction, rejectAction } from "./system/actions.js";
 import { usableAccounts } from "./google/accounts.js";
-import { mixedCalendarNote, needsUnderstanding, understandMessage } from "./understand.js";
+import { HOMEISH, mixedCalendarNote, needsUnderstanding, understandMessage } from "./understand.js";
+import { homeDashboard, homeFacts, lastHomeItems } from "./home.js";
 import { statusAnswer } from "./actionStatus.js";
 import { addPreference, prefQuestion, prefSentence, type PrefKind } from "./google/preferences.js";
 
@@ -148,6 +149,8 @@ function modelFacts(db: DB, tz: string, profile: ReturnType<typeof getProfile>, 
       };
     })(),
     reminders: activeReminders(db, tz).slice(0, 15).map((r) => ({ id: r.id, title: r.title, when: `${r.localDate} ${r.localTime}`, status: r.status, ...(r.taskId ? { task_id: r.taskId } : {}) })),
+    // What Home shows right now (for "I've checked the security alerts", "remove this from Home").
+    home: homeFacts(),
     running_timer: running ? { task_id: running.id, title: running.title } : null,
     urgent_first: next ? { task_id: next.taskId, title: title(next.taskId), reason: next.reason } : null,
     at_risk_or_overdue: atRisk,
@@ -696,6 +699,8 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
         return { message, proposal: null };
       }
     }
+    // "I've checked the security alerts": Nikki needs to see what Home shows (built once if Home hasn't been opened).
+    if (HOMEISH.test(input.text) && !lastHomeItems().length) await homeDashboard(db, input.timezone).catch(() => null);
     const profile = getProfile(db);
     const tasks = listTasks(db);
     const meetings = listMeetings(db, now.date);

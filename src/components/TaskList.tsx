@@ -327,6 +327,9 @@ export function TaskRow({
         </div>
         <div className="task-actions row gap center-y">
           {primary}
+          <button className="btn small ghost move-btn" onClick={() => setSheet("move")} aria-label={`Move ${task.title} to another day`}>
+            Move
+          </button>
           <button className="icon-btn" aria-label={`More actions for ${task.title}`} onClick={() => setMenu(true)}>
             ⋯
           </button>
@@ -350,8 +353,9 @@ export function TaskRow({
       {sheet === "move" && (
         <MoveSheet
           title={task.title}
-          choices={isToday ? ["later_today", "tomorrow", "pick", "someday", "done"] : ["today", "tomorrow", "pick", "someday", "done"]}
+          choices={isToday ? ["later_today", "tomorrow", "next_week", "pick", "someday"] : ["today", "tomorrow", "next_week", "pick", "someday"]}
           minDate={state.today}
+          note={moveNote(task)}
           onClose={() => setSheet(null)}
           onPick={(c, d) => {
             setSheet(null);
@@ -519,6 +523,12 @@ export function AddTimeSheet({ task, state, actions, onClose }: { task: Task; st
 }
 
 // ---------- the list for one day ----------
+
+/** What moving a task changes: only the day you'll work on it. Its deadline and fixed reminders stay. */
+export function moveNote(task: Task): string {
+  const d = task.deadline ? new Date(`${task.deadline}T12:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }) : "";
+  return d ? `Moves the day you'll work on it. The deadline (${d}) stays the same.` : "Moves the day you'll work on it.";
+}
 
 export function DayTasks({
   state,

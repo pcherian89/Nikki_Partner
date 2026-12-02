@@ -14,6 +14,7 @@ import { GoogleError, type ApprovalRequest } from "./google/mcp.js";
 import { ruleTriage, triageThreads } from "./google/triage.js";
 import { approvalAnswer, senderName } from "./google/chat.js";
 import { commitmentLine, openCommitments } from "./commitments.js";
+import { homeChanged } from "./homeEvents.js";
 
 /**
  * The briefing engine: one place that gathers what matters (calendar, plan, tasks, reminders, email that needs you,
@@ -49,7 +50,7 @@ export function briefingsToday(db: DB): number {
 }
 
 /** Email that needs you, across every connected Gmail (read-only), sorted by the one shared judgement (triage.ts). */
-async function emailFacts(db: DB, today: string, query = "in:inbox newer_than:2d", useAi = true) {
+export async function emailFacts(db: DB, today: string, query = "in:inbox newer_than:2d", useAi = true) {
   const accounts = usableAccounts(db, "gmail");
   const notes: string[] = [];
   const threads: EmailSummary[] = [];
@@ -495,7 +496,10 @@ export async function whereThingsStand(db: DB, tz: string, o: { fresh?: boolean 
   homeCache.set(key, { at: Date.now(), value });
   return value;
 }
-export const forgetHomeCache = () => homeCache.clear();
+export const forgetHomeCache = () => {
+  homeCache.clear();
+  homeChanged(); // Home's dashboard (home.ts) too
+};
 
 /** A Home line: what kind it is (in the same words as everywhere else) and exactly what it opens. */
 export type StandItem = {

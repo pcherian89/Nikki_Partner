@@ -8,8 +8,9 @@ import { getConversation, gmailLink, searchEmail, type EmailSummary } from "./go
 import { addPreference, listPreferences, topicHits } from "./google/preferences.js";
 import { ask } from "./google/understand.js";
 import { AUTOMATED, isOrganisation, MARKETING, MATTERS } from "./google/emailRules.js";
-import { BUCKETS, triageKey } from "./google/triage.js";
+import { BUCKETS, ownEmails, triageKey } from "./google/triage.js";
 import { createReminder, reanchorForTask } from "./reminders.js";
+import { autoRemind } from "./autoRemind.js";
 import { forgetHomeCache } from "./briefing.js";
 
 /**
@@ -364,6 +365,9 @@ function organise(db: DB, c: Candidate, raw: Record<string, unknown>, ctx: { ite
     } as never);
     taskId = t.id;
     remindFor(db, t.id, t.title, raw.remindAt, ctx.tz);
+    // Something to do today or tomorrow with no time in the email: Nikki's own reminder at a sensible time. Not for a
+    // request you haven't agreed to, unless it's urgent.
+    if (fixedKind !== "request" || ctx.urgent) autoRemind(db, ctx.tz, t);
   } else if (due && dueFirm && sameTask && !sameTask.deadline) {
     updateTask(db, sameTask.id, { deadline: due });
   }
@@ -514,6 +518,7 @@ export async function reviewInbox(db: DB, tz: string, o: { useAi?: boolean; acco
   const expire = db.prepare("UPDATE inbox_seen SET result = 'expired' WHERE key = ?");
   const putSort = db.prepare("INSERT OR REPLACE INTO email_triage (key, account_id, thread_id, bucket, urgent, reason, by_ai, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)");
   const inSearch = new Set<string>();
+  const own = ownEmails(db);
   let expired = 0;
   const expiredItems: string[] = [];
   for (const a of accounts) {
@@ -527,7 +532,8 @@ export async function reviewInbox(db: DB, tz: string, o: { useAi?: boolean; acco
         const key = seenKey(t);
         const prior = seen.get(key) as { result: string } | undefined;
         if (prior && prior.result !== "pending") continue;
-        const fromMe = !!(a.email && t.senderEmail && t.senderEmail.toLowerCase() === a.email.toLowerCase());
+        // Your own email, from this account or another of yours.
+        const fromMe = !!(t.senderEmail && (own.has(t.senderEmail.toLowerCase()) || t.senderEmail.toLowerCase() === (a.email ?? "").toLowerCase()));
         const s = fromMe ? { keep: true, reason: "your own email" } : screen(t, prefs);
         // A newer message in the conversation replaces the older one waiting in the queue.
         superseded.run(a.id, t.threadId, key);

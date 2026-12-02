@@ -5,7 +5,7 @@ import { fmtDate, fmtRange, fmtTime, toMin } from "../util";
 import { planProgress, ProgressRing } from "./Today";
 import { NikkiFigure } from "./Avatar";
 import { MicButton } from "./Voice";
-import { AwayCard, HomeStand } from "./Handling";
+import { HomeDashboard } from "./HomeDashboard";
 
 export const EXAMPLE_DUMP =
   "I have five hours today, except 2–4 when I have a meeting. I need to finish a proposal, review beta feedback, apply for jobs, and explore a business idea.";
@@ -37,58 +37,81 @@ export function Welcome({ state, actions, sendError }: { state: AppState; action
     if (ok) setText("");
   };
 
-  return (
-    <div className="welcome">
-      <div className="welcome-figure">
-        <NikkiFigure />
-      </div>
-      <div className="welcome-content">
-      <div className="welcome-hero">
-        <p className="eyebrow">{fmtDate(state.today)}</p>
-        <h1 className="h1">{greeting}</h1>
-        {returning && !demo && <HomeStand actions={actions} />}
-        {returning && !demo && state.connected?.gmail && <AwayCard actions={actions} />}
-        {returning && demo && <DailyBrief state={state} actions={actions} summary={summary} />}
-        {!returning && <p className="lead">Tell me what's on your plate today, and how much time you have.</p>}
-      </div>
-
-      <div className="welcome-input card">
-        <label htmlFor="dump" className={returning ? "eyebrow" : "sr-only"}>
-          Ask Nikki
-        </label>
-        <textarea
-          id="dump"
-          ref={ref}
-          rows={returning ? 2 : 4}
-          placeholder={returning ? "What's on your mind?" : "e.g. I have about 5 hours today and a call at 2. I need to finish the proposal, follow up with two clients, and I keep thinking about a podcast idea…"}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit();
-          }}
-        />
-        {sendError && <p className="error-text" role="alert">{sendError}</p>}
-        <div className="row between wrap gap">
-          <div className="row gap wrap">
-            {demo && (
-              <button className="btn ghost" onClick={() => submit(EXAMPLE_DUMP)}>
-                Try an example
-              </button>
-            )}
-            {returning && !liveOff && (
-              <button className="btn small ghost" onClick={() => submit("Plan my day")}>
-                Plan my day
-              </button>
-            )}
-          </div>
-          <div className="row gap center-y">
+  const brief = () => {
+    actions.openChat();
+    actions.toast({ text: "Preparing your briefing in the chat…" });
+    void actions.send("brief me");
+  };
+  const askBox = (
+    <div className={`welcome-input card ${returning ? "ask-card" : ""}`}>
+      <label htmlFor="dump" className={returning ? "eyebrow" : "sr-only"}>
+        Ask Nikki
+      </label>
+      <textarea
+        id="dump"
+        ref={ref}
+        rows={returning ? 1 : 4}
+        placeholder={returning ? "What's on your mind?" : "e.g. I have about 5 hours today and a call at 2. I need to finish the proposal, follow up with two clients, and I keep thinking about a podcast idea…"}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit();
+        }}
+      />
+      {sendError && <p className="error-text" role="alert">{sendError}</p>}
+      <div className="row between wrap gap">
+        <div className="row gap wrap">
+          {demo && (
+            <button className="btn ghost" onClick={() => submit(EXAMPLE_DUMP)}>
+              Try an example
+            </button>
+          )}
+          {returning && !liveOff && !demo && (
+            <button className="btn tiny ghost" onClick={brief}>
+              Full briefing
+            </button>
+          )}
+          {returning && !liveOff && (
+            <button className="btn tiny ghost" onClick={() => submit("Plan my day")}>
+              Plan my day
+            </button>
+          )}
+        </div>
+        <div className="row gap center-y">
           {!liveOff && <MicButton onText={(t) => setText((cur) => (cur ? `${cur.trimEnd()} ${t}` : t))} />}
           <button className="btn primary" onClick={() => submit()} disabled={!text.trim() || liveOff}>
             {returning ? "Ask Nikki" : "Plan my day"}
           </button>
-          </div>
         </div>
       </div>
+    </div>
+  );
+  const greet = (
+    <>
+      <p className="eyebrow">{fmtDate(state.today)}</p>
+      <h1 className="h1">{greeting}</h1>
+    </>
+  );
+  const dashboard = returning && !demo;
+
+  return (
+    <div className={`welcome ${dashboard ? "is-dashboard" : ""}`}>
+      <div className="welcome-figure">
+        <NikkiFigure />
+      </div>
+      <div className="welcome-content">
+        {dashboard ? (
+          <HomeDashboard state={state} actions={actions} greeting={greet} ask={askBox} />
+        ) : (
+          <>
+            <div className="welcome-hero">
+              {greet}
+              {returning && demo && <DailyBrief state={state} actions={actions} summary={summary} />}
+              {!returning && <p className="lead">Tell me what's on your plate today, and how much time you have.</p>}
+            </div>
+            {askBox}
+          </>
+        )}
 
       {(demo || liveOff) && (
         <div className={`mode-note ${demo ? "demo" : ""}`}>

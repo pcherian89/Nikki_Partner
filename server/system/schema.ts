@@ -239,6 +239,17 @@ CREATE TABLE IF NOT EXISTS email_triage (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS email_triage_account ON email_triage(account_id);
+-- What you cleared from Home: "handled" (you dealt with it), "hidden" (off Home, the task or commitment stays) or
+-- "not_important". item = "email:<account>|<thread>", "task:<id>", "commitment:<id>", "reminder:<id>". sig = what it
+-- looked like when cleared (an email's message count, a task's dates): it only comes back when that changes, such as
+-- a new message in the conversation. Nothing in Gmail or anywhere else is changed.
+CREATE TABLE IF NOT EXISTS home_cleared (
+  item TEXT PRIMARY KEY,
+  mode TEXT NOT NULL,
+  sig TEXT NOT NULL DEFAULT '',
+  label TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
 -- Release 2: what Nikki is handling for you. Each one was set up in conversation and confirmed by you; nothing here
 -- runs unless its status is 'active' and agents aren't stopped. kind: briefing | follow_up | meeting_prep.
 CREATE TABLE IF NOT EXISTS responsibilities (

@@ -1,0 +1,111 @@
+import { test, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+// Home dashboard (Dec 2026): clearing, one responsibility per item, automatic reminders, own accounts, chat routing.
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nikki-home-"));
+process.env.DATABASE_PATH = path.join(tmp, "nikki.db");
+process.env.ANTHROPIC_API_KEY = "";
+process.env.NIKKI_FAKE_NOW = "2026-12-01T03:30:00Z"; // 09:00 in India
+
+const { getDb, wipe, createTask, getTask } = (await import("../db.js")) as any;
+const { homeDashboard, actOnHome, undoHome, lastHomeItems } = await import("../home.js");
+const { autoRemind, suggestReminderTime } = await import("../autoRemind.js");
+const { createReminder, editReminder } = await import("../reminders.js");
+const { addCommitment } = await import("../commitments.js");
+const { ruleTriage, OWN_ACCOUNTS_REASON } = await import("../google/triage.js");
+const { HOMEISH } = await import("../understand.js");
+const { getPrefs, savePrefs } = await import("../system/notifications.js");
+
+const TZ = "Asia/Kolkata";
+const db = () => getDb("personal");
+const at = (iso: string) => (process.env.NIKKI_FAKE_NOW = iso);
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+beforeEach(() => {
+  wipe(db());
+  at("2026-12-01T03:30:00Z");
+});
+const reminders = (taskId: string) => db().prepare("SELECT * FROM reminders WHERE task_id = ? AND status IN ('pending','due')").all(taskId) as any[];
+
+test("a task due today is next up; Done completes it and Home updates at once", async () => {
+  const t = createTask(db(), { title: "Send sponsorship budget", type: "action", status: "open", deadline: "2026-12-01" });
+  const d = await homeDashboard(db(), TZ, { fresh: true });
+  assert.equal(d.next?.id, `task:${t.id}`);
+  assert.deepEqual(d.next?.actions.includes("done"), true);
+  assert.equal(d.tiles.tasks.count, 1);
+  actOnHome(db(), TZ, { id: `task:${t.id}` }, "done");
+  assert.equal(getTask(db(), t.id).status, "done");
+  const d2 = await homeDashboard(db(), TZ, { fresh: true });
+  assert.ok(![d2.next, ...d2.attention].some((i) => i?.id === `task:${t.id}`), "a finished task never comes back");
+});
+
+test("Remove from Home hides it but keeps the task; Undo brings it back", async () => {
+  const t = createTask(db(), { title: "Book the venue", type: "action", status: "open", deadline: "2026-11-30" });
+  let d = await homeDashboard(db(), TZ, { fresh: true });
+  const ids = () => [d.next, ...d.attention].filter(Boolean).map((i) => i!.id);
+  assert.ok(ids().includes(`task:${t.id}`));
+  const r = actOnHome(db(), TZ, { id: `task:${t.id}` }, "hide");
+  assert.equal(getTask(db(), t.id).status, "open", "the task stays");
+  d = await homeDashboard(db(), TZ, { fresh: true });
+  assert.ok(!ids().includes(`task:${t.id}`));
+  undoHome(db(), TZ, r.undo!);
+  d = await homeDashboard(db(), TZ, { fresh: true });
+  assert.ok(ids().includes(`task:${t.id}`));
+});
+
+test("a commitment covered by its own task shows once; Received closes it", async () => {
+  const c = addCommitment(db(), { direction: "theirs", what: "feedback on the deck", who: "a partner", due: "2026-11-30" });
+  let d = await homeDashboard(db(), TZ, { fresh: true });
+  const item = [d.next, ...d.attention].find((i) => i?.id === `commitment:${c.id}`);
+  assert.ok(item, "an overdue promise to you needs attention");
+  assert.ok(item!.actions.includes("received") && !item!.actions.includes("done"), "the actions fit a promise owed to you");
+  actOnHome(db(), TZ, { id: `commitment:${c.id}` }, "received");
+  d = await homeDashboard(db(), TZ, { fresh: true });
+  assert.ok(![d.next, ...d.attention].some((i) => i?.id === `commitment:${c.id}`));
+  assert.equal(lastHomeItems().filter((i) => i.id === `commitment:${c.id}`).length, 0);
+});
+
+test("automatic reminders: 4 PM today, 9 AM tomorrow, never twice, never at night", () => {
+  const t1 = createTask(db(), { title: "Today's job", type: "action", status: "open", plannedDate: "2026-12-01" });
+  assert.equal(autoRemind(db(), TZ, { id: t1.id, title: t1.title, plannedDate: "2026-12-01", deadline: null }), "16:00");
+  assert.equal(reminders(t1.id)[0].source, "nikki");
+  assert.equal(autoRemind(db(), TZ, { id: t1.id, title: t1.title, plannedDate: "2026-12-01", deadline: null }), null, "no duplicate");
+  const t2 = createTask(db(), { title: "Tomorrow's job", type: "action", status: "open", plannedDate: "2026-12-02" });
+  assert.equal(autoRemind(db(), TZ, { id: t2.id, title: t2.title, plannedDate: "2026-12-02", deadline: null }), "09:00");
+  const t3 = createTask(db(), { title: "Next week", type: "action", status: "open", plannedDate: "2026-12-07" });
+  assert.equal(autoRemind(db(), TZ, { id: t3.id, title: t3.title, plannedDate: "2026-12-07", deadline: null }), null, "only today and tomorrow");
+  // Late evening: 45 minutes from now lands in quiet hours, so no reminder rather than one in the night.
+  at("2026-12-01T16:30:00Z"); // 22:00 IST
+  savePrefs(db(), { ...getPrefs(db()), quietHours: { enabled: true, start: "22:00", end: "07:00" } });
+  assert.equal(suggestReminderTime(db(), TZ, "2026-12-01"), null);
+  at("2026-12-01T10:00:00Z"); // 15:30 IST: 4 PM is too close, so the next half hour 45+ minutes away
+  assert.equal(suggestReminderTime(db(), TZ, "2026-12-01")?.time, "16:30");
+});
+
+test("automatic reminders learn the time you move Nikki's reminder to", () => {
+  const t = createTask(db(), { title: "Call the bank", type: "action", status: "open", plannedDate: "2026-12-02" });
+  autoRemind(db(), TZ, { id: t.id, title: t.title, plannedDate: "2026-12-02", deadline: null });
+  editReminder(db(), reminders(t.id)[0].id, { when: { date: "2026-12-02", time: "11:00" } }, TZ);
+  assert.equal(suggestReminderTime(db(), TZ, "2026-12-03")?.time, "11:00");
+  // Your own reminders don't teach it anything.
+  const mine = createReminder(db(), { title: "Mine", when: { date: "2026-12-02", time: "07:30" } }, TZ).reminder;
+  editReminder(db(), mine.id, { when: { date: "2026-12-02", time: "08:15" } }, TZ);
+  assert.equal(suggestReminderTime(db(), TZ, "2026-12-03")?.time, "11:00");
+});
+
+test("mail between your own accounts is never waiting on others", () => {
+  const base = { accountId: "a", threadId: "t", subject: "Notes", snippet: "for later", date: "2026-12-01T02:00:00Z", messageCount: 1, flagged: [], category: null, standing: null, labels: [] } as any;
+  const own = new Set(["me@personal.example", "me@work.example"]);
+  const between = ruleTriage({ ...base, sender: "Me <me@personal.example>", senderEmail: "me@personal.example", accountEmail: "me@personal.example", to: ["Me <me@work.example>"] }, own);
+  assert.equal(between?.bucket, "fyi");
+  assert.equal(between?.reason, OWN_ACCOUNTS_REASON);
+  const toSomeone = ruleTriage({ ...base, sender: "me@work.example", senderEmail: "me@work.example", accountEmail: "me@personal.example", to: ["someone@else.example"] }, own);
+  assert.equal(toSomeone?.bucket, "waiting", "sent from your other account to someone else: waiting on them");
+});
+
+test("Home phrases go to the planner, other edits don't", () => {
+  for (const s of ["You can remove the security alerts , as I checked it", "I've paid the bill", "Remove this from Home", "This isn't important"]) assert.ok(HOMEISH.test(s), s);
+  for (const s of ["remove the link from the draft", "what's on my calendar today?"]) assert.ok(!HOMEISH.test(s), s);
+});

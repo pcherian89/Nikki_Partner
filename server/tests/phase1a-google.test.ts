@@ -222,7 +222,7 @@ async function connect(email = "pothen.test@gmail.com") {
 // ---------- tests ----------
 
 test("schema v14 has the Google tables (v8), email drafts (v9), email preferences (v10) and account columns without touching existing tables", () => {
-  assert.equal(db().pragma("user_version", { simple: true }), 14);
+  assert.equal(db().pragma("user_version", { simple: true }), 15);
   const cols = (db().prepare("PRAGMA table_info(connected_accounts)").all() as { name: string }[]).map((c) => c.name);
   for (const c of ["email", "display_name", "account_type", "google_sub", "services", "agent_access", "calendars", "sync_status", "last_sync_at"]) assert.ok(cols.includes(c), c);
   for (const t of ["oauth_states", "google_events", "provider_calls", "email_drafts", "email_preferences"]) assert.ok(db().prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(t), t);

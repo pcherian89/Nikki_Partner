@@ -1,5 +1,5 @@
 import type { Reminder } from "../shared/types.js";
-import { clockIso, DB, getTask, newId } from "./db.js";
+import { clockIso, DB, getTask, newId, setSetting } from "./db.js";
 import { getProject } from "./projects.js";
 import { UserFacingError } from "./errors.js";
 import { addDays, currentInstant, isValidDate, isValidTime, localNow, localToUtc } from "./time.js";
@@ -153,6 +153,10 @@ export function editReminder(db: DB, id: string, edit: ReminderEdit, tz: string)
     status,
     id,
   );
+  // You moved one of Nikki's own reminders to a time you prefer: she uses that time next time (autoRemind.ts).
+  if (cur.source === "nikki" && edit.when && "time" in edit.when && edit.when.time && /^\d\d:\d\d$/.test(edit.when.time)) {
+    setSetting(db, edit.when.date === localNow(tz).date ? "auto_reminder_time_today" : "auto_reminder_time_later", edit.when.time);
+  }
   return getReminder(db, id, tz)!;
 }
 

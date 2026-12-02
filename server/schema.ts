@@ -71,8 +71,10 @@ export const RESPONSE_JSON_SCHEMA = {
         additionalProperties: false,
         required: ["type", "task_id", "minutes", "from", "to", "date", "time", "priority", "flag"],
         properties: {
-          type: { type: "string", enum: ["start", "pause", "finish", "report_time", "set_priority", "set_optional", "set_deadline", "move_day", "reopen", "create_reminder", "edit_reminder", "complete_reminder", "cancel_reminder", "snooze_reminder"] },
+          type: { type: "string", enum: ["start", "pause", "finish", "report_time", "set_priority", "set_optional", "set_deadline", "move_day", "reopen", "create_reminder", "edit_reminder", "complete_reminder", "cancel_reminder", "snooze_reminder", "home_clear"] },
           task_id: str,
+          home_item: str,
+          mode: { type: "string", enum: ["handled", "hide", "not_important", ""] },
           reminder_id: str,
           title: str,
           offset_days: int,
