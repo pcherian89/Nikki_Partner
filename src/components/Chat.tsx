@@ -269,7 +269,7 @@ function WeeklyCard({ w }: { w: WeeklyFacts }) {
           </li>
         ))}
         <li>
-          <strong>Coming up:</strong> {w.upcoming.deadlines.length} deadline{w.upcoming.deadlines.length === 1 ? "" : "s"}, {w.upcoming.commitments} commitment{w.upcoming.commitments === 1 ? "" : "s"}
+          <strong>Coming up:</strong> {w.upcoming.deadlines.length} deadline{w.upcoming.deadlines.length === 1 ? "" : "s"}, {w.upcoming.commitments} meeting{w.upcoming.commitments === 1 ? "" : "s"}
         </li>
       </ul>
       {w.dataGaps.length > 0 && (

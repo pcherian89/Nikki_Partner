@@ -410,7 +410,7 @@ export function placementOf(db: DB, f: Pick<Finding, "taskId" | "commitmentId" |
   if (f.commitmentId) {
     const c = getCommitment(db, f.commitmentId);
     if (!c) return null;
-    return c.status === "open" ? `In Commitments${c.due ? ` · ${dayName(c.due, today)}` : ""}` : c.status === "done" ? "Done" : null;
+    return c.status === "open" ? `${c.direction === "theirs" ? "In Waiting for" : "In your promises"}${c.due ? ` · ${dayName(c.due, today)}` : ""}` : c.status === "done" ? "Done" : null;
   }
   return null;
 }

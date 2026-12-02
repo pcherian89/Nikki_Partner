@@ -9,6 +9,7 @@ import { getCommitment, openCommitments, setCommitmentStatus, type Commitment } 
 import { emailFacts } from "./briefing.js";
 import { onHomeChange } from "./homeEvents.js";
 import { alignPlannedReminders } from "./autoRemind.js";
+import { promisesAsTasksOnce } from "./handling.js";
 import { setTaskFields } from "./commands.js";
 import type { EmailSummary } from "./google/gmail.js";
 
@@ -128,6 +129,7 @@ async function mail(db: DB, today: string) {
 
 async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; items: HomeItem[] }> {
   try {
+    promisesAsTasksOnce(db);
     alignPlannedReminders(db, tz);
   } catch {
     // A reminder that can't be placed never stops Home from opening.
@@ -192,8 +194,8 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
         id,
         kind: "commitment",
         tag: "No date yet",
-        title: c.direction === "mine" ? cap(`${clip(c.what, 80)} for ${c.who || "someone"}`) : `${c.who || "Someone"}: ${clip(c.what, 80)}`,
-        detail: c.direction === "mine" ? "You promised this with no date. When is it due?" : "When do you expect it?",
+        title: c.direction === "mine" ? (c.taskId ? open.find((t) => t.id === c.taskId)?.title : null) ?? cap(`${clip(c.what, 80)} for ${c.who || "someone"}`) : `${c.who || "Someone"}: ${clip(c.what, 80)}`,
+        detail: c.direction === "mine" ? `You promised this to ${c.who || "someone"} with no date. When is it due?` : "When do you expect it?",
         urgent: false,
         actions: ["move", "hide"],
         target: { type: "commitment", id: c.id },
@@ -332,7 +334,10 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
   const mine = commits.filter((c) => c.direction === "mine");
   const theirs = commits.filter((c) => c.direction === "theirs");
   const lateC = commits.filter((c) => c.due && c.due < today);
-  const comLine = commits.length ? [mine.length ? `${mine.length} you owe` : "", theirs.length ? `${theirs.length} owed to you` : ""].filter(Boolean).join(" · ") : "Nothing outstanding";
+  // "Waiting for": what other people owe you. Your own promises are tasks (for someone), counted under Tasks.
+  const lateTheirs = theirs.filter((c) => c.due && c.due < today);
+  const nextTheirs = theirs.filter((c) => c.due && c.due >= today).sort((a, b) => a.due!.localeCompare(b.due!))[0];
+  const comLine = !theirs.length ? "Nothing you're waiting for" : lateTheirs.length ? `${lateTheirs.length} late` : nextTheirs ? `Next: ${clip(nextTheirs.who || nextTheirs.what, 22)}, ${dayWord(nextTheirs.due!, today)}` : `${theirs.length} with no date`;
 
   // ---------- done today: so you can see what's finished ----------
   const since = new Date(Date.parse(clockIso()) - 36 * 3600_000).toISOString();
@@ -340,7 +345,7 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
   const done: Dashboard["done"] = [
     ...(db.prepare("SELECT title, completed_at AS at FROM tasks WHERE deleted = 0 AND status = 'done' AND completed_at >= ?").all(since) as { title: string; at: string }[]).map((r) => ({ kind: "task" as const, ...r })),
     ...(db.prepare("SELECT title, done_at AS at FROM reminders WHERE status = 'done' AND task_id IS NULL AND done_at >= ?").all(since) as { title: string; at: string }[]).map((r) => ({ kind: "reminder" as const, ...r })),
-    ...(db.prepare("SELECT direction, what, who, done_at AS at FROM commitments WHERE status = 'done' AND done_at >= ?").all(since) as { direction: string; what: string; who: string; at: string }[]).map((r) => ({
+    ...(db.prepare("SELECT direction, what, who, done_at AS at FROM commitments WHERE status = 'done' AND done_at >= ? AND (direction = 'theirs' OR task_id IS NULL)").all(since) as { direction: string; what: string; who: string; at: string }[]).map((r) => ({
       kind: "commitment" as const,
       title: r.direction === "mine" ? `${clip(r.what, 80)}${r.who ? ` for ${r.who}` : ""}` : `${r.who || "Someone"}: ${clip(r.what, 80)} (received)`,
       at: r.at,
@@ -368,7 +373,7 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
         tasks: { count: forToday.length, line: [forToday.length || !doneTasks ? tasksLine : "All done for today", doneTasks ? `${doneTasks} done` : ""].filter(Boolean).join(" · "), alert: overdue.length > 0 },
         schedule: { count: left.length, line: schedLine, alert: !!clash },
         reminders: { count: remToday.length, line: remLine, alert: dueRems > 0 },
-        commitments: { count: commits.length, line: comLine, alert: lateC.length > 0 },
+        commitments: { count: theirs.length, line: comLine, alert: lateTheirs.length > 0 },
       },
       attention: shown,
       done,

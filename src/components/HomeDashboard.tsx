@@ -245,7 +245,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
         {tile("tasks", "Tasks", ["for today", "for today"])}
         {tile("schedule", "Schedule", ["meeting left", "meetings left"])}
         {tile("reminders", "Reminders", ["today", "today"])}
-        {tile("commitments", "Commitments", ["open", "open"])}
+        {tile("commitments", "Waiting for", ["open", "open"])}
       </div>
 
       {ask}
@@ -257,7 +257,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
           </span>
           <span>
             <h2 className="dash-title">Needs your attention</h2>
-            <p className="dash-sub">{!d ? "Checking…" : attention.length ? "Tasks, commitments and email, most important first" : d.next ? "Nothing else needs you right now." : "Nothing needs you right now."}</p>
+            <p className="dash-sub">{!d ? "Checking…" : attention.length ? "Tasks, what you're waiting for, and email. Most important first." : d.next ? "Nothing else needs you right now." : "Nothing needs you right now."}</p>
           </span>
         </div>
         {d && attention.length > 0 && (
@@ -299,7 +299,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
               <li key={i}>
                 <span className="done-check" aria-hidden>✓</span>
                 <span className="done-title">{x.title}</span>
-                <span className="done-kind">{x.kind === "task" ? "Task" : x.kind === "reminder" ? "Reminder" : "Commitment"} · {new Date(x.at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}</span>
+                <span className="done-kind">{x.kind === "task" ? "Task" : x.kind === "reminder" ? "Reminder" : "Received"} · {new Date(x.at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}</span>
               </li>
             ))}
           </ul>

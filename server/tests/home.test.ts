@@ -156,3 +156,19 @@ test("a promise with no date is never out of sight: after a few days Home asks f
   assert.equal(it?.tag, "No date yet");
   assert.deepEqual(it?.actions, ["move", "hide"]);
 });
+
+test("promises you made are tasks for someone; the Waiting for tile counts only what others owe you", async () => {
+  const { promisesAsTasksOnce } = await import("../handling.js");
+  const mine = addCommitment(db(), { direction: "mine", what: "send the event photos", who: "the academy", due: "2026-12-04" });
+  addCommitment(db(), { direction: "theirs", what: "the revised budget", who: "the accountant", due: "2026-11-30" });
+  promisesAsTasksOnce(db());
+  const taskId = (db().prepare("SELECT task_id FROM commitments WHERE id = ?").get(mine.id) as any).task_id;
+  const t = getTask(db(), taskId);
+  assert.equal(t.title, "Send the event photos to the academy");
+  assert.equal(t.deadline, "2026-12-04");
+  promisesAsTasksOnce(db());
+  assert.equal((db().prepare("SELECT COUNT(*) n FROM tasks WHERE title = ?").get(t.title) as any).n, 1, "runs once, no duplicates");
+  const d = await homeDashboard(db(), TZ, { fresh: true });
+  assert.equal(d.tiles.commitments.count, 1);
+  assert.equal(d.tiles.commitments.line, "1 late");
+});
