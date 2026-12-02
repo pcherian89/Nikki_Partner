@@ -27,7 +27,7 @@ type Item = {
   dates?: { planned?: string | null; deadline?: string | null; due?: string | null; at?: string | null; time?: string | null; direction?: "mine" | "theirs" };
 };
 type Tile = { count: number; line: string; alert: boolean };
-type Dashboard = { summary: string; next: Item | null; tiles: { tasks: Tile; schedule: Tile; reminders: Tile; commitments: Tile }; attention: Item[]; more: number; unsorted: number; notes: string[]; gmail: number };
+type Dashboard = { summary: string; next: Item | null; tiles: { tasks: Tile; schedule: Tile; reminders: Tile; commitments: Tile }; attention: Item[]; done?: { kind: "task" | "reminder" | "commitment"; title: string; at: string }[]; more: number; unsorted: number; notes: string[]; gmail: number };
 
 const LABEL: Record<Action, string> = { done: "Done", move: "Move", handled: "Handled", hide: "Remove from Home", open: "Open", prepare: "Prepare me", not_important: "Not important", received: "Received" };
 
@@ -75,6 +75,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
   const [failed, setFailed] = useState(false);
   const [leaving, setLeaving] = useState<Set<string>>(new Set());
   const [moving, setMoving] = useState<Item | null>(null);
+  const [showAllDone, setShowAllDone] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
 
   const load = useCallback(async (fresh = false) => {
@@ -196,6 +197,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
     );
   };
 
+  const label = (it: Item, a: Action) => (a === "move" && it.kind === "commitment" && !(it.dates as { due?: string | null } | undefined)?.due ? "Add a date" : LABEL[a]);
   const buttons = (it: Item, primary: boolean) => (
     <div className="dash-actions">
       {it.actions.map((a, i) => (
@@ -207,9 +209,9 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
             e.stopPropagation();
             void act(it, a);
           }}
-          aria-label={`${LABEL[a]}: ${it.title}`}
+          aria-label={`${label(it, a)}: ${it.title}`}
         >
-          {LABEL[a]}
+          {label(it, a)}
         </button>
       ))}
     </div>
@@ -243,7 +245,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
         {tile("tasks", "Tasks", ["for today", "for today"])}
         {tile("schedule", "Schedule", ["meeting left", "meetings left"])}
         {tile("reminders", "Reminders", ["today", "today"])}
-        {tile("commitments", "Commitments", ["open", "open"])}
+        {tile("commitments", "Waiting for", ["open", "open"])}
       </div>
 
       {ask}
@@ -255,7 +257,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
           </span>
           <span>
             <h2 className="dash-title">Needs your attention</h2>
-            <p className="dash-sub">{!d ? "Checking…" : attention.length ? "Tasks, commitments and email, most important first" : d.next ? "Nothing else needs you right now." : "Nothing needs you right now."}</p>
+            <p className="dash-sub">{!d ? "Checking…" : attention.length ? "Tasks, what you're waiting for, and email. Most important first." : d.next ? "Nothing else needs you right now." : "Nothing needs you right now."}</p>
           </span>
         </div>
         {d && attention.length > 0 && (
@@ -280,6 +282,34 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
           </p>
         )}
       </section>
+
+      {d && (d.done?.length ?? 0) > 0 && (
+        <section className="dash-card done-today" aria-label="Done today">
+          <div className="dash-card-head">
+            <span className="dash-icon">
+              <Icon name="tasks" />
+            </span>
+            <span>
+              <h2 className="dash-title">Done today</h2>
+              <p className="dash-sub">{d.done!.length === 1 ? "1 thing finished" : `${d.done!.length} things finished`} today.</p>
+            </span>
+          </div>
+          <ul className="done-list">
+            {(showAllDone ? d.done! : d.done!.slice(0, 4)).map((x, i) => (
+              <li key={i}>
+                <span className="done-check" aria-hidden>✓</span>
+                <span className="done-title">{x.title}</span>
+                <span className="done-kind">{x.kind === "task" ? "Task" : x.kind === "reminder" ? "Reminder" : "Received"} · {new Date(x.at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}</span>
+              </li>
+            ))}
+          </ul>
+          {d.done!.length > 4 && (
+            <button className="btn tiny quiet" onClick={() => setShowAllDone((v) => !v)}>
+              {showAllDone ? "Show less" : `Show all ${d.done!.length}`}
+            </button>
+          )}
+        </section>
+      )}
 
       {state.connected?.gmail && <AwayCard actions={actions} />}
 

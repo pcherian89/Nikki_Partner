@@ -4,7 +4,7 @@ import { getDb, getProfile, getSetting } from "./db.js";
 import { UserFacingError } from "./errors.js";
 import { localNow } from "./time.js";
 import { resolveTimezone } from "./planOps.js";
-import { changeResponsibility, reviewHeadline, describe, listResponsibilities, needsAttention, removeRule, usesLine } from "./handling.js";
+import { changeResponsibility, reviewHeadline, describe, listResponsibilities, needsAttention, promisesAsTasksOnce, removeRule, taskForPromise, usesLine } from "./handling.js";
 import { addCommitment, deleteCommitment, editCommitment, getCommitment, listCommitments, setCommitmentStatus } from "./commitments.js";
 import { getTask, updateTask } from "./db.js";
 import { activeReminders, reanchorForTask } from "./reminders.js";
@@ -29,6 +29,7 @@ const Day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional();
 
 function handlingState() {
   const d = db();
+  promisesAsTasksOnce(d);
   const today = localNow(tz()).date;
   return {
     stopped: controls(d).agentsPaused,
@@ -54,7 +55,8 @@ handlingRouter.delete("/api/handling/rules/:id", h((req, res) => {
 
 handlingRouter.post("/api/commitments", h((req, res) => {
   const b = parse(z.object({ direction: z.enum(["mine", "theirs"]), what: z.string().min(1).max(200), who: z.string().max(80).optional(), due: Day }), req.body);
-  addCommitment(db(), { ...b, source: "manual" });
+  const c = addCommitment(db(), { ...b, source: "manual" });
+  if (c.direction === "mine") taskForPromise(db(), c.id); // your promise is a task "for someone"
   res.json(handlingState());
 }));
 handlingRouter.patch("/api/commitments/:id", h((req, res) => {

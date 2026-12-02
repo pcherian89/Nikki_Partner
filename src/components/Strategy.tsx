@@ -5,8 +5,7 @@ import { ActionSheet } from "./MoveSheet";
 import { MEMORY_KIND, MEMORY_STATUS } from "./ProposalCard";
 
 const GROUPS: { title: string; kinds: MemoryKind[] }[] = [
-  { title: "Focus and priorities", kinds: ["focus", "priority"] },
-  { title: "Commitments and goals", kinds: ["commitment", "goal"] },
+  { title: "Focus and priorities", kinds: ["focus", "priority", "commitment", "goal"] },
   { title: "Constraints", kinds: ["constraint"] },
   { title: "Decisions", kinds: ["decision"] },
   { title: "Paused and ideas", kinds: ["paused", "idea"] },
@@ -79,7 +78,7 @@ export function StrategyCard({ state, actions }: { state: AppState; actions: App
           </button>
         )}
       </div>
-      <p className="muted small">Your priorities, commitments, constraints and decisions. Tasks, projects and recorded time are kept separately. Nikki only adds something after you confirm it.</p>
+      <p className="muted small">Your priorities, constraints and decisions. Tasks, projects and recorded time are kept separately. Nikki only adds something after you confirm it.</p>
       {adding && (
         <form
           className="row gap wrap"

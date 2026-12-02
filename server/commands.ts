@@ -7,6 +7,7 @@ import { finishTask, reportSession, startTimer, stopTimer, type Viewer } from ".
 import { addDays, isValidDate, isValidTime, localNow } from "./time.js";
 import { findDuplicate } from "./validate.js";
 import { actOnHome, lastHomeItems } from "./home.js";
+import { alignTaskReminders } from "./autoRemind.js";
 import { getProject, linkTask, setMilestoneStatus, setProjectStatus } from "./projects.js";
 import { cancelReminder, completeReminder, createReminder, dropAnchoredForTask, editReminder, reanchorForTask, snoozeReminder, type ReminderTime } from "./reminders.js";
 
@@ -73,6 +74,8 @@ export function setTaskFields(db: DB, id: string, body: TaskFieldPatch, ctx: Com
         const why = body.plannedDate ? `Moved to ${body.plannedDate}.` : "Moved to someday.";
         removeTaskFromPlan(db, d, id, why, d === now.date ? { nowMin: now.minutes, note: why.replace(/\.$/, "") } : undefined);
       }
+      // Nikki's reminder follows the task to its new day (yours stay where you put them).
+      if (body.plannedDate !== cur.plannedDate) alignTaskReminders(db, ctx.tz, id);
     }
     return t;
   })();

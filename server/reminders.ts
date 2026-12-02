@@ -171,6 +171,8 @@ export function cancelReminder(db: DB, id: string, tz: string): Reminder {
   const cur = getReminder(db, id, tz);
   if (!cur || (cur.status !== "pending" && cur.status !== "due")) throw new UserFacingError("That reminder isn't active.", 404, "not_found");
   db.prepare("UPDATE reminders SET status = 'cancelled', done_at = ? WHERE id = ?").run(clockIso(), id);
+  // You removed Nikki's reminder for a task: she doesn't add another one for it (autoRemind.ts).
+  if (cur.source === "nikki" && cur.taskId) setSetting(db, `auto_reminder_off:${cur.taskId}`, "1");
   return getReminder(db, id, tz)!;
 }
 

@@ -344,7 +344,8 @@ With a commitment, if ${name} also asks to be reminded at a time ("remind me Thu
       direction === "mine"
         ? ` I'll keep it as one task${due ? ` due ${dayLabel(due, now.date)}` : ""}, with your promise${remind ? ` and a reminder ${dayLabel(remind.date, now.date)} at ${h12(remind.time)}` : ""} attached. Finishing the task closes the promise${remind ? " and the reminder" : ""}; changing its date moves them too.`
         : ` I'll keep it under “waiting for”${due ? ` and tell you once if it's still open after ${dayLabel(due, now.date)}` : ""}${remind ? `, and ${remindText}` : ""}.`;
-    return { kind: "propose", proposal: { type: "commitment", direction, what, who: person, due, text: line, remind }, question: `Track this? ${line}.${how} Nobody else is contacted.` };
+    const noDate = due ? "" : direction === "mine" ? " You didn't say by when: it goes on your tasks with no date, and Home will ask you for one in a few days." : " You didn't say by when: it stays on Today under “Waiting for”, marked “No date”.";
+    return { kind: "propose", proposal: { type: "commitment", direction, what, who: person, due, text: line, remind }, question: `Track this? ${line}.${how}${noDate} Nobody else is contacted.` };
   }
   if (intent === "quiet_day") {
     if (days.length !== 1) return { kind: "done", text: "Which day should be quiet? For example “no routine notifications on Sundays”." };
@@ -457,6 +458,28 @@ function applyCommitment(db: DB, p: Extract<Proposal, { type: "commitment" }>, t
 }
 
 /** "send the revised proposal" for Ravi → "Send the revised proposal to Ravi"; other promises → "… (for Ravi)". */
+/**
+ * A promise you made is a task "for someone" (one list of things to do). Gives an open promise its task when it has
+ * none (reusing a same-named open task), with the promise's date as the deadline. Returns the task id.
+ */
+export function taskForPromise(db: DB, commitmentId: string): string | null {
+  const c = db.prepare("SELECT id, direction, what, who, due, status, task_id FROM commitments WHERE id = ?").get(commitmentId) as { id: string; direction: string; what: string; who: string; due: string | null; status: string; task_id: string | null } | undefined;
+  if (!c || c.direction !== "mine" || c.status !== "open") return null;
+  if (c.task_id && getTask(db, c.task_id)) return c.task_id;
+  const title = promiseTitle(c.what, c.who);
+  const taskId = sameOpenTask(db, c.what)?.id ?? sameOpenTask(db, title)?.id ?? createTask(db, { title, deadline: c.due, notes: `Your promise to ${c.who || "someone"}.`, source: "nikki" } as never).id;
+  db.prepare("UPDATE commitments SET task_id = ?, updated_at = ? WHERE id = ?").run(taskId, clockIso(), c.id);
+  return taskId;
+}
+
+/** Once: promises made before they were shown as tasks get their task. */
+export function promisesAsTasksOnce(db: DB): void {
+  if (getSetting(db, "promises_as_tasks_v1")) return;
+  const rows = db.prepare("SELECT id FROM commitments WHERE direction = 'mine' AND status = 'open'").all() as { id: string }[];
+  for (const r of rows) taskForPromise(db, r.id);
+  setSetting(db, "promises_as_tasks_v1", clockIso());
+}
+
 function promiseTitle(what: string, who: string) {
   const w = `${what.charAt(0).toUpperCase()}${what.slice(1)}`;
   if (!who || what.toLowerCase().includes(who.toLowerCase())) return w.slice(0, 160);
@@ -488,7 +511,7 @@ export function handlingSummary(db: DB, today: string): string {
   if (!items.length && !commits.length && !rules.length) return "I'm not handling anything in the background yet. You can ask me things like “brief me every weekday at 8”, “tell me when the client replies” or “I’m waiting for the revised budget”.";
   const parts: string[] = [];
   if (items.length) parts.push(`What I'm handling:\n${items.map((r) => `• ${r.title}${r.status === "paused" ? " (paused)" : ""}`).join("\n")}`);
-  if (commits.length) parts.push(`Commitments I'm tracking:\n${commits.slice(0, 8).map((c) => `• ${commitmentLine(c, today)}`).join("\n")}`);
+  if (commits.length) parts.push(`Promises and what you're waiting for:\n${commits.slice(0, 8).map((c) => `• ${commitmentLine(c, today)}`).join("\n")}`);
   if (rules.length) parts.push(`Notification rules:\n${rules.map((r) => `• ${r.text}`).join("\n")}`);
   return `${parts.join("\n\n")}\n\nSay “pause the briefing”, “stop the follow-up” or “resume it” to change any of these.`;
 }

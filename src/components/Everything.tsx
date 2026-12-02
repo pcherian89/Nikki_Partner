@@ -110,7 +110,7 @@ export function Everything({ state, actions }: { state: AppState; actions: AppAc
     <div className="page">
       <div className="page-head">
         <h1 className="h2">Everything</h1>
-        <p className="muted small">Every task, commitment, reminder, idea and saved note in one place. Today and Week show only their own days.</p>
+        <p className="muted small">Every task, reminder, idea and saved note in one place, plus what you are waiting for from others. Today and Week show only their own days.</p>
       </div>
       <form
         className="card add-row capture"
@@ -153,22 +153,13 @@ export function Everything({ state, actions }: { state: AppState; actions: AppAc
           ))}
       </section>
 
-      <section className="card list-section" aria-label="Commitments and waiting for">
-        <h2 className="h3">Commitments and waiting for {count(commitments.length + waitingTasks.length)}</h2>
-        {!commitments.length && !waitingTasks.length && <p className="muted small">Nothing tracked. Say “I promised to send the proposal tomorrow” or “I'm waiting for the revised budget”.</p>}
-        {mine.length > 0 && (
-          <div className="group">
-            <p className="label small">What you promised ({mine.length})</p>
-            <ul className="plain-list">{mine.map(commitRow)}</ul>
-          </div>
-        )}
-        {(theirs.length > 0 || waitingTasks.length > 0) && (
-          <div className="group">
-            <p className="label small">Waiting for others ({theirs.length + waitingTasks.length})</p>
-            {theirs.length > 0 && <ul className="plain-list">{theirs.map(commitRow)}</ul>}
-            {waitingTasks.length > 0 && <TaskList items={waitingTasks} state={state} actions={actions} onToggle={complete} />}
-          </div>
-        )}
+      <section className="card list-section" aria-label="Waiting for">
+        <h2 className="h3">Waiting for {count(theirs.length + waitingTasks.length)}</h2>
+        <p className="section-sub">What other people owe you. Promises you made are tasks, marked with who they're for.</p>
+        {!theirs.length && !waitingTasks.length && <p className="muted small">Nothing you're waiting for. Say “I'm waiting for the revised budget from the accountant”.</p>}
+        {theirs.length > 0 && <ul className="plain-list">{theirs.map(commitRow)}</ul>}
+        {waitingTasks.length > 0 && <TaskList items={waitingTasks} state={state} actions={actions} onToggle={complete} />}
+        {mine.filter((c) => !c.taskId).length > 0 && <ul className="plain-list">{mine.filter((c) => !c.taskId).map(commitRow)}</ul>}
       </section>
 
       <section className="card list-section" aria-label="All reminders">
@@ -212,7 +203,7 @@ export function Everything({ state, actions }: { state: AppState; actions: AppAc
       <section className="card list-section" aria-label="Completed">
         <details>
           <summary className="h3">Completed ({done.length + kept.length})</summary>
-          <p className="muted small">Finished tasks and kept commitments.</p>
+          <p className="muted small">Finished tasks, and things you received.</p>
           {done.length > 0 && <TaskList items={done} state={state} actions={actions} onToggle={complete} />}
           {kept.length > 0 && (
             <ul className="plain-list">

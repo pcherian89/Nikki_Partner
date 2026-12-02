@@ -8,6 +8,8 @@ import { listDrafts } from "./google/drafts.js";
 import { getCommitment, openCommitments, setCommitmentStatus, type Commitment } from "./commitments.js";
 import { emailFacts } from "./briefing.js";
 import { onHomeChange } from "./homeEvents.js";
+import { alignPlannedReminders } from "./autoRemind.js";
+import { promisesAsTasksOnce } from "./handling.js";
 import { setTaskFields } from "./commands.js";
 import type { EmailSummary } from "./google/gmail.js";
 
@@ -56,6 +58,8 @@ export interface Dashboard {
     commitments: { count: number; line: string; alert: boolean };
   };
   attention: HomeItem[];
+  /** What you finished today: tasks, reminders and promises (newest first). */
+  done: { kind: "task" | "reminder" | "commitment"; title: string; at: string }[];
   more: number;
   /** Emails from the last two days the reviews haven't judged yet (never guessed). */
   unsorted: number;
@@ -69,6 +73,7 @@ const h12 = (t: string) => {
   const [h, m] = t.split(":").map(Number);
   return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
 };
+const cap = (x: string) => x.charAt(0).toUpperCase() + x.slice(1);
 const dayWord = (d: string, today: string) =>
   d === today ? "today" : d === addDays(today, 1) ? "tomorrow" : d < today ? new Date(`${d}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }) : new Date(`${d}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", timeZone: "UTC" });
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
@@ -123,6 +128,12 @@ async function mail(db: DB, today: string) {
 }
 
 async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; items: HomeItem[] }> {
+  try {
+    promisesAsTasksOnce(db);
+    alignPlannedReminders(db, tz);
+  } catch {
+    // A reminder that can't be placed never stops Home from opening.
+  }
   const now = localNow(tz);
   const today = now.date;
   const off = cleared(db);
@@ -139,6 +150,14 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
   const fromEmail = new Map(
     (db.prepare("SELECT task_id, account_id, thread_id, link FROM inbox_findings WHERE task_id IS NOT NULL AND status != 'dismissed'").all() as { task_id: string; account_id: string; thread_id: string; link: string | null }[]).map((r) => [r.task_id, r]),
   );
+  // A task's reminder is shown on the task itself (one responsibility).
+  const taskRem = new Map<string, string>();
+  for (const r of db.prepare("SELECT task_id, remind_at FROM reminders WHERE task_id IS NOT NULL AND status IN ('pending','due') ORDER BY remind_at").all() as { task_id: string; remind_at: string }[]) {
+    if (taskRem.has(r.task_id)) continue;
+    const d = new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date(r.remind_at));
+    const tm = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(r.remind_at)).toUpperCase();
+    taskRem.set(r.task_id, `Reminder ${d === today ? "" : `${dayWord(d, today)}, `}${tm}`);
+  }
   for (const t of open) {
     const isOverdue = !!t.deadline && t.deadline < today;
     const isDue = t.deadline === today;
@@ -153,7 +172,7 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
       kind: "task",
       tag: isOverdue ? "Overdue" : isDue ? "Due today" : decision ? "Decision" : "High priority",
       title: t.title,
-      detail: [isOverdue ? `Was due ${dayWord(t.deadline!, today)}` : isDue && t.deadline_time ? `Due by ${h12(t.deadline_time)}` : "", mail ? "From email" : ""].filter(Boolean).join(" · "),
+      detail: [isOverdue ? `Was due ${dayWord(t.deadline!, today)}` : isDue && t.deadline_time ? `Due by ${h12(t.deadline_time)}` : "", taskRem.get(t.id) ?? "", mail ? "From email" : ""].filter(Boolean).join(" · "),
       urgent: isOverdue,
       actions: ["done", "move", "hide"],
       target: { type: "task", id: t.id },
@@ -167,6 +186,26 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
   // Commitments both ways: overdue or due today need you; the rest are counted on their tile.
   const commits = openCommitments(db);
   for (const c of commits) {
+    // A promise with no date, a few days old: ask for a date so it doesn't drift.
+    if (!c.due && c.createdAt <= new Date(Date.parse(clockIso()) - 3 * 864e5).toISOString()) {
+      const id = `commitment:${c.id}`;
+      if (stillCleared(off, id, "")) continue;
+      items.push({
+        id,
+        kind: "commitment",
+        tag: "No date yet",
+        title: c.direction === "mine" ? (c.taskId ? open.find((t) => t.id === c.taskId)?.title : null) ?? cap(`${clip(c.what, 80)} for ${c.who || "someone"}`) : `${c.who || "Someone"}: ${clip(c.what, 80)}`,
+        detail: c.direction === "mine" ? `You promised this to ${c.who || "someone"} with no date. When is it due?` : "When do you expect it?",
+        urgent: false,
+        actions: ["move", "hide"],
+        target: { type: "commitment", id: c.id },
+        link: c.link,
+        score: 30,
+        dates: { due: null, direction: c.direction },
+        sig: "",
+      });
+      continue;
+    }
     if (!c.due || c.due > today) continue;
     if (c.taskId && open.some((t) => t.id === c.taskId)) continue; // your promise is already its task
     const id = `commitment:${c.id}`;
@@ -176,7 +215,7 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
       id,
       kind: "commitment",
       tag: c.direction === "mine" ? (late ? "Overdue" : "Due today") : "Waiting for",
-      title: c.direction === "mine" ? `${clip(c.what, 80)} for ${c.who || "someone"}` : `${c.who || "Someone"}: ${clip(c.what, 80)}`,
+      title: c.direction === "mine" ? cap(`${clip(c.what, 80)} for ${c.who || "someone"}`) : `${c.who || "Someone"}: ${clip(c.what, 80)}`,
       detail: c.direction === "mine" ? `You promised it ${late ? `for ${dayWord(c.due, today)}` : "for today"}` : late ? `They said ${dayWord(c.due, today)}; not received yet` : "Expected today",
       urgent: late && c.direction === "mine",
       actions: c.direction === "mine" ? ["done", "move", "hide"] : ["received", "move", "hide"],
@@ -278,7 +317,7 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
   if (!next) {
     // Never brings back a task you took off Home.
     const t = forToday.find((t) => !items.some((i) => i.id === `task:${t.id}`) && !stillCleared(off, `task:${t.id}`, taskSig(t)));
-    if (t) next = { id: `task:${t.id}`, kind: "task", tag: "On today's list", title: t.title, detail: t.deadline ? `Due ${dayWord(t.deadline, today)}` : "", urgent: false, actions: ["done", "move"], target: { type: "task", id: t.id }, score: 25, dates: { planned: t.planned_date, deadline: t.deadline } };
+    if (t) next = { id: `task:${t.id}`, kind: "task", tag: "On today's list", title: t.title, detail: [t.deadline ? `Due ${dayWord(t.deadline, today)}` : "", taskRem.get(t.id) ?? ""].filter(Boolean).join(" · "), urgent: false, actions: ["done", "move"], target: { type: "task", id: t.id }, score: 25, dates: { planned: t.planned_date, deadline: t.deadline } };
   }
 
   // ---------- the tiles ----------
@@ -295,8 +334,27 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
   const mine = commits.filter((c) => c.direction === "mine");
   const theirs = commits.filter((c) => c.direction === "theirs");
   const lateC = commits.filter((c) => c.due && c.due < today);
-  const comLine = commits.length ? [mine.length ? `${mine.length} you owe` : "", theirs.length ? `${theirs.length} owed to you` : ""].filter(Boolean).join(" · ") : "Nothing outstanding";
+  // "Waiting for": what other people owe you. Your own promises are tasks (for someone), counted under Tasks.
+  const lateTheirs = theirs.filter((c) => c.due && c.due < today);
+  const nextTheirs = theirs.filter((c) => c.due && c.due >= today).sort((a, b) => a.due!.localeCompare(b.due!))[0];
+  const comLine = !theirs.length ? "Nothing you're waiting for" : lateTheirs.length ? `${lateTheirs.length} late` : nextTheirs ? `Next: ${clip(nextTheirs.who || nextTheirs.what, 22)}, ${dayWord(nextTheirs.due!, today)}` : `${theirs.length} with no date`;
 
+  // ---------- done today: so you can see what's finished ----------
+  const since = new Date(Date.parse(clockIso()) - 36 * 3600_000).toISOString();
+  const onToday = (iso: string | null) => !!iso && new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date(iso)) === today;
+  const done: Dashboard["done"] = [
+    ...(db.prepare("SELECT title, completed_at AS at FROM tasks WHERE deleted = 0 AND status = 'done' AND completed_at >= ?").all(since) as { title: string; at: string }[]).map((r) => ({ kind: "task" as const, ...r })),
+    ...(db.prepare("SELECT title, done_at AS at FROM reminders WHERE status = 'done' AND task_id IS NULL AND done_at >= ?").all(since) as { title: string; at: string }[]).map((r) => ({ kind: "reminder" as const, ...r })),
+    ...(db.prepare("SELECT direction, what, who, done_at AS at FROM commitments WHERE status = 'done' AND done_at >= ? AND (direction = 'theirs' OR task_id IS NULL)").all(since) as { direction: string; what: string; who: string; at: string }[]).map((r) => ({
+      kind: "commitment" as const,
+      title: r.direction === "mine" ? `${clip(r.what, 80)}${r.who ? ` for ${r.who}` : ""}` : `${r.who || "Someone"}: ${clip(r.what, 80)} (received)`,
+      at: r.at,
+    })),
+  ]
+    .filter((d) => onToday(d.at))
+    .sort((a, b) => b.at.localeCompare(a.at));
+
+  const doneTasks = done.filter((d) => d.kind === "task").length;
   const attention = items.filter((i) => i.id !== next?.id);
   const shown = attention.slice(0, 5);
   const needs = attention.length + (next && next.kind !== "meeting" ? 1 : 0);
@@ -312,12 +370,13 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
       summary,
       next,
       tiles: {
-        tasks: { count: forToday.length, line: tasksLine, alert: overdue.length > 0 },
+        tasks: { count: forToday.length, line: [forToday.length || !doneTasks ? tasksLine : "All done for today", doneTasks ? `${doneTasks} done` : ""].filter(Boolean).join(" · "), alert: overdue.length > 0 },
         schedule: { count: left.length, line: schedLine, alert: !!clash },
         reminders: { count: remToday.length, line: remLine, alert: dueRems > 0 },
-        commitments: { count: commits.length, line: comLine, alert: lateC.length > 0 },
+        commitments: { count: theirs.length, line: comLine, alert: lateTheirs.length > 0 },
       },
       attention: shown,
+      done,
       more: Math.max(0, attention.length - shown.length),
       unsorted,
       notes,

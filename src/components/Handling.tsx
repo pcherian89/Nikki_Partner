@@ -353,7 +353,7 @@ const promised = (what: string) => (/^(send|give|share|deliver|email|pay|return|
 export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActions; tasks?: { id: string; title: string; status: string }[]; day?: { date: string; isToday: boolean; word: string } }) {
   const { data, setData } = useHandling();
   const [adding, setAdding] = useState(false);
-  const [form, setForm] = useState({ direction: "mine", what: "", who: "", due: day?.date ?? "" });
+  const [form, setForm] = useState({ direction: "theirs", what: "", who: "", due: day?.date ?? "" });
   const [moving, setMoving] = useState<Any | null>(null);
   const call = async (method: string, url: string, body?: unknown) => {
     try {
@@ -363,8 +363,10 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
     }
   };
   if (!data) return null;
-  const allOpen = data.commitments.filter((c: Any) => c.status === "open");
-  const open = day ? allOpen.filter((c: Any) => c.due && (day.isToday ? c.due <= day.date : c.due === day.date)) : allOpen;
+  // Your promises are tasks (for someone); this card is what other people owe you. A promise without a task still shows.
+  const allOpen = data.commitments.filter((c: Any) => c.status === "open" && (c.direction === "theirs" || !c.taskId));
+  // Today also lists promises with no date yet, so none is ever out of sight.
+  const open = day ? allOpen.filter((c: Any) => (c.due ? (day.isToday ? c.due <= day.date : c.due === day.date) : day.isToday)) : allOpen;
   const elsewhere = allOpen.length - open.length;
   // People and obligations: who you owe, and who owes you. A promise that has a task says so (one responsibility):
   // keeping the promise finishes its task, and finishing the task keeps the promise when the task is the promise itself.
@@ -387,6 +389,7 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
         {" — "}
         {c.direction === "mine" ? `you promised ${promised(c.what)}` : `promised ${/^(send|give|share|deliver|email|pay|return|forward|confirm|sign|call|reply|book|prepare|review|finish)\b/i.test(c.what) ? `to ${c.what}` : `you ${c.what}`}`}
         {c.due && <span className={`tag ${c.due < data.today ? "warn" : "subtle"}`}>{c.due < data.today ? dayWord(c.due, data.today) : `by ${dayWord(c.due, data.today)}`}</span>}
+        {!c.due && <span className="tag subtle">No date</span>}
         {c.taskId && (
           <span className="muted small block">
             On your tasks{taskOf(c) ? `: ${taskOf(c)}` : ""}
@@ -399,8 +402,8 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
         <button className="btn small ghost" onClick={() => call("PATCH", `/api/commitments/${c.id}`, { status: "done" })} aria-label={`${c.direction === "mine" ? "Kept" : "Received"}: ${c.what}`}>
           {c.direction === "mine" ? "Kept" : "Received"}
         </button>
-        <button className="btn small ghost move-btn" onClick={() => setMoving(c)} aria-label={`Move: ${c.what}`}>
-          Move
+        <button className="btn small ghost move-btn" onClick={() => setMoving(c)} aria-label={`${c.due ? "Move" : "Add a date"}: ${c.what}`}>
+          {c.due ? "Move" : "Add a date"}
         </button>
         <button className="btn small ghost" onClick={() => call("PATCH", `/api/commitments/${c.id}`, { status: "dropped" })} aria-label={`Remove: ${c.what}`}>
           Remove
@@ -412,8 +415,8 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
     <div className="card commitments">
       <div className="row between center-y">
         <span>
-          <h3 className="h3">Commitments</h3>
-          <p className="section-sub">What you owe others, and what others owe you</p>
+          <h3 className="h3">Waiting for</h3>
+          <p className="section-sub">What other people owe you</p>
         </span>
         {!adding && (
           <button className="btn small ghost" onClick={() => setAdding(true)}>
@@ -423,18 +426,17 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
       </div>
       {!open.length && !adding && (
         <p className="muted small">
-          {day ? `Nothing due ${day.word}.` : "Nothing tracked."} Tell Nikki, for example “I promised to send the proposal tomorrow” or “I’m waiting for the revised budget”.
+          {day ? `Nothing expected ${day.word}.` : "Nothing you're waiting for."} Tell Nikki, for example “I’m waiting for the revised budget from the accountant”.
         </p>
       )}
       {mine.length > 0 && (
         <>
-          <p className="label small">What you owe others</p>
+          <p className="label small">Promised by you</p>
           <ul className="plain-list">{mine.map(row)}</ul>
         </>
       )}
       {theirs.length > 0 && (
         <>
-          <p className="label small">What others owe you</p>
           <ul className="plain-list">{theirs.map(row)}</ul>
         </>
       )}
@@ -460,7 +462,7 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
       )}
       {day && elsewhere > 0 && (
         <button className="link small" onClick={() => actions.setView("everything")}>
-          {elsewhere} more open commitment{elsewhere === 1 ? "" : "s"} on other dates or without a date, in Everything
+          {elsewhere} more on later dates, in Everything
         </button>
       )}
       {adding && (
@@ -470,18 +472,11 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
             e.preventDefault();
             await call("POST", "/api/commitments", { direction: form.direction, what: form.what, who: form.who || undefined, due: form.due || null });
             setAdding(false);
-            setForm({ direction: "mine", what: "", who: "", due: day?.date ?? "" });
+            setForm({ direction: "theirs", what: "", who: "", due: day?.date ?? "" });
           }}
         >
-          <div className="chips" role="radiogroup" aria-label="Whose commitment">
-            <button type="button" role="radio" aria-checked={form.direction === "mine"} className={`chip ${form.direction === "mine" ? "on" : ""}`} onClick={() => setForm({ ...form, direction: "mine" })}>
-              I owe
-            </button>
-            <button type="button" role="radio" aria-checked={form.direction === "theirs"} className={`chip ${form.direction === "theirs" ? "on" : ""}`} onClick={() => setForm({ ...form, direction: "theirs" })}>
-              Someone owes me
-            </button>
-          </div>
-          <input placeholder={form.direction === "mine" ? "To whom (e.g. the client)" : "Who (e.g. the accountant)"} value={form.who} onChange={(e) => setForm({ ...form, who: e.target.value })} aria-label="Who" />
+          
+          <input placeholder="Who (e.g. the accountant)" value={form.who} onChange={(e) => setForm({ ...form, who: e.target.value })} aria-label="Who" />
           <input placeholder="What (e.g. the signed contract)" value={form.what} onChange={(e) => setForm({ ...form, what: e.target.value })} aria-label="What" />
           <input type="date" value={form.due} onChange={(e) => setForm({ ...form, due: e.target.value })} aria-label="Due date (optional)" />
           <div className="row gap">
@@ -564,9 +559,9 @@ export function HandlingList({ actions, stopped }: { actions: AppActions; stoppe
           ))}
           {commits.length > 0 && (
             <li className="handling-row">
-              <span className="label small">Commitments</span>
+              <span className="label small">Promises</span>
               <p className="small">
-                {commits.length} open ({commits.filter((c: Any) => c.direction === "mine").length} you owe, {commits.filter((c: Any) => c.direction === "theirs").length} owed to you). Listed on Today and in
+                {commits.filter((c: Any) => c.direction === "mine").length} you made (as tasks), {commits.filter((c: Any) => c.direction === "theirs").length} you're waiting for. On Today and in
                 briefings; you're told once if one passes its date.
               </p>
             </li>

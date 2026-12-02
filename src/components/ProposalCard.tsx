@@ -12,7 +12,7 @@ const FIELD_LABELS: Record<string, string> = {
   projects: "Businesses & projects",
   goals: "Goals",
   mainOutcome: "Main outcome",
-  commitments: "Commitments",
+  commitments: "Routines",
   workStart: "Usual start time",
   workEnd: "Usual end time",
   timezone: "Timezone",
@@ -57,7 +57,7 @@ export function planGaps(draft: PlanDraft, state: AppState) {
   return { notScheduled, atRisk };
 }
 
-export const MEMORY_KIND: Record<string, string> = { focus: "Focus", priority: "Priority", commitment: "Commitment", goal: "Goal", constraint: "Constraint", decision: "Decision", paused: "Paused", idea: "Idea" };
+export const MEMORY_KIND: Record<string, string> = { focus: "Focus", priority: "Priority", commitment: "Ongoing work", goal: "Aim", constraint: "Constraint", decision: "Decision", paused: "Paused", idea: "Idea" };
 export const MEMORY_STATUS: Record<string, string> = { confirmed: "Confirmed", tentative: "Tentative", assumption: "Assumption", recommendation: "Recommendation", approved: "Approved", outdated: "Outdated" };
 
 const isPhone = () => typeof window !== "undefined" && window.matchMedia("(max-width: 900px)").matches;
