@@ -6,7 +6,7 @@ import { accountName, usableAccounts } from "./google/accounts.js";
 import { addRule, findFolders, listRules, removeRule as removeDriveRule, ruleLine, type RuleKind } from "./google/driveRules.js";
 import { listPreferences, removePreference } from "./google/preferences.js";
 import { reviewHeadline } from "./handling.js";
-import { filteredRecently, getFinding, listFindings, reviewInbox, reviewSummary, sinceSummary, type Finding } from "./inbox.js";
+import { MAX_THREADS_ON_REQUEST, filteredRecently, getFinding, listFindings, reviewInbox, reviewSummary, sinceSummary, type Finding } from "./inbox.js";
 
 /**
  * The inbox questions in chat (final release), answered by code from your records except "check my emails now",
@@ -69,7 +69,7 @@ async function checkNow(db: DB, tz: string): Promise<Answer> {
   if (!usableAccounts(db, "gmail").length) return { text: "Gmail isn't connected, so there's nothing to check. You can connect it under Context → Accounts.", meta: { google: { kind: "notice" } } };
   let r;
   try {
-    r = await reviewInbox(db, tz);
+    r = await reviewInbox(db, tz, { maxThreads: MAX_THREADS_ON_REQUEST });
   } catch (e) {
     return { text: `I couldn't review your email just now: ${e instanceof UserFacingError ? e.message : "something went wrong"}. Nothing was changed.`, meta: { google: { kind: "notice" } } };
   }

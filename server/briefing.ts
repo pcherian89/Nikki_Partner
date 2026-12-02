@@ -150,7 +150,7 @@ export async function gatherDay(db: DB, tz: string, date?: string, o: { useAi?: 
         ...(email.needs.length > 6 ? [{ text: `…and ${email.needs.length - 6} more needing a reply.`, source: "Gmail" }] : []),
         ...email.todo.slice(0, 4).map(line("action", "Needs your action (not a reply): ")),
         ...email.important.slice(0, 4).map(line("important", "Important: ")),
-        ...(email.waiting.length ? [{ text: `Waiting on others: ${email.waiting.slice(0, 3).map(({ t }) => `“${t.subject}”`).join(", ")}${email.waiting.length > 3 ? ` and ${email.waiting.length - 3} more` : ""}`, source: "Gmail", kind: "waiting" as const }] : []),
+        ...(email.waiting.length ? [{ text: `Waiting on others: ${email.waiting.slice(0, 3).map(({ t }) => (t.subject && t.subject !== "(no subject)" ? `“${t.subject}”` : `your email to ${(t.to[0] ?? "someone").replace(/<[^>]*>/, "").replace(/"/g, "").trim() || "someone"}`)).join(", ")}${email.waiting.length > 3 ? ` and ${email.waiting.length - 3} more` : ""}`, source: "Gmail", kind: "waiting" as const }] : []),
         ...(c.fyi + c.noise + c.unsorted ? [{ text: `${[c.fyi ? `${c.fyi} routine` : "", c.noise ? `${c.noise} promotional or newsletters` : "", c.unsorted ? `${c.unsorted} not sorted yet` : ""].filter(Boolean).join(", ")} (last 2 days).`, source: "Gmail" }] : []),
       ],
     });

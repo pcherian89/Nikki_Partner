@@ -8,7 +8,7 @@ import { changeResponsibility, reviewHeadline, describe, listResponsibilities, n
 import { addCommitment, deleteCommitment, editCommitment, getCommitment, listCommitments, setCommitmentStatus } from "./commitments.js";
 import { getTask, updateTask } from "./db.js";
 import { activeReminders, reanchorForTask } from "./reminders.js";
-import { actOnFinding, filteredRecently, ignoreSender, listFindings, reviewInbox, reviewSummary, sinceSummary } from "./inbox.js";
+import { MAX_THREADS_ON_REQUEST, actOnFinding, filteredRecently, ignoreSender, listFindings, reviewInbox, reviewSummary, sinceSummary } from "./inbox.js";
 import { forgetHomeCache, whereThingsStand } from "./briefing.js";
 import { usableAccounts } from "./google/accounts.js";
 import { getPrefs } from "./system/notifications.js";
@@ -142,7 +142,7 @@ handlingRouter.post("/api/inbox/review-now", h(async (_req, res) => {
   if (reviewing) throw new UserFacingError("A review is already running.", 409, "busy");
   reviewing = true;
   try {
-    const r = await reviewInbox(db(), tz());
+    const r = await reviewInbox(db(), tz(), { maxThreads: MAX_THREADS_ON_REQUEST });
     forgetHomeCache();
     res.json({ ...inboxState(), result: reviewSummary(r) });
   } finally {

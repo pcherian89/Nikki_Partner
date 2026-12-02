@@ -33,6 +33,8 @@ import { forgetHomeCache } from "./briefing.js";
  */
 
 export const MAX_THREADS_PER_REVIEW = 16;
+/** When you tap "Check emails now" you want an answer now, so more is read (about $0.15 at most, on your tap only). */
+export const MAX_THREADS_ON_REQUEST = 40;
 const AI_BATCH = 8;
 const MSG_CHARS = 1200;
 export const REVIEW_ESTIMATE_USD = 0.06;
@@ -408,7 +410,7 @@ function fixedNote(db: DB, taskId: string): string {
   }
 }
 
-export async function reviewInbox(db: DB, tz: string, o: { useAi?: boolean; accountIds?: string[]; onlyImportant?: boolean } = {}): Promise<ReviewResult> {
+export async function reviewInbox(db: DB, tz: string, o: { useAi?: boolean; accountIds?: string[]; onlyImportant?: boolean; maxThreads?: number } = {}): Promise<ReviewResult> {
   const today = localNow(tz).date;
   const started = clockIso();
   const prefs = listPreferences(db);
@@ -474,7 +476,7 @@ export async function reviewInbox(db: DB, tz: string, o: { useAi?: boolean; acco
   // The rest stay queued ("pending") for the next review.
   const when = (c: Candidate) => Date.parse(c.t.date ?? "") || 0;
   candidates.sort((x, y) => x.rank - y.rank || Number(y.waiting) - Number(x.waiting) || (x.waiting ? when(x) - when(y) : when(y) - when(x)));
-  const now = candidates.slice(0, MAX_THREADS_PER_REVIEW);
+  const now = candidates.slice(0, o.maxThreads ?? MAX_THREADS_PER_REVIEW);
   let leftOver = candidates.length - now.length;
   let aiNote: string | null = null;
   const findingsBefore = new Set((db.prepare("SELECT id FROM inbox_findings").all() as { id: string }[]).map((r) => r.id));
