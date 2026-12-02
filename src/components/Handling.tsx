@@ -163,6 +163,8 @@ export function AwayCard({ actions }: { actions: AppActions }) {
       setS(r);
       refreshHome();
       if (r.offer) setOffer(r.offer);
+      const f = (r.findings as Any[]).find((x) => x.id === id);
+      if (action === "keep") actions.toast({ text: f?.placed ? `Kept. ${f.placed}.` : "Kept." });
       void actions.mutate("GET", "/api/state");
     } catch (e) {
       actions.toast({ text: (e as Error).message, tone: "error" });
@@ -192,6 +194,7 @@ export function AwayCard({ actions }: { actions: AppActions }) {
                 <span className="tag subtle">{FINDING_LABEL[f.kind] ?? "Update"}</span> {f.headline}
                 {f.changeNote && <span className="muted small"> · {f.changeNote}</span>}
               </p>
+              {f.placed && <p className="small placed">{f.placed}</p>}
               <p className="tiny muted">
                 {f.link ? (
                   <a href={f.link} target="_blank" rel="noreferrer">
@@ -219,9 +222,9 @@ export function AwayCard({ actions }: { actions: AppActions }) {
                       requestEdit(f.taskId);
                       actions.setView("everything");
                     }}
-                    aria-label={`Edit: ${f.headline}`}
+                    aria-label={`Move or change: ${f.headline}`}
                   >
-                    Edit
+                    Move or change
                   </button>
                 )}
                 {f.undoable && (

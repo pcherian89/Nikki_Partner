@@ -9,7 +9,7 @@ import { addPreference, listPreferences, topicHits } from "./google/preferences.
 import { ask } from "./google/understand.js";
 import { AUTOMATED, isOrganisation, MARKETING, MATTERS } from "./google/emailRules.js";
 import { BUCKETS, triageKey } from "./google/triage.js";
-import { reanchorForTask } from "./reminders.js";
+import { createReminder, reanchorForTask } from "./reminders.js";
 import { forgetHomeCache } from "./briefing.js";
 
 /**
@@ -122,6 +122,10 @@ const seenKey = (t: EmailSummary) => `${t.accountId}|${t.threadId}|${t.messageCo
 
 // ---------- 2. the AI: what it means for you ----------
 
+/** Which day a task from email belongs on: the day Nikki suggests doing it, not its deadline. */
+const WHEN = ["today", "tomorrow", "this_week", "next_week", "no_date"] as const;
+const LOCAL_TIME = /^(\d{4}-\d\d-\d\d)T(\d\d:\d\d)$/;
+
 const SCHEMA = {
   type: "object",
   additionalProperties: false,
@@ -145,7 +149,7 @@ const SCHEMA = {
             items: {
               type: "object",
               additionalProperties: false,
-              required: ["kind", "what", "who", "due", "dueFirm", "confidence", "evidence", "relatesTo", "project"],
+              required: ["kind", "what", "who", "due", "dueFirm", "confidence", "evidence", "relatesTo", "project", "when", "remindAt"],
               properties: {
                 kind: { type: "string", enum: FINDING_KINDS },
                 what: { type: "string" },
@@ -156,6 +160,8 @@ const SCHEMA = {
                 evidence: { type: "string" },
                 relatesTo: { type: "string" },
                 project: { type: "string" },
+                when: { type: "string", enum: [...WHEN] },
+                remindAt: { type: "string" },
               },
             },
           },
@@ -233,7 +239,7 @@ Then say whether it matters to ${name} ("important": true for anything needing $
 - "delivered": something ${name} was waiting for (an OPEN ITEM that someone owes) has arrived or been done. "relatesTo" = that item.
 - "meeting_change": a meeting was moved, cancelled or added.
 - "development": an important change that isn't one of the above.
-Rules: "what" is a short action phrase without the person's name or the date ("send the signed contract"); "who" is the other person or organisation; "due" is YYYY-MM-DD only if the email gives or clearly implies a date (resolve "Friday" from today), else ""; "dueFirm" true only if the date is stated as a deadline, false if it's a suggestion or vague; "evidence" is the shortest quote (max 20 words) that shows it; "relatesTo" is the ref of an OPEN ITEM that is the SAME responsibility (e.g. "T3" or "C2"), else "". If it's the same as an open item and nothing changed, return no finding for it. "project" is one of ${name}'s AREAS AND PROJECTS (exactly as written) only when the email clearly belongs to it, else "". Never invent people, dates, amounts or promises. Routine newsletters, receipts with nothing to do, and FYI notes have no findings. Keep it to what matters: at most 4 findings per conversation.`;
+Rules: "what" is a short action phrase without the person's name or the date ("send the signed contract"); "who" is the other person or organisation; "due" is YYYY-MM-DD only if the email gives or clearly implies a date (resolve "Friday" from today), else ""; "dueFirm" true only if the date is stated as a deadline, false if it's a suggestion or vague; "evidence" is the shortest quote (max 20 words) that shows it; "relatesTo" is the ref of an OPEN ITEM that is the SAME responsibility (e.g. "T3" or "C2"), else "". If it's the same as an open item and nothing changed, return no finding for it. "project" is one of ${name}'s AREAS AND PROJECTS (exactly as written) only when the email clearly belongs to it, else "". "when" (for request, action, decision and my_promise) is the day ${name} should do it, so it lands on the right day's list: "today" for anything urgent or due within 2 days, "tomorrow", "this_week" (due within a week), "next_week", or "no_date" when nothing in the email sets a time. Never later than "due". "remindAt" is "YYYY-MM-DDTHH:MM" (${name}'s local time) only when a reminder clearly helps: a firm deadline (remind the working morning before, 09:00), a payment or renewal that must not be missed, or a time-bound appointment; else "". Not for requests ${name} hasn't agreed to unless they are urgent. When you sort a conversation "action" or "needs_reply" because something must be done (a failed payment to fix, a bill to pay, a form to sign, a sign-in to check, a question to answer by a date), give at least one finding for it, unless the same thing is already an OPEN ITEM. Never invent people, dates, amounts or promises. Routine newsletters, receipts with nothing to do, and FYI notes have no findings. Keep it to what matters: at most 4 findings per conversation.`;
   const user = `OPEN ITEMS (${name}'s current tasks and commitments):\n${items.map((i) => `${i.ref}. ${i.line}`).join("\n") || "(none)"}\n\nAREAS AND PROJECTS: ${projectNames(db).join(", ") || "(none yet)"}\n\nNEW EMAIL\n${batch.map((c, i) => `<conversation n="${i + 1}" account="${c.t.accountEmail ?? ""}">\n${c.text.replace(/<\/?conversation[^>]*>/gi, "")}\n</conversation>`).join("\n\n")}`;
   return ask(db, "inbox_review", system, user, SCHEMA as unknown as Record<string, unknown>);
 }
@@ -268,7 +274,7 @@ function insertFinding(db: DB, c: Candidate, f: { kind: FindingKind; what: strin
 }
 
 /** Applies one finding. Returns which counter it adds to, or null when it was a repeat. */
-function organise(db: DB, c: Candidate, raw: Record<string, unknown>, ctx: { items: OpenItem[]; tz: string; today: string; important: boolean; why: string }): keyof ReviewCounts | null {
+function organise(db: DB, c: Candidate, raw: Record<string, unknown>, ctx: { items: OpenItem[]; tz: string; today: string; important: boolean; why: string; urgent?: boolean }): keyof ReviewCounts | null {
   const kind = String(raw.kind) as FindingKind;
   if (!FINDING_KINDS.includes(kind)) return null;
   const what = one(raw.what, 160);
@@ -347,14 +353,17 @@ function organise(db: DB, c: Candidate, raw: Record<string, unknown>, ctx: { ite
     const label = fixedKind === "decision" ? `Decide: ${what}` : what.charAt(0).toUpperCase() + what.slice(1);
     const where = `“${c.t.subject}” from ${c.t.sender}${c.t.accountEmail ? ` (${c.t.accountEmail})` : ""}`;
     const kindNote = fixedKind === "request" ? "A request: you haven't agreed to it yet. Keep it, or dismiss it if it isn't yours to do." : fixedKind === "my_promise" ? "You promised this in your own email." : fixedKind === "decision" ? "A decision for you." : "Something to do.";
+    const deadline = dueFirm || fixedKind === "my_promise" ? due : null;
     const t = createTask(db, {
       title: label.slice(0, 160),
-      deadline: dueFirm || fixedKind === "my_promise" ? due : null,
+      deadline,
+      plannedDate: dayFor(raw.when, { today: ctx.today, due, urgent: !!ctx.urgent }),
       ...projectFor(db, raw.project),
       notes: `Suggested by Nikki from email ${where}. ${kindNote}${due && !dueFirm && fixedKind !== "my_promise" ? ` Suggested date: ${due}.` : ""}${evidence ? ` They wrote: “${evidence}”` : ""}`.slice(0, 1000),
       source: "nikki",
     } as never);
     taskId = t.id;
+    remindFor(db, t.id, t.title, raw.remindAt, ctx.tz);
   } else if (due && dueFirm && sameTask && !sameTask.deadline) {
     updateTask(db, sameTask.id, { deadline: due });
   }
@@ -368,6 +377,85 @@ function organise(db: DB, c: Candidate, raw: Record<string, unknown>, ctx: { ite
   if (sameTask && db.prepare("SELECT 1 FROM inbox_findings WHERE task_id = ? AND kind = ? AND status != 'dismissed'").get(sameTask.id, fixedKind)) return null;
   insertFinding(db, c, { ...base, taskId, commitmentId, changeNote: sameTask ? "Linked to a task you already had" : null });
   return fixedKind === "my_promise" ? "myPromises" : "newActions";
+}
+
+const dayName = (d: string, today: string) =>
+  d === today ? "today" : d === addDays(today, 1) ? "tomorrow" : new Date(`${d}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+
+/**
+ * Where an item from email is now, in plain words ("In Tasks for today · due Fri 5 Dec · Reminder Thu 4 Dec, 9:00 AM"),
+ * read from the task itself so it stays true after you move it.
+ */
+export function placementOf(db: DB, f: Pick<Finding, "taskId" | "commitmentId" | "kind">, tz: string): string | null {
+  const today = localNow(tz).date;
+  if (f.taskId) {
+    const t = getTask(db, f.taskId);
+    if (!t) return null;
+    if (t.status === "done") return "Done";
+    const day = t.plannedDate ? `In Tasks for ${dayName(t.plannedDate < today ? today : t.plannedDate, today)}` : t.deadline ? "In Tasks" : "In Everything › Tasks, no date yet";
+    const parts = [day];
+    if (t.deadline) parts.push(`due ${dayName(t.deadline, today)}`);
+    const r = db.prepare("SELECT remind_at FROM reminders WHERE task_id = ? AND status IN ('pending','due') ORDER BY remind_at LIMIT 1").get(t.id) as { remind_at: string } | undefined;
+    if (r) {
+      const at = new Date(r.remind_at);
+      const d = new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(at);
+      parts.push(`reminder ${dayName(d, today)}, ${at.toLocaleTimeString("en-GB", { timeZone: tz, hour: "numeric", minute: "2-digit", hour12: true }).toUpperCase()}`);
+    }
+    return parts.join(" · ");
+  }
+  if (f.commitmentId) {
+    const c = getCommitment(db, f.commitmentId);
+    if (!c) return null;
+    return c.status === "open" ? `In Commitments${c.due ? ` · ${dayName(c.due, today)}` : ""}` : c.status === "done" ? "Done" : null;
+  }
+  return null;
+}
+
+/**
+ * Once: tasks Nikki took from email before they were given a day were left undated (only in Everything). Put the ones
+ * still waiting on you (not dismissed, not done) on today's list so you can see and move them. Your own tasks are
+ * never touched.
+ */
+export function placeEmailTasksOnce(db: DB, tz: string) {
+  const key = "inbox_email_tasks_placed_v1";
+  if (getSetting(db, key)) return;
+  const today = localNow(tz).date;
+  db.prepare(
+    `UPDATE tasks SET planned_date = ?, updated_at = ? WHERE deleted = 0 AND status = 'open' AND type = 'action' AND source = 'nikki'
+       AND planned_date IS NULL AND deadline IS NULL AND notes LIKE 'Suggested by Nikki from email%'
+       AND id IN (SELECT task_id FROM inbox_findings WHERE task_id IS NOT NULL AND status IN ('new','kept'))`,
+  ).run(today, clockIso());
+  setSetting(db, key, today);
+}
+
+/**
+ * The day a task from email goes on, so it shows on Today, Tomorrow or This week instead of only in Everything.
+ * Never after its date; "no_date" (nothing in the email sets a time) leaves it in Everything, undated.
+ */
+export function dayFor(when: unknown, o: { today: string; due: string | null; urgent: boolean }): string | null {
+  const w = (WHEN as readonly string[]).includes(String(when)) ? String(when) : o.urgent ? "today" : o.due ? "due" : "no_date";
+  let day: string | null =
+    w === "today" ? o.today
+    : w === "tomorrow" ? addDays(o.today, 1)
+    : w === "this_week" ? addDays(o.today, 2)
+    : w === "next_week" ? addDays(o.today, ((8 - new Date(`${o.today}T12:00:00Z`).getUTCDay()) % 7 || 7))
+    : w === "due" ? o.due
+    : null;
+  if (o.urgent && (!day || day > o.today)) day = o.today;
+  if (day && o.due && day > o.due) day = o.due;
+  if (day && day < o.today) day = o.today;
+  return day;
+}
+
+/** A reminder Nikki suggests for a task from email (cancelled with the task if you dismiss it). Never in the past. */
+function remindFor(db: DB, taskId: string, title: string, at: unknown, tz: string) {
+  const m = LOCAL_TIME.exec(String(at ?? ""));
+  if (!m) return;
+  try {
+    createReminder(db, { title, taskId, when: { date: m[1], time: m[2] }, source: "nikki" }, tz);
+  } catch {
+    // In the past or otherwise invalid: the task is still there; just no reminder.
+  }
 }
 
 function findOpenTask(db: DB, what: string) {
@@ -520,7 +608,7 @@ export async function reviewInbox(db: DB, tz: string, o: { useAi?: boolean; acco
         const why = one(r.why, 160);
         if (o.onlyImportant && !important) continue;
         for (const f of (Array.isArray(r.findings) ? r.findings : []).slice(0, 4) as Record<string, unknown>[]) {
-          const k = organise(db, c, f, { items, tz, today, important, why });
+          const k = organise(db, c, f, { items, tz, today, important, why, urgent: r.urgent === true });
           if (k) counts[k]++;
         }
       }

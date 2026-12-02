@@ -166,6 +166,7 @@ function scripted(prompt: string) {
       f({ kind: "deadline_change", what: "send the revised proposal", who: "Ravi Menon", due: "2026-12-07", dueFirm: true, evidence: "The proposal can wait until Monday.", relatesTo: ref(/(T\d+)\. Send the revised proposal/) });
     } else if (/here is the deck/i.test(text)) f({ kind: "delivered", what: "share the deck", who: "Ravi Menon", evidence: "Here is the deck", relatesTo: ref(/(C\d+)\. Ravi Menon owes you: share the deck/) });
     else if (/kit order for the academy/i.test(text)) f({ kind: "request", what: "approve the kit order", who: "Leena", project: /AREAS AND PROJECTS:.*\bRevivo\b/.test(prompt) ? "Revivo" : "" });
+    else if (/passport renewal/i.test(text)) Object.assign(t, { important: true, why: "The passport renewal is due on 10 December", sort: "action", urgent: false }), f({ kind: "action", what: "submit the passport renewal form", who: "Passport Office", due: "2026-12-10", dueFirm: true, when: "this_week", remindAt: "2026-12-09T09:00" });
     else if (/moved our call/i.test(text)) Object.assign(t, { important: true, why: "A meeting moved" }), f({ kind: "meeting_change", what: "call with Neha moved to Thursday 3 PM", who: "Neha" });
     return t;
   });
@@ -702,6 +703,39 @@ test("a new task from email is filed under your project when the email clearly b
   const t = listTasks(db()).find((x) => x.title === "Approve the kit order")!;
 
   assert.equal(t.projectId, "p-revivo", "filed under the Revivo project");
+});
+
+test("a task from email lands on the right day with its suggested reminder, says where it went, and can be moved", async () => {
+  const { getSetting: gs, setSetting: ss, createTask } = await import("../db.js");
+  google.inbox.push({ id: "t-passport", messages: [m("pp1", "Passport Office <passport@gov.example>", "Passport renewal", "2026-12-01T09:00:00Z", "Your passport renewal form must be submitted by 10 December.")] });
+  for (let i = 0; i < 3 && !listTasks(db()).some((x) => /passport renewal/i.test(x.title)); i++) await inbox.reviewInbox(db(), TZ);
+  const t = listTasks(db()).find((x) => /passport renewal/i.test(x.title))!;
+  const today = (await import("../time.js")).localNow(TZ).date;
+  assert.equal(t.deadline, "2026-12-10");
+  assert.equal(t.plannedDate, inbox.dayFor("this_week", { today, due: "2026-12-10", urgent: false }), "on this week's list, not only in Everything");
+  const r = db().prepare("SELECT remind_at FROM reminders WHERE task_id = ? AND status = 'pending'").get(t.id) as { remind_at: string };
+  assert.equal(r.remind_at, "2026-12-09T03:30:00.000Z", "reminder at 9:00 AM India time the day before");
+  const f = inbox.listFindings(db()).find((x) => x.taskId === t.id)!;
+  assert.match(inbox.placementOf(db(), f, TZ)!, /^In Tasks for .+ · due Thu 10 Dec · reminder Wed 9 Dec, 9:00 AM$/);
+  updateTask(db(), t.id, { plannedDate: "2026-12-08" });
+  assert.match(inbox.placementOf(db(), f, TZ)!, /^In Tasks for Tue 8 Dec/, "moving it is reflected");
+
+  // Days: urgent is today; never after the due date; nothing set stays undated.
+  assert.equal(inbox.dayFor("next_week", { today: "2026-12-01", due: null, urgent: false }), "2026-12-07");
+  assert.equal(inbox.dayFor("next_week", { today: "2026-12-01", due: "2026-12-04", urgent: false }), "2026-12-04");
+  assert.equal(inbox.dayFor("no_date", { today: "2026-12-01", due: null, urgent: true }), "2026-12-01");
+  assert.equal(inbox.dayFor("no_date", { today: "2026-12-01", due: null, urgent: false }), null);
+
+  // Earlier undated tasks from email (still waiting on you) are put on today once; your own undated tasks are not.
+  const kit = listTasks(db()).find((x) => x.title === "Approve the kit order")!;
+  updateTask(db(), kit.id, { plannedDate: null });
+  const mine = createTask(db(), { title: "My own undated thing" });
+  db().prepare("DELETE FROM settings WHERE key = 'inbox_email_tasks_placed_v1'").run();
+  inbox.placeEmailTasksOnce(db(), TZ);
+  assert.equal(getTask(db(), kit.id)!.plannedDate, today);
+  assert.equal(getTask(db(), mine.id)!.plannedDate, null);
+  assert.ok(gs(db(), "inbox_email_tasks_placed_v1"));
+  void ss;
 });
 
 test("the approved $10 monthly budget is applied once, from the old $5 default; the $0.25 daily background limit stays", async () => {
