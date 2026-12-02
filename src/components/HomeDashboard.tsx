@@ -197,6 +197,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
     );
   };
 
+  const label = (it: Item, a: Action) => (a === "move" && it.kind === "commitment" && !(it.dates as { due?: string | null } | undefined)?.due ? "Add a date" : LABEL[a]);
   const buttons = (it: Item, primary: boolean) => (
     <div className="dash-actions">
       {it.actions.map((a, i) => (
@@ -208,9 +209,9 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
             e.stopPropagation();
             void act(it, a);
           }}
-          aria-label={`${LABEL[a]}: ${it.title}`}
+          aria-label={`${label(it, a)}: ${it.title}`}
         >
-          {LABEL[a]}
+          {label(it, a)}
         </button>
       ))}
     </div>

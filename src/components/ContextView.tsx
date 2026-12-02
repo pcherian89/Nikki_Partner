@@ -63,7 +63,7 @@ export function ContextView({ state, actions }: { state: AppState; actions: AppA
       <div className="context-lists">
         <ListField state={state} actions={actions} field="projects" title="Businesses & projects" placeholder="e.g. Revivo IQ — AI consulting" />
         <ListField state={state} actions={actions} field="goals" title="Goals" placeholder="e.g. Land two new clients this quarter" />
-        <ListField state={state} actions={actions} field="commitments" title="Regular commitments" placeholder="e.g. School pickup 3pm on weekdays" />
+        <ListField state={state} actions={actions} field="commitments" title="Routines" placeholder="e.g. School pickup 3pm on weekdays" />
         <ListField state={state} actions={actions} field="preferences" title="Planning preferences" placeholder="e.g. Deep work in the morning" />
       </div>
 

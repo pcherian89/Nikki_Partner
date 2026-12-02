@@ -145,3 +145,14 @@ test("a reminder you removed isn't added back; a finished task shows under Done 
   assert.deepEqual(d.done.map((x) => x.title).sort(), ["Book the room", "Send the invoice"]);
   assert.match(d.tiles.tasks.line, /2 done/);
 });
+
+test("a promise with no date is never out of sight: after a few days Home asks for a date", async () => {
+  const c = addCommitment(db(), { direction: "mine", what: "send the event photos", who: "the academy" });
+  let d = await homeDashboard(db(), TZ, { fresh: true });
+  assert.ok(![d.next, ...d.attention].some((i) => i?.id === `commitment:${c.id}`), "not nagged on day one");
+  db().prepare("UPDATE commitments SET created_at = ? WHERE id = ?").run("2026-11-26T00:00:00Z", c.id);
+  d = await homeDashboard(db(), TZ, { fresh: true });
+  const it = [d.next, ...d.attention].find((i) => i?.id === `commitment:${c.id}`);
+  assert.equal(it?.tag, "No date yet");
+  assert.deepEqual(it?.actions, ["move", "hide"]);
+});

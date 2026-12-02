@@ -364,7 +364,8 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
   };
   if (!data) return null;
   const allOpen = data.commitments.filter((c: Any) => c.status === "open");
-  const open = day ? allOpen.filter((c: Any) => c.due && (day.isToday ? c.due <= day.date : c.due === day.date)) : allOpen;
+  // Today also lists promises with no date yet, so none is ever out of sight.
+  const open = day ? allOpen.filter((c: Any) => (c.due ? (day.isToday ? c.due <= day.date : c.due === day.date) : day.isToday)) : allOpen;
   const elsewhere = allOpen.length - open.length;
   // People and obligations: who you owe, and who owes you. A promise that has a task says so (one responsibility):
   // keeping the promise finishes its task, and finishing the task keeps the promise when the task is the promise itself.
@@ -387,6 +388,7 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
         {" — "}
         {c.direction === "mine" ? `you promised ${promised(c.what)}` : `promised ${/^(send|give|share|deliver|email|pay|return|forward|confirm|sign|call|reply|book|prepare|review|finish)\b/i.test(c.what) ? `to ${c.what}` : `you ${c.what}`}`}
         {c.due && <span className={`tag ${c.due < data.today ? "warn" : "subtle"}`}>{c.due < data.today ? dayWord(c.due, data.today) : `by ${dayWord(c.due, data.today)}`}</span>}
+        {!c.due && <span className="tag subtle">No date</span>}
         {c.taskId && (
           <span className="muted small block">
             On your tasks{taskOf(c) ? `: ${taskOf(c)}` : ""}
@@ -399,8 +401,8 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
         <button className="btn small ghost" onClick={() => call("PATCH", `/api/commitments/${c.id}`, { status: "done" })} aria-label={`${c.direction === "mine" ? "Kept" : "Received"}: ${c.what}`}>
           {c.direction === "mine" ? "Kept" : "Received"}
         </button>
-        <button className="btn small ghost move-btn" onClick={() => setMoving(c)} aria-label={`Move: ${c.what}`}>
-          Move
+        <button className="btn small ghost move-btn" onClick={() => setMoving(c)} aria-label={`${c.due ? "Move" : "Add a date"}: ${c.what}`}>
+          {c.due ? "Move" : "Add a date"}
         </button>
         <button className="btn small ghost" onClick={() => call("PATCH", `/api/commitments/${c.id}`, { status: "dropped" })} aria-label={`Remove: ${c.what}`}>
           Remove
@@ -460,7 +462,7 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
       )}
       {day && elsewhere > 0 && (
         <button className="link small" onClick={() => actions.setView("everything")}>
-          {elsewhere} more open commitment{elsewhere === 1 ? "" : "s"} on other dates or without a date, in Everything
+          {elsewhere} more open commitment{elsewhere === 1 ? "" : "s"} on later dates, in Everything
         </button>
       )}
       {adding && (

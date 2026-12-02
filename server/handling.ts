@@ -344,7 +344,8 @@ With a commitment, if ${name} also asks to be reminded at a time ("remind me Thu
       direction === "mine"
         ? ` I'll keep it as one task${due ? ` due ${dayLabel(due, now.date)}` : ""}, with your promise${remind ? ` and a reminder ${dayLabel(remind.date, now.date)} at ${h12(remind.time)}` : ""} attached. Finishing the task closes the promise${remind ? " and the reminder" : ""}; changing its date moves them too.`
         : ` I'll keep it under “waiting for”${due ? ` and tell you once if it's still open after ${dayLabel(due, now.date)}` : ""}${remind ? `, and ${remindText}` : ""}.`;
-    return { kind: "propose", proposal: { type: "commitment", direction, what, who: person, due, text: line, remind }, question: `Track this? ${line}.${how} Nobody else is contacted.` };
+    const noDate = due ? "" : " You didn't say by when: it stays on Today marked “No date” until you add one with “Add a date”.";
+    return { kind: "propose", proposal: { type: "commitment", direction, what, who: person, due, text: line, remind }, question: `Track this? ${line}.${how}${noDate} Nobody else is contacted.` };
   }
   if (intent === "quiet_day") {
     if (days.length !== 1) return { kind: "done", text: "Which day should be quiet? For example “no routine notifications on Sundays”." };

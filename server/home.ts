@@ -72,6 +72,7 @@ const h12 = (t: string) => {
   const [h, m] = t.split(":").map(Number);
   return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
 };
+const cap = (x: string) => x.charAt(0).toUpperCase() + x.slice(1);
 const dayWord = (d: string, today: string) =>
   d === today ? "today" : d === addDays(today, 1) ? "tomorrow" : d < today ? new Date(`${d}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }) : new Date(`${d}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", timeZone: "UTC" });
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
@@ -183,6 +184,26 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
   // Commitments both ways: overdue or due today need you; the rest are counted on their tile.
   const commits = openCommitments(db);
   for (const c of commits) {
+    // A promise with no date, a few days old: ask for a date so it doesn't drift.
+    if (!c.due && c.createdAt <= new Date(Date.parse(clockIso()) - 3 * 864e5).toISOString()) {
+      const id = `commitment:${c.id}`;
+      if (stillCleared(off, id, "")) continue;
+      items.push({
+        id,
+        kind: "commitment",
+        tag: "No date yet",
+        title: c.direction === "mine" ? cap(`${clip(c.what, 80)} for ${c.who || "someone"}`) : `${c.who || "Someone"}: ${clip(c.what, 80)}`,
+        detail: c.direction === "mine" ? "You promised this with no date. When is it due?" : "When do you expect it?",
+        urgent: false,
+        actions: ["move", "hide"],
+        target: { type: "commitment", id: c.id },
+        link: c.link,
+        score: 30,
+        dates: { due: null, direction: c.direction },
+        sig: "",
+      });
+      continue;
+    }
     if (!c.due || c.due > today) continue;
     if (c.taskId && open.some((t) => t.id === c.taskId)) continue; // your promise is already its task
     const id = `commitment:${c.id}`;
@@ -192,7 +213,7 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
       id,
       kind: "commitment",
       tag: c.direction === "mine" ? (late ? "Overdue" : "Due today") : "Waiting for",
-      title: c.direction === "mine" ? `${clip(c.what, 80)} for ${c.who || "someone"}` : `${c.who || "Someone"}: ${clip(c.what, 80)}`,
+      title: c.direction === "mine" ? cap(`${clip(c.what, 80)} for ${c.who || "someone"}`) : `${c.who || "Someone"}: ${clip(c.what, 80)}`,
       detail: c.direction === "mine" ? `You promised it ${late ? `for ${dayWord(c.due, today)}` : "for today"}` : late ? `They said ${dayWord(c.due, today)}; not received yet` : "Expected today",
       urgent: late && c.direction === "mine",
       actions: c.direction === "mine" ? ["done", "move", "hide"] : ["received", "move", "hide"],

@@ -6,7 +6,7 @@ import { MEMORY_KIND, MEMORY_STATUS } from "./ProposalCard";
 
 const GROUPS: { title: string; kinds: MemoryKind[] }[] = [
   { title: "Focus and priorities", kinds: ["focus", "priority"] },
-  { title: "Commitments and goals", kinds: ["commitment", "goal"] },
+  { title: "Goals Nikki noted", kinds: ["commitment", "goal"] },
   { title: "Constraints", kinds: ["constraint"] },
   { title: "Decisions", kinds: ["decision"] },
   { title: "Paused and ideas", kinds: ["paused", "idea"] },
