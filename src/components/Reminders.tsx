@@ -3,7 +3,7 @@ import type { AppState, Reminder, Task } from "../../shared/types";
 import { api, ApiError } from "../api";
 import type { AppActions } from "../App";
 import { fmtDate, fmtTime, toMin } from "../util";
-import { ActionSheet } from "./MoveSheet";
+import { ActionSheet, MoveSheet, nextMonday } from "./MoveSheet";
 import { FormSheet } from "./TaskList";
 import { NotificationChoices } from "./Safety";
 
@@ -117,6 +117,7 @@ export function RemindersCard({ state, actions, date }: { state: AppState; actio
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<Reminder | null>(null);
   const [menu, setMenu] = useState<Reminder | null>(null);
+  const [moving, setMoving] = useState<Reminder | null>(null);
   const isToday = date === state.today;
   const word = isToday ? "today" : date === state.tomorrow.date ? "tomorrow" : "on this day";
   const todays = state.reminders.filter((r) => (isToday ? r.status === "due" || (r.status === "pending" && r.localDate <= date) : r.status === "pending" && r.localDate === date));
@@ -132,6 +133,7 @@ export function RemindersCard({ state, actions, date }: { state: AppState; actio
         <span className="muted small">{r.status === "due" ? `Was ${fmtTime(r.localTime)}` : whenLabel(r, state)} · </span>
         <strong>{r.title}</strong>
         {r.status === "due" && <span className="tag warn">Due</span>}
+        {r.source === "nikki" && <span className="tag subtle nikki-set">Set by Nikki</span>}
         <span className="muted small block">{reminderContext(r, state)}</span>
       </span>
       <span className="row gap center-y">
@@ -144,7 +146,11 @@ export function RemindersCard({ state, actions, date }: { state: AppState; actio
               +1 hour
             </button>
           </>
-        ) : null}
+        ) : (
+          <button className="btn small ghost move-btn" onClick={() => setMoving(r)} aria-label={`Move reminder ${r.title}`}>
+            Move
+          </button>
+        )}
         <button className="icon-btn" aria-label={`More for reminder ${r.title}`} onClick={() => setMenu(r)}>
           ⋯
         </button>
@@ -181,6 +187,21 @@ export function RemindersCard({ state, actions, date }: { state: AppState; actio
             { label: "Snooze until tomorrow", run: () => call(`/api/reminders/${menu.id}/snooze`, { minutes: Math.max(5, Math.round((new Date(`${addDays(state.today, 1)}T09:00:00`).getTime() - Date.now()) / 60000)) }) },
             { label: "Cancel reminder", danger: true, run: () => call(`/api/reminders/${menu.id}/cancel`) },
           ]}
+        />
+      )}
+      {moving && (
+        <MoveSheet
+          title={moving.title}
+          choices={["today", "tomorrow", "next_week", "pick"]}
+          minDate={state.today}
+          note={`Keeps the time (${fmtTime(moving.localTime)}). Only this reminder moves${moving.taskId ? "; the task and its deadline stay as they are" : ""}.`}
+          onClose={() => setMoving(null)}
+          onPick={(c, d) => {
+            const day = c === "today" ? state.today : c === "tomorrow" ? state.tomorrow.date : c === "next_week" ? nextMonday(state.today) : d;
+            const r = moving;
+            setMoving(null);
+            if (day) void actions.mutate("PATCH", `/api/reminders/${r.id}`, { date: day, time: r.localTime });
+          }}
         />
       )}
       {editing && <ReminderSheet state={state} actions={actions} reminder={editing} onClose={() => setEditing(null)} />}

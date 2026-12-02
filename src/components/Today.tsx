@@ -12,7 +12,7 @@ import { RemindersCard } from "./Reminders";
 import { TodayHero } from "./Hero";
 import { AddTask, CarryLine, ContextBanner, DayTasks, FocusCard, useTimerControls } from "./TaskList";
 import { isWeekProposal, Week } from "./Week";
-import { ActionSheet, DecisionRow, MoveSheet, type MoveChoice } from "./MoveSheet";
+import { ActionSheet, DecisionRow, MoveSheet, nextMonday, type MoveChoice } from "./MoveSheet";
 import { capacity, draftOf, fmtDate, fmtDuration, fmtRange, fmtTime, fromMin, taskById, toMin } from "../util";
 import { CommitmentsCard } from "./Handling";
 
@@ -77,7 +77,7 @@ export function useMoveTask(state: AppState, actions: AppActions, onToggle: (t: 
     }
     if (choice === "later_today") return reschedule(task, { to: "later_today" });
     if (choice === "someday") return reschedule(task, { to: "someday" });
-    const d = choice === "today" ? state.today : choice === "tomorrow" ? state.tomorrow.date : date;
+    const d = choice === "today" ? state.today : choice === "tomorrow" ? state.tomorrow.date : choice === "next_week" ? nextMonday(state.today) : date;
     if (d) return reschedule(task, { to: "date", date: d });
   };
 }

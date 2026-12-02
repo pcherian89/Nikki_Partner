@@ -10,6 +10,7 @@ import { getTask, updateTask } from "./db.js";
 import { activeReminders, reanchorForTask } from "./reminders.js";
 import { MAX_THREADS_ON_REQUEST, actOnFinding, filteredRecently, ignoreSender, listFindings, placeEmailTasksOnce, placementOf, reviewInbox, reviewSummary, sinceSummary } from "./inbox.js";
 import { forgetHomeCache, whereThingsStand } from "./briefing.js";
+import { actOnHome, homeDashboard, lastHomeItems, undoHome } from "./home.js";
 import { usableAccounts } from "./google/accounts.js";
 import { getPrefs } from "./system/notifications.js";
 import { controls } from "./system/controls.js";
@@ -78,6 +79,27 @@ handlingRouter.delete("/api/commitments/:id", h((req, res) => {
 
 handlingRouter.get("/api/home/stand", h(async (req, res) => {
   res.json(await whereThingsStand(db(), tz(), { fresh: req.query.fresh === "1" }));
+}));
+
+// ---------- Home dashboard ----------
+
+handlingRouter.get("/api/home", h(async (req, res) => {
+  res.json(await homeDashboard(db(), tz(), { fresh: req.query.fresh === "1" }));
+}));
+handlingRouter.post("/api/home/act", h(async (req, res) => {
+  const b = parse(z.object({ id: z.string().min(1).max(200), action: z.enum(["handled", "hide", "done", "received", "not_important"]) }), req.body);
+  let item = lastHomeItems().find((i) => i.id === b.id);
+  if (!item) {
+    await homeDashboard(db(), tz());
+    item = lastHomeItems().find((i) => i.id === b.id);
+  }
+  const r = actOnHome(db(), tz(), item ?? { id: b.id }, b.action);
+  res.json({ ...r, home: await homeDashboard(db(), tz()) });
+}));
+handlingRouter.post("/api/home/undo", h(async (req, res) => {
+  const b = parse(z.object({ kind: z.enum(["restore", "reopen_task", "reopen_commitment"]), id: z.string().min(1).max(200) }), req.body);
+  undoHome(db(), tz(), b);
+  res.json({ home: await homeDashboard(db(), tz()) });
 }));
 
 // ---------- inbox reviews (final release) ----------

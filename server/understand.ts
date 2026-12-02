@@ -80,9 +80,17 @@ const UPDATEISH = /\b(?:update on|updates on|status (?:of|on)|latest on|progress
 const FOLLOW_UP = /\b(it|that|this|those|these|them|one|first|second|third|fourth|fifth|last|latest|top|full|actual|whole|original|say|says|said|mean|about|open|show|read|summari[sz]e|explain|same|instead|again|shorter|longer|warmer|move|change)\b/i;
 
 /** True when a message should be understood before it is answered (cheap: only messages that touch these areas). */
+/**
+ * Clearing or completing what Home shows: "I've checked the security alerts", "remove this from Home", "this isn't
+ * important", "I've paid the bill". The planner sees Home's items (app_facts.home), tasks and reminders, so it can tell
+ * "handled" (an email you dealt with) from "done" (a task you finished) from "hide" (off Home only).
+ */
+export const HOMEISH = /\b(?:remove|clear|hide|take|get rid of|drop)\b[^.?!]{0,60}\b(?:from|off)\s+(?:my\s+|the\s+)?(?:home|home ?page|home ?screen|dashboard)\b|\b(?:i(?:'|’)?ve|i have|i|already|just)\s+(?:already\s+|just\s+)?(?:checked|handled|dealt with|seen|looked at|reviewed|sorted|paid|replied to|answered|responded to|taken care of)\b|\b(?:this|that|it|these|those|they)\s+(?:is|are|was|were|'s)?\s*(?:not|n't|isn(?:'|’)?t|aren(?:'|’)?t)\s+important\b/i;
+
 export function needsUnderstanding(db: DB, raw: string): boolean {
   const text = plainAsk(raw);
   if (text.length > 400) return false;
+  if (HOMEISH.test(text) && !currentDraft(db)) return false;
   if (EMAILISH.test(text) || CALENDARISH.test(text) || STATUSISH.test(text) || PREFISH.test(text)) return true;
   if (DOCISH.test(text) && usableAccounts(db, "drive").length) return true;
   if (UPDATEISH.test(text) && (usableAccounts(db, "gmail").length || usableAccounts(db, "drive").length)) return true;

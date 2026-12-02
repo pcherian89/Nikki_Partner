@@ -2,6 +2,7 @@ import { clockIso, getProfile, type DB } from "../db.js";
 import { UserFacingError } from "../errors.js";
 import type { EmailSummary } from "./gmail.js";
 import { ask } from "./understand.js";
+import { listGoogleAccounts } from "./accounts.js";
 import { isAutomated, isOrganisation, MARKETING, MATTERS, NEEDS_ACTION, OFFICIAL, textOf, URGENT_ACTION } from "./emailRules.js";
 
 /**
@@ -44,11 +45,25 @@ export const triageKey = (t: Pick<EmailSummary, "accountId" | "threadId" | "date
 const keyOf = triageKey;
 
 /** The sort that needs no AI. Returns null when it takes judgement. */
-export function ruleTriage(t: EmailSummary): Triage | null {
+/** The address part of "Name <a@b.c>" (or the string itself), lower-cased. */
+export const addressOf = (s: string) => (/<([^>]+)>/.exec(s)?.[1] ?? s).trim().toLowerCase();
+
+export const OWN_ACCOUNTS_REASON = "between your own email accounts";
+
+/**
+ * `own`: every email address of yours that Nikki knows (all connected accounts). Mail between your own accounts is
+ * never "waiting on others" or "needs your reply": it's a note to yourself.
+ */
+export function ruleTriage(t: EmailSummary, own: Set<string> = new Set()): Triage | null {
   const text = textOf(t);
   const important = t.standing === "important";
   if (t.standing === "ignore") return { bucket: "noise", urgent: false, reason: "a sender you asked Nikki to ignore", byAi: false };
-  if (t.accountEmail && t.senderEmail && t.senderEmail.toLowerCase() === t.accountEmail.toLowerCase()) {
+  const sender = (t.senderEmail ?? "").toLowerCase();
+  const mine = new Set([...own, ...(t.accountEmail ? [t.accountEmail.toLowerCase()] : [])]);
+  if (sender && mine.has(sender) && mine.size > 1 && t.to.length && t.to.every((r) => mine.has(addressOf(r)))) {
+    return { bucket: "fyi", urgent: false, reason: OWN_ACCOUNTS_REASON, byAi: false };
+  }
+  if (sender && mine.has(sender)) {
     return { bucket: "waiting", urgent: false, reason: t.messageCount > 1 ? "you wrote last, no answer yet" : "you sent it, no answer yet", byAi: false };
   }
   if (!important && t.category && ["promotions", "social", "forums"].includes(t.category)) return { bucket: "noise", urgent: false, reason: `Gmail filed it under ${t.category}`, byAi: false };
@@ -78,19 +93,25 @@ function fallback(t: EmailSummary): Triage {
  * Sorts conversations, using stored answers first. `useAi: false` never calls the AI (for background use within
  * a budget, or tests). Returns the sort for each thread, by threadId|accountId, and whether the AI was unavailable.
  */
+/** Every connected Google account's address. */
+export function ownEmails(db: DB): Set<string> {
+  return new Set(listGoogleAccounts(db).map((a) => (a.email ?? "").toLowerCase()).filter(Boolean));
+}
+
 export async function triageThreads(db: DB, threads: EmailSummary[], o: { today: string; useAi?: boolean }): Promise<{ map: Map<string, Triage>; aiUnavailable: string | null }> {
   const map = new Map<string, Triage>();
   const id = (t: EmailSummary) => `${t.accountId}|${t.threadId}`;
   const get = db.prepare("SELECT bucket, urgent, reason, by_ai FROM email_triage WHERE key = ?");
   const put = db.prepare("INSERT OR REPLACE INTO email_triage (key, account_id, thread_id, bucket, urgent, reason, by_ai, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
   const pending: EmailSummary[] = [];
+  const own = ownEmails(db);
   for (const t of threads) {
-    const rule = ruleTriage(t);
+    const rule = ruleTriage(t, own);
     // What the AI decided after reading it (here or in an inbox review) wins over the plain rules, except for senders
     // you ignore and your own email.
     const hit = get.get(keyOf(t)) as { bucket: Bucket; urgent: number; reason: string; by_ai: number } | undefined;
     const known = hit && hit.by_ai && (BUCKETS as readonly string[]).includes(hit.bucket);
-    if (rule && (!known || t.standing === "ignore" || rule.bucket === "waiting")) map.set(id(t), rule);
+    if (rule && (!known || t.standing === "ignore" || rule.bucket === "waiting" || rule.reason === OWN_ACCOUNTS_REASON)) map.set(id(t), rule);
     else if (known) map.set(id(t), { bucket: hit!.bucket, urgent: !!hit!.urgent, reason: hit!.reason, byAi: true });
     else if (rule) map.set(id(t), rule);
     else pending.push(t);

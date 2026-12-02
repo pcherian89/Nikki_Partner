@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 
-export type MoveChoice = "today" | "later_today" | "tomorrow" | "pick" | "someday" | "done" | "drop";
+export type MoveChoice = "today" | "later_today" | "tomorrow" | "next_week" | "pick" | "someday" | "done" | "drop";
 
 export const MOVE_LABELS: Record<MoveChoice, string> = {
   today: "Today",
   later_today: "Later today",
   tomorrow: "Tomorrow",
+  next_week: "Next week",
   pick: "Pick a day",
   someday: "Someday",
   done: "Mark done",
@@ -16,6 +17,15 @@ export const MOVE_LABELS: Record<MoveChoice, string> = {
 const HINTS: Partial<Record<MoveChoice, string>> = {
   later_today: "Fits it into the next free time today",
   someday: "No date",
+  next_week: "Monday",
+};
+
+/** Next Monday (never today). */
+export const nextMonday = (today: string) => {
+  const d = new Date(`${today}T12:00:00`);
+  const n = ((8 - d.getDay()) % 7) || 7;
+  d.setDate(d.getDate() + n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
 /**
@@ -29,7 +39,10 @@ export function MoveSheet({
   minDate,
   onPick,
   onClose,
+  note,
 }: {
+  /** One plain line on what moving changes ("Your deadline, Fri 5 Dec, stays the same."). */
+  note?: string;
   title: string;
   choices: MoveChoice[];
   current?: MoveChoice;
@@ -49,6 +62,7 @@ export function MoveSheet({
       <div className="sheet" role="dialog" aria-modal="true" aria-label={`Move ${title}`} onClick={(e) => e.stopPropagation()}>
         <div className="sheet-grab" aria-hidden />
         <div className="sheet-title">{title}</div>
+        {note && <p className="muted small sheet-note">{note}</p>}
         <div className="sheet-options">
           {choices.map((c) =>
             c === "pick" && picking ? (
@@ -162,7 +176,7 @@ export function DecisionRow<A extends string>({
 export type SheetAction = { label: string; run: () => void; danger?: boolean };
 
 /** A plain list of actions in the same bottom sheet style as Move…. */
-export function ActionSheet({ title, items, onClose }: { title: string; items: SheetAction[]; onClose: () => void }) {
+export function ActionSheet({ title, items, onClose, note }: { title: string; items: SheetAction[]; onClose: () => void; note?: string }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -173,6 +187,7 @@ export function ActionSheet({ title, items, onClose }: { title: string; items: S
       <div className="sheet" role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()}>
         <div className="sheet-grab" aria-hidden />
         <div className="sheet-title">{title}</div>
+        {note && <p className="muted small sheet-note">{note}</p>}
         <div className="sheet-options">
           {items.map((i) => (
             <button

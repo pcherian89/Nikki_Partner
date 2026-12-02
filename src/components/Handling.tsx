@@ -3,6 +3,7 @@ import { api } from "../api";
 import { requestEdit } from "../editRequest";
 import { openDrafts, openEmailThread } from "./Email";
 import type { AppActions, View } from "../App";
+import { MoveSheet, nextMonday } from "./MoveSheet";
 
 /**
  * Release 2 screens:
@@ -12,6 +13,16 @@ import type { AppActions, View } from "../App";
  */
 
 type Any = any;
+
+const today = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+const plusDays = (date: string, n: number) => {
+  const d = new Date(`${date}T12:00:00`);
+  d.setDate(d.getDate() + n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
 
 const dayWord = (d: string | null, today: string) => {
   if (!d) return "";
@@ -39,8 +50,8 @@ export function useHandling() {
 // ---------- Home ----------
 
 /** Fired when something changes what Home should show (an email review, a finding acted on). */
-const HOME_REFRESH = "nikki:home-refresh";
-const refreshHome = () => window.dispatchEvent(new Event(HOME_REFRESH));
+export const HOME_REFRESH = "nikki:home-refresh";
+export const refreshHome = () => window.dispatchEvent(new Event(HOME_REFRESH));
 
 export function HomeStand({ actions }: { actions: AppActions }) {
   const [s, setS] = useState<Any | null>(null);
@@ -153,6 +164,7 @@ export function AwayCard({ actions }: { actions: AppActions }) {
   const [s, setS] = useState<Any | null>(null);
   const [busy, setBusy] = useState(false);
   const [offer, setOffer] = useState<{ sender: string } | null>(null);
+  const [all, setAll] = useState(false);
   const load = useCallback(() => api<Any>("GET", "/api/inbox").then(setS).catch(() => setS(null)), []);
   useEffect(() => {
     load();
@@ -174,21 +186,20 @@ export function AwayCard({ actions }: { actions: AppActions }) {
   const fresh = s.findings.filter((f: Any) => f.status === "new");
   const st = s.status;
   return (
-    <section className="stand away" aria-label="While you were away">
-      <p className="eyebrow">While you were away</p>
-      {st && (
-        <p className={`review-status ${st.state}`} role="status">
-          <span className="stand-dot" aria-hidden />
-          <span>
-            {st.line} <span className="muted">{st.schedule}</span>
-          </span>
-        </p>
-      )}
-      {s.last && <p className="small">{s.last.summary}</p>}
+    <section className="dash-card away" aria-label="While you were away">
+      <div className="dash-card-head">
+        <span className="dash-icon" aria-hidden>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.4L12 15l-1.8-4.6L5.5 9l4.7-1.4z" /><path d="M18 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" /></svg>
+        </span>
+        <span>
+          <h2 className="dash-title">While you were away</h2>
+          <p className="dash-sub">{s.last ? s.last.summary : "What Nikki found and organised from your email"}</p>
+        </span>
+      </div>
       {!fresh.length && st?.state !== "never" && <p className="small muted">Nothing new from your email needs organising.</p>}
       {fresh.length > 0 && (
         <ul className="plain-list away-list">
-          {fresh.slice(0, 4).map((f: Any) => (
+          {(all ? fresh : fresh.slice(0, 2)).map((f: Any) => (
             <li key={f.id} className={`away-item ${f.important ? "important" : ""}`}>
               <p>
                 <span className="tag subtle">{FINDING_LABEL[f.kind] ?? "Update"}</span> {f.headline}
@@ -207,17 +218,17 @@ export function AwayCard({ actions }: { actions: AppActions }) {
                 {f.confidence !== "high" ? ` · ${f.confidence === "low" ? "not sure, please check" : "fairly sure"}` : ""}
               </p>
               <div className="row gap wrap">
-                <button className="btn small ghost" onClick={() => act(f.id, "keep")} aria-label={`Keep: ${f.headline}`}>
+                <button className="btn tiny ghost" onClick={() => act(f.id, "keep")} aria-label={`Keep: ${f.headline}`}>
                   Keep
                 </button>
                 {(f.taskId || f.commitmentId) && (
-                  <button className="btn small ghost" onClick={() => act(f.id, "done")} aria-label={`Done: ${f.headline}`}>
+                  <button className="btn tiny ghost" onClick={() => act(f.id, "done")} aria-label={`Done: ${f.headline}`}>
                     Done
                   </button>
                 )}
                 {f.taskId && (
                   <button
-                    className="btn small ghost"
+                    className="btn tiny ghost"
                     onClick={() => {
                       requestEdit(f.taskId);
                       actions.setView("everything");
@@ -228,20 +239,26 @@ export function AwayCard({ actions }: { actions: AppActions }) {
                   </button>
                 )}
                 {f.undoable && (
-                  <button className="btn small ghost" onClick={() => act(f.id, "undo")} aria-label={`Undo: ${f.headline}`}>
+                  <button className="btn tiny ghost" onClick={() => act(f.id, "undo")} aria-label={`Undo: ${f.headline}`}>
                     Undo
                   </button>
                 )}
-                <button className="btn small ghost" onClick={() => act(f.id, "dismiss")} aria-label={`Dismiss: ${f.headline}`}>
+                <button className="btn tiny ghost" onClick={() => act(f.id, "dismiss")} aria-label={`Dismiss: ${f.headline}`}>
                   Dismiss
                 </button>
-                <button className="btn small ghost quiet" onClick={() => act(f.id, "not_important")} aria-label={`Not important: ${f.headline}`}>
+                <button className="btn tiny ghost quiet" onClick={() => act(f.id, "not_important")} aria-label={`Not important: ${f.headline}`}>
                   Not important
                 </button>
               </div>
             </li>
           ))}
-          {fresh.length > 4 && <li className="muted small">and {fresh.length - 4} more: ask Nikki “what came in from email?”</li>}
+          {fresh.length > 2 && (
+            <li>
+              <button className="link small" aria-expanded={all} onClick={() => setAll(!all)}>
+                {all ? "Show fewer" : `Show all ${fresh.length}`}
+              </button>
+            </li>
+          )}
         </ul>
       )}
       {offer && (
@@ -264,7 +281,7 @@ export function AwayCard({ actions }: { actions: AppActions }) {
       )}
       <div className="row gap wrap stand-actions">
         <button
-          className="btn small"
+          className="btn tiny"
           disabled={busy}
           onClick={async () => {
             setBusy(true);
@@ -285,7 +302,7 @@ export function AwayCard({ actions }: { actions: AppActions }) {
         </button>
         {st && !st.scheduled && st.state !== "none" && (
           <button
-            className="btn small ghost"
+            className="btn tiny ghost"
             onClick={() => {
               // Only asks: Nikki shows what it would do and waits for your Yes before anything is scheduled.
               actions.openChat();
@@ -297,7 +314,7 @@ export function AwayCard({ actions }: { actions: AppActions }) {
         )}
         {s.filtered > 0 && (
           <button
-            className="btn small ghost"
+            className="btn tiny ghost"
             onClick={() => {
               actions.openChat();
               actions.send("show me what you filtered out");
@@ -307,9 +324,14 @@ export function AwayCard({ actions }: { actions: AppActions }) {
           </button>
         )}
       </div>
-      <p className="tiny muted">
-        I only read your email: nothing in Gmail is changed.
-      </p>
+      {st && (
+        <p className={`review-status ${st.state}`} role="status">
+          <span className="stand-dot" aria-hidden />
+          <span>
+            {st.line} <span className="muted">{st.schedule}</span> <span className="muted">Nothing in Gmail is changed.</span>
+          </span>
+        </p>
+      )}
     </section>
   );
 }
@@ -332,6 +354,7 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
   const { data, setData } = useHandling();
   const [adding, setAdding] = useState(false);
   const [form, setForm] = useState({ direction: "mine", what: "", who: "", due: day?.date ?? "" });
+  const [moving, setMoving] = useState<Any | null>(null);
   const call = async (method: string, url: string, body?: unknown) => {
     try {
       setData(await api<Any>(method, url, body));
@@ -376,6 +399,9 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
         <button className="btn small ghost" onClick={() => call("PATCH", `/api/commitments/${c.id}`, { status: "done" })} aria-label={`${c.direction === "mine" ? "Kept" : "Received"}: ${c.what}`}>
           {c.direction === "mine" ? "Kept" : "Received"}
         </button>
+        <button className="btn small ghost move-btn" onClick={() => setMoving(c)} aria-label={`Move: ${c.what}`}>
+          Move
+        </button>
         <button className="btn small ghost" onClick={() => call("PATCH", `/api/commitments/${c.id}`, { status: "dropped" })} aria-label={`Remove: ${c.what}`}>
           Remove
         </button>
@@ -411,6 +437,26 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
           <p className="label small">What others owe you</p>
           <ul className="plain-list">{theirs.map(row)}</ul>
         </>
+      )}
+      {moving && (
+        <MoveSheet
+          title={moving.what}
+          choices={["today", "tomorrow", "next_week", "pick"]}
+          minDate={today()}
+          note={
+            moving.direction === "mine"
+              ? `Changes the date in Nikki only${moving.taskId ? " (its task's deadline moves with it)" : ""}. If you agreed a new date with ${moving.who || "them"}, let them know.`
+              : `Changes when you expect it. Nothing is sent to ${moving.who || "them"}.`
+          }
+          onClose={() => setMoving(null)}
+          onPick={(ch, d) => {
+            const t = today();
+            const date = ch === "today" ? t : ch === "tomorrow" ? plusDays(t, 1) : ch === "next_week" ? nextMonday(t) : d;
+            const c = moving;
+            setMoving(null);
+            if (date) void call("PATCH", `/api/commitments/${c.id}`, { due: date });
+          }}
+        />
       )}
       {day && elsewhere > 0 && (
         <button className="link small" onClick={() => actions.setView("everything")}>
@@ -545,4 +591,5 @@ export function HandlingList({ actions, stopped }: { actions: AppActions; stoppe
       )}
     </>
   );
+
 }

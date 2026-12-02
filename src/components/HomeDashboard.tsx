@@ -1,0 +1,309 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { AppState, Task } from "../../shared/types";
+import { api } from "../api";
+import { requestEdit } from "../editRequest";
+import type { AppActions } from "../App";
+import { openDrafts, openEmailThread } from "./Email";
+import { AwayCard, focusCommitment, HOME_REFRESH } from "./Handling";
+import { MoveSheet, nextMonday, type MoveChoice } from "./MoveSheet";
+import { useMoveTask } from "./Today";
+
+/**
+ * Home: how the day looks, what needs you, what's next and what Nikki did, in a few seconds.
+ * Built by the server from Nikki's own records and the stored email judgement (no AI on opening).
+ */
+
+type Action = "done" | "move" | "handled" | "hide" | "open" | "prepare" | "not_important" | "received";
+type Item = {
+  id: string;
+  kind: "task" | "email" | "commitment" | "meeting" | "reminder" | "drafts" | "approvals";
+  tag: string;
+  title: string;
+  detail: string;
+  urgent: boolean;
+  actions: Action[];
+  target?: { type: string; id?: string; accountId?: string; threadId?: string };
+  link?: string | null;
+  dates?: { planned?: string | null; deadline?: string | null; due?: string | null; at?: string | null; time?: string | null; direction?: "mine" | "theirs" };
+};
+type Tile = { count: number; line: string; alert: boolean };
+type Dashboard = { summary: string; next: Item | null; tiles: { tasks: Tile; schedule: Tile; reminders: Tile; commitments: Tile }; attention: Item[]; more: number; unsorted: number; notes: string[]; gmail: number };
+
+const LABEL: Record<Action, string> = { done: "Done", move: "Move", handled: "Handled", hide: "Remove from Home", open: "Open", prepare: "Prepare me", not_important: "Not important", received: "Received" };
+
+const Icon = ({ name }: { name: "tasks" | "schedule" | "reminders" | "commitments" | "attention" | "next" }) => {
+  const p = { fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden {...p}>
+      {name === "tasks" && (
+        <>
+          <rect x="4" y="4" width="16" height="16" rx="4" />
+          <path d="M8.5 12.2l2.4 2.3 4.6-5" />
+        </>
+      )}
+      {name === "schedule" && (
+        <>
+          <rect x="3.5" y="5" width="17" height="15" rx="3.5" />
+          <path d="M3.5 10h17M8 3v4M16 3v4" />
+        </>
+      )}
+      {name === "reminders" && (
+        <>
+          <path d="M6 16V11a6 6 0 1112 0v5l1.5 2h-15z" />
+          <path d="M10 20.5a2.2 2.2 0 004 0" />
+        </>
+      )}
+      {name === "commitments" && (
+        <>
+          <path d="M7 12l3 3 7-7" />
+          <path d="M20 12a8 8 0 11-3.2-6.4" />
+        </>
+      )}
+      {name === "attention" && (
+        <>
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M12 7.5v5.2M12 16.3v.2" />
+        </>
+      )}
+      {name === "next" && <path d="M5 12h12M13 7l5 5-5 5" />}
+    </svg>
+  );
+};
+
+export function HomeDashboard({ state, actions, greeting, ask }: { state: AppState; actions: AppActions; greeting: React.ReactNode; ask: React.ReactNode }) {
+  const [d, setD] = useState<Dashboard | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [leaving, setLeaving] = useState<Set<string>>(new Set());
+  const [moving, setMoving] = useState<Item | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const load = useCallback(async (fresh = false) => {
+    try {
+      setD(await api<Dashboard>("GET", `/api/home${fresh ? "?fresh=1" : ""}`));
+      setFailed(false);
+    } catch {
+      setFailed(true);
+    }
+  }, []);
+
+  // What Home shows follows what you do anywhere in Nikki: a finished task, a moved reminder, an email review.
+  const sig = useMemo(
+    () => `${state.tasks.map((t) => `${t.id}${t.status}${t.plannedDate}${t.deadline}`).join()}|${state.reminders.map((r) => `${r.id}${r.status}${r.remindAt}`).join()}|${state.meetings.length}`,
+    [state.tasks, state.reminders, state.meetings],
+  );
+  useEffect(() => {
+    void load();
+  }, [load, sig]);
+  useEffect(() => {
+    const again = () => void load(true);
+    window.addEventListener(HOME_REFRESH, again);
+    return () => window.removeEventListener(HOME_REFRESH, again);
+  }, [load]);
+
+  const moveTask = useMoveTask(state, actions, (t: Task, done: boolean) => void actions.mutate("PATCH", `/api/tasks/${t.id}`, { status: done ? "done" : "open" }));
+
+  const open = (it: Item) => {
+    const t = it.target;
+    if (t?.type === "email" && t.accountId && t.threadId) return openEmailThread(actions, t.accountId, t.threadId);
+    if (t?.type === "task" && t.id) {
+      requestEdit(t.id);
+      return actions.setView("everything");
+    }
+    if (t?.type === "commitment" && t.id) {
+      focusCommitment(t.id);
+      return actions.setView("today");
+    }
+    if (t?.type === "drafts") return openDrafts(actions);
+    if (t?.type === "approvals") return actions.setView("inbox");
+    if (it.link && it.kind === "meeting") return window.open(it.link, "_blank", "noopener");
+    actions.setView("today");
+  };
+
+  const act = async (it: Item, a: Action) => {
+    if (a === "open") return open(it);
+    if (a === "move") return setMoving(it);
+    if (a === "prepare") {
+      actions.openChat();
+      return void actions.send(`Prepare me for ${it.title}`);
+    }
+    // The item slides away straight away; Home is rebuilt from the server's answer.
+    setBusy(it.id);
+    setLeaving((s) => new Set(s).add(it.id));
+    try {
+      const r = await api<{ text: string; undo?: { kind: string; id: string }; offer?: { sender: string }; home: Dashboard }>("POST", "/api/home/act", { id: it.id, action: a });
+      await new Promise((res) => setTimeout(res, 180));
+      setD(r.home);
+      if (a === "done" || a === "received") void actions.mutate("GET", "/api/state");
+      const undo = r.undo;
+      actions.toast({
+        text: r.offer ? `${r.text} You've marked several from ${r.offer.sender} as not important: say “ignore ${r.offer.sender}” if you never want them.` : r.text,
+        action: undo
+          ? {
+              label: "Undo",
+              run: async () => {
+                const u = await api<{ home: Dashboard }>("POST", "/api/home/undo", undo);
+                setD(u.home);
+                if (undo.kind !== "restore") void actions.mutate("GET", "/api/state");
+              },
+            }
+          : undefined,
+      });
+    } catch (e) {
+      actions.toast({ text: (e as Error).message, tone: "error" });
+    } finally {
+      setBusy(null);
+      setLeaving((s) => {
+        const n = new Set(s);
+        n.delete(it.id);
+        return n;
+      });
+    }
+  };
+
+  const pickDay = (c: MoveChoice, date?: string) => (c === "today" ? state.today : c === "tomorrow" ? state.tomorrow.date : c === "next_week" ? nextMonday(state.today) : date);
+  const doMove = async (it: Item, c: MoveChoice, date?: string) => {
+    setMoving(null);
+    const day = pickDay(c, date);
+    if (it.kind === "task" && it.target?.id) {
+      const task = state.tasks.find((t) => t.id === it.target!.id);
+      if (task) await moveTask(task, c === "next_week" ? "pick" : c, c === "next_week" ? day : date);
+    } else if (it.kind === "commitment" && it.target?.id && day) {
+      try {
+        await api("PATCH", `/api/commitments/${it.target.id}`, { due: day });
+        actions.toast({ text: `Moved to ${dayLabel(day, state)} in Nikki.` });
+      } catch (e) {
+        actions.toast({ text: (e as Error).message, tone: "error" });
+      }
+    } else if (it.kind === "reminder" && it.id.startsWith("reminder:") && day) {
+      await actions.mutate("PATCH", `/api/reminders/${it.id.slice(9)}`, { date: day, time: it.dates?.time ?? "09:00" });
+    }
+    void load();
+  };
+
+  const tile = (key: "tasks" | "schedule" | "reminders" | "commitments", label: string, unit: [string, string]) => {
+    const t = d?.tiles[key];
+    return (
+      <button key={key} className={`dash-tile ${t?.alert ? "alert" : ""}`} onClick={() => actions.setView("today")} aria-label={`${label}: ${t ? `${t.count} ${t.count === 1 ? unit[0] : unit[1]}, ${t.line}` : "loading"}. Opens Today.`}>
+        <span className="dash-tile-head">
+          <span className="dash-icon">
+            <Icon name={key} />
+          </span>
+          <span className="dash-tile-label">{label}</span>
+        </span>
+        <span className="dash-tile-count">{t ? t.count : "–"}</span>
+        <span className="dash-tile-line">{t ? t.line : " "}</span>
+      </button>
+    );
+  };
+
+  const buttons = (it: Item, primary: boolean) => (
+    <div className="dash-actions">
+      {it.actions.map((a, i) => (
+        <button
+          key={a}
+          className={`btn tiny ${i === 0 && primary ? "primary" : "ghost"} ${a === "hide" || a === "not_important" ? "quiet" : ""}`}
+          disabled={busy === it.id}
+          onClick={(e) => {
+            e.stopPropagation();
+            void act(it, a);
+          }}
+          aria-label={`${LABEL[a]}: ${it.title}`}
+        >
+          {LABEL[a]}
+        </button>
+      ))}
+    </div>
+  );
+
+  const next = d?.next;
+  const attention = d?.attention ?? [];
+  return (
+    <div className="dash">
+      <div className="dash-greeting">
+        {greeting}
+        <p className="dash-summary" role="status">
+          {!d ? (failed ? "Here's how your day is looking." : "Looking at your day…") : <>Here's how your day is looking. <span>{d.summary}</span></>}
+        </p>
+      </div>
+
+      {next && (
+        <section className={`dash-next ${next.urgent ? "urgent" : ""} ${leaving.has(next.id) ? "leaving" : ""}`} aria-label="Next up">
+          <p className="dash-next-eyebrow">
+            <Icon name="next" /> Next up · {next.tag}
+          </p>
+          <button className="dash-next-title" onClick={() => open(next)}>
+            {next.title}
+          </button>
+          {next.detail && <p className="dash-next-detail">{next.detail}</p>}
+          {buttons(next, true)}
+        </section>
+      )}
+
+      <div className="dash-tiles" role="group" aria-label="Your day">
+        {tile("tasks", "Tasks", ["for today", "for today"])}
+        {tile("schedule", "Schedule", ["meeting left", "meetings left"])}
+        {tile("reminders", "Reminders", ["today", "today"])}
+        {tile("commitments", "Commitments", ["open", "open"])}
+      </div>
+
+      {ask}
+
+      <section className="dash-card attention" aria-label="Needs your attention">
+        <div className="dash-card-head">
+          <span className="dash-icon">
+            <Icon name="attention" />
+          </span>
+          <span>
+            <h2 className="dash-title">Needs your attention</h2>
+            <p className="dash-sub">{!d ? "Checking…" : attention.length ? "Tasks, commitments and email, most important first" : d.next ? "Nothing else needs you right now." : "Nothing needs you right now."}</p>
+          </span>
+        </div>
+        {d && attention.length > 0 && (
+          <ul className="dash-list">
+            {attention.map((it) => (
+              <li key={it.id} className={`dash-row ${it.urgent ? "urgent" : ""} ${leaving.has(it.id) ? "leaving" : ""}`}>
+                <button className="dash-row-main" onClick={() => open(it)}>
+                  <span className={`dash-tag k-${it.kind} ${it.urgent ? "urgent" : ""}`}>{it.urgent && !/Overdue|Clash/.test(it.tag) ? `Urgent · ${it.tag}` : it.tag}</span>
+                  <span className="dash-row-title">{it.title}</span>
+                  {it.detail && <span className="dash-row-detail">{it.detail}</span>}
+                </button>
+                {buttons(it, false)}
+              </li>
+            ))}
+          </ul>
+        )}
+        {d && (d.more > 0 || d.unsorted > 0 || d.notes.length > 0) && (
+          <p className="tiny muted dash-foot">
+            {d.more > 0 && <>{d.more} more in your full briefing. </>}
+            {d.unsorted > 0 && <>{d.unsorted === 1 ? "1 recent email hasn't" : `${d.unsorted} recent emails haven't`} been reviewed yet, so I haven't judged {d.unsorted === 1 ? "it" : "them"}. </>}
+            {d.notes.join(" ")}
+          </p>
+        )}
+      </section>
+
+      {state.connected?.gmail && <AwayCard actions={actions} />}
+
+      {moving && (
+        <MoveSheet
+          title={moving.title}
+          choices={moving.kind === "task" ? ["today", "tomorrow", "next_week", "pick", "someday"] : ["today", "tomorrow", "next_week", "pick"]}
+          minDate={state.today}
+          note={moveNote(moving)}
+          onClose={() => setMoving(null)}
+          onPick={(c, date) => void doMove(moving, c, date)}
+        />
+      )}
+    </div>
+  );
+}
+
+const dayLabel = (d: string, state: AppState) => (d === state.today ? "today" : d === state.tomorrow.date ? "tomorrow" : new Date(`${d}T12:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }));
+
+/** Moving changes one date only, and says which. */
+function moveNote(it: Item): string {
+  const fmt = (x: string) => new Date(`${x}T12:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+  if (it.kind === "task") return it.dates?.deadline ? `Moves the day you'll work on it. The deadline (${fmt(it.dates.deadline)}) stays the same.` : "Moves the day you'll work on it.";
+  if (it.kind === "commitment") return it.dates?.direction === "theirs" ? "Changes when you expect it. Nothing is sent to anyone." : "Changes the date in Nikki only. If you agreed a new date, let them know.";
+  if (it.kind === "reminder") return `Keeps the time${it.dates?.time ? ` (${it.dates.time})` : ""}. Only this reminder moves.`;
+  return "";
+}

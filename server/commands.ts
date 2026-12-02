@@ -6,6 +6,7 @@ import { removeTaskFromPlan, rescheduleTask } from "./planOps.js";
 import { finishTask, reportSession, startTimer, stopTimer, type Viewer } from "./timer.js";
 import { addDays, isValidDate, isValidTime, localNow } from "./time.js";
 import { findDuplicate } from "./validate.js";
+import { actOnHome, lastHomeItems } from "./home.js";
 import { getProject, linkTask, setMilestoneStatus, setProjectStatus } from "./projects.js";
 import { cancelReminder, completeReminder, createReminder, dropAnchoredForTask, editReminder, reanchorForTask, snoozeReminder, type ReminderTime } from "./reminders.js";
 
@@ -80,7 +81,7 @@ export function setTaskFields(db: DB, id: string, body: TaskFieldPatch, ctx: Com
 // ---------- chat actions ----------
 
 export const ActionRequest = z.object({
-  type: z.enum(["start", "pause", "finish", "report_time", "set_priority", "set_optional", "set_deadline", "move_day", "reopen", "create_reminder", "edit_reminder", "complete_reminder", "cancel_reminder", "snooze_reminder", "pause_project", "resume_project", "complete_project", "archive_project", "complete_milestone", "reopen_milestone", "link_task"]),
+  type: z.enum(["start", "pause", "finish", "report_time", "set_priority", "set_optional", "set_deadline", "move_day", "reopen", "create_reminder", "edit_reminder", "complete_reminder", "cancel_reminder", "snooze_reminder", "pause_project", "resume_project", "complete_project", "archive_project", "complete_milestone", "reopen_milestone", "link_task", "home_clear"]),
   task_id: z.string().optional().default(""),
   reminder_id: z.string().optional().default(""),
   project_id: z.string().optional().default(""),
@@ -99,6 +100,9 @@ export const ActionRequest = z.object({
   flag: z.boolean().optional().default(false),
   force: z.boolean().optional().default(false),
   switch_mode: z.enum(["pause", "finish", ""]).optional().default(""),
+  /** home_clear: an item id from app_facts.home, and what you meant. */
+  home_item: z.string().optional().default(""),
+  mode: z.enum(["handled", "hide", "not_important", ""]).optional().default(""),
 });
 export type ActionRequest = z.infer<typeof ActionRequest>;
 
@@ -250,6 +254,17 @@ function runProjectAction(db: DB, a: ActionRequest): Receipt {
 
 export function runAction(db: DB, a: ActionRequest, ctx: CommandCtx): Receipt {
   if (a.type.endsWith("_reminder")) return runReminderAction(db, a, ctx);
+  if (a.type === "home_clear") {
+    // "I've checked the security alerts" (handled), "remove this from Home" (hide), "this isn't important".
+    const item = lastHomeItems().find((i) => i.id === a.home_item);
+    if (!item) return { ok: false, text: "I couldn't find that on Home any more." };
+    try {
+      const r = actOnHome(db, ctx.tz, item, a.mode === "hide" ? "hide" : a.mode === "not_important" ? "not_important" : "handled");
+      return { ok: true, text: r.text };
+    } catch (e) {
+      return { ok: false, text: e instanceof UserFacingError ? `Not done: ${e.message}` : "Not done." };
+    }
+  }
   if (a.type.endsWith("_project") || a.type.endsWith("_milestone") || a.type === "link_task") return runProjectAction(db, a);
   const task = getTask(db, a.task_id);
   if (!task) return { ok: false, text: "That task wasn't found." };

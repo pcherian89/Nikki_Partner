@@ -41,7 +41,7 @@ const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url")
 const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { "content-type": "application/json" } });
 const scope = `openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/drive.readonly`;
 const thread = (id: string, from: string, subject: string, date: string, snippet: string, labels: string[], count = 1, to = ME) => ({ id, viewUrl: `https://mail.google.com/mail/u/0/#all/${id}`, messageCount: count, messages: [{ id: `m-${id}`, sender: from, subject, date, snippet, plaintextBody: snippet, labelIds: labels, toRecipients: [to] }] });
-const threads = [
+const threads = process.env.PREVIEW_EMPTY ? [] : [
   thread("t-asha01", "Asha Rao <asha@venue.example>", "Venue contract for the 12 Dec event", "2026-12-01T02:10:00Z", "Could you confirm the headcount and sign by Thursday?", ["INBOX", "UNREAD", "IMPORTANT"]),
   thread("t-book01", "Avagama Bookings <bookings@avagama.example>", "Enquiry: group stay 18–20 Dec", "2026-11-30T15:00:00Z", "We'd like 6 rooms for a corporate retreat. Are they available?", ["INBOX", "UNREAD"]),
   thread("t-bank01", "Central Bank <no-reply@centralbank.example>", "Your November statement", "2026-11-30T09:00:00Z", "Your statement is ready.", ["INBOX"]),
@@ -52,8 +52,11 @@ const threads = [
   thread("t-neha01", "Neha Kurian <neha@council.example>", "Pilot data", "2026-12-01T02:40:00Z", "We'll share the athlete data by Friday 4 Dec. Also, I've moved our Thursday call to 3 PM.", ["INBOX", "UNREAD"]),
 ];
 // Live audit (2 Dec): a company's marketing with questions in the subject must never read as "needs your reply".
-threads.push(thread("t-uber01", "Uber <uber@uber.com>", "Night out? Family visit? All rides protected.", "2026-12-01T01:30:00Z", "Book a ride with safety features on every trip.", ["INBOX"]));
-const events: any[] = [
+// Home dashboard (2 Dec): two security alerts (one already marked as checked),.
+if (!process.env.PREVIEW_EMPTY) threads.push(thread("t-sec01", "Google <no-reply@accounts.google.com>", "Security alert: new sign-in on Mac", "2026-12-01T01:50:00Z", "A new sign-in to your Google Account on a Mac. If this was you, you don't need to do anything.", ["INBOX", "IMPORTANT"]));
+if (!process.env.PREVIEW_EMPTY) threads.push(thread("t-sec02", "Google <no-reply@accounts.google.com>", "Security alert: app access granted", "2026-12-01T02:20:00Z", "Nikki was granted access to your Google Account. If you did not grant access, check this activity.", ["INBOX", "IMPORTANT"]));
+if (!process.env.PREVIEW_EMPTY) threads.push(thread("t-uber01", "Uber <uber@uber.com>", "Night out? Family visit? All rides protected.", "2026-12-01T01:30:00Z", "Book a ride with safety features on every trip.", ["INBOX"]));
+const events: any[] = process.env.PREVIEW_EMPTY ? [] : [
   { id: "ev-review", summary: "Revivo product review", start: { dateTime: "2026-12-01T11:00:00+05:30" }, end: { dateTime: "2026-12-01T12:00:00+05:30" }, location: "Google Meet" },
   { id: "ev-board", summary: "Board call", start: { dateTime: "2026-12-01T15:00:00+05:30" }, end: { dateTime: "2026-12-01T16:00:00+05:30" }, location: "Zoom" },
 ];
@@ -182,6 +185,7 @@ setProvider({
         if (/6 rooms/.test(t)) return { n: Number(n), sort: "needs_reply", urgent: false, important: false, why: "A booking enquiry waiting for an answer", findings: [f({ kind: "request", what: "tell Avagama Bookings if 6 rooms are free 18–20 Dec", who: "Avagama Bookings", evidence: "Are they available?", when: "tomorrow" })] };
         if (/payment due/.test(t)) return { n: Number(n), sort: "action", urgent: false, important: true, why: "A card payment is due on 5 December", findings: [f({ kind: "action", what: "pay the HDFC credit card bill (Rs 12,400)", who: "HDFC Bank", due: "2026-12-05", dueFirm: true, evidence: "payment due date is 5 December", when: "this_week", remindAt: "2026-12-04T09:00" })] };
         if (/athlete data/.test(t)) return { n: Number(n), sort: "important", urgent: false, important: true, why: "The pilot data has a date now, and a meeting moved", findings: [f({ kind: "their_promise", what: "share the athlete data", who: "Neha Kurian", due: "2026-12-04", dueFirm: true, evidence: "We'll share the athlete data by Friday 4 Dec." }), f({ kind: "meeting_change", what: "Thursday call moved to 3 PM", who: "Neha Kurian", evidence: "I've moved our Thursday call to 3 PM." })] };
+        if (/new sign-in|access granted/.test(t)) return { n: Number(n), sort: "important", urgent: false, important: true, why: /sign-in/.test(t) ? "A new sign-in to your Google account" : "A new app was given access to your Google account", findings: [] };
         if (/updated deck/.test(t)) return { n: Number(n), sort: "waiting", urgent: false, important: false, why: "You shared the deck; waiting for Ravi", findings: [] };
         return { n: Number(n), sort: /statement/i.test(t) ? "important" : "fyi", urgent: false, important: false, why: "Routine", findings: [] };
       }) });
@@ -249,6 +253,8 @@ const s4: any = await api("POST", "/api/google/connect", { accountId: start.acco
 await api("GET", `/oauth/google/callback?code=x&state=${encodeURIComponent(new URL(s4.url).searchParams.get("state")!)}`);
 await api("POST", `/api/google/accounts/${start.accountId}/sync`, {});
 await api("POST", `/api/google/accounts/${start.accountId}/sending`, { on: true });
+// PREVIEW_EMPTY=1: a new day with nothing on it (empty Home).
+if (!process.env.PREVIEW_EMPTY) {
 createTask(db, { title: "Send sponsorship budget", type: "action", status: "open", deadline: "2026-12-01" } as any);
 keepDraft(db, { accountId: start.accountId, threadId: "t-asha01", to: "asha@venue.example", subject: "Re: Venue contract for the 12 Dec event", body: "Hi Asha,\n\nThanks for sending this. We'll be 40 people. I'll sign and return the contract by Wednesday.\n\nBest,\nPothen", replyToSender: "Asha Rao", replyToSubject: "Venue contract for the 12 Dec event", link: "https://mail.google.com/mail/u/0/#all/t-asha01" });
 // Release 2 examples: a weekday briefing, a follow-up, commitments both ways and a quiet-Sunday rule.
@@ -276,11 +282,19 @@ if (!process.env.PREVIEW_FRESH) {
   createTask(db, { title: "Draft the 2027 sponsorship plan", type: "action", status: "open", deadline: "2026-12-20" } as any);
   createTask(db, { title: "Venue insurance certificate", type: "action", status: "waiting" } as any);
   createTask(db, { title: "Podcast on grassroots sport analytics", type: "idea", status: "open" } as any);
+  // Home dashboard examples: a task on today with no deadline, one finished, a reminder Nikki set, and a checked security alert.
+  const today1 = createTask(db, { title: "Book the physio room for Saturday", type: "action", status: "open", plannedDate: "2026-12-01" } as any);
+  const { autoRemind } = await import("../server/autoRemind.js");
+  autoRemind(db, "Asia/Kolkata", { id: today1.id, title: today1.title, plannedDate: "2026-12-01", deadline: null });
+  createTask(db, { title: "Send the November invoice", type: "action", status: "done", plannedDate: "2026-12-01" } as any);
+  const { clearFromHome } = await import("../server/home.js");
+  clearFromHome(db, `email:${start.accountId}|t-sec01`, "handled", "1", "Google: new sign-in on Mac");
   createTask(db, { title: "Supplier: Kerala Sports Kits, GST 32ABCDE1234F1Z5, contact Anil (example)", type: "reference", status: "open" } as any);
 }
 applyProposal(db, { type: "commitment", direction: "mine", what: "send the revised sponsorship proposal", who: "Ravi", due: "2026-12-04", text: "", remind: { date: "2026-12-03", time: "16:00" } }, "Asia/Kolkata");
 const { createReminder } = await import("../server/reminders.js");
 createReminder(db, { title: "Call the physio about Saturday's session", when: { date: "2026-12-02", time: "10:00" } }, "Asia/Kolkata");
+}
 console.log(`Preview ready at ${base} (example data only). Data folder: ${tmp}`);
 process.on("SIGTERM", () => {
   server.close();
