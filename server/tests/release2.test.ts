@@ -42,9 +42,12 @@ test("an automated alert that needs doing is 'needs your action', never 'needs y
   assert.equal(crash?.bucket, "action");
   assert.equal(crash?.urgent, true);
   const google = ruleTriage(thread("Google <no-reply@accounts.google.com>", "no-reply@accounts.google.com", "Security alert", "Nikki was granted access"));
-  assert.equal(google?.bucket, "fyi");
+  assert.equal(google?.bucket, "important", "a security notice is important information, not routine");
   const bank = ruleTriage(thread("Bank <alerts@bank.example>", "alerts@bank.example", "Your statement is ready"));
-  assert.equal(bank?.bucket, "fyi");
+  assert.equal(bank?.bucket, "important");
+  // A company's marketing with a question in it is promotional, never "needs your reply" (live case, 2 Dec).
+  const uber = ruleTriage(thread("Uber <uber@uber.com>", "uber@uber.com", "Night out? Family visit? All rides protected."));
+  assert.equal(uber?.bucket, "noise");
   assert.equal(ruleTriage(thread("Asha Rao <asha@venue.example>", "asha@venue.example", "Venue contract")), null, "a person still goes to the AI");
 });
 

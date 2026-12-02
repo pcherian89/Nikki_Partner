@@ -541,10 +541,10 @@ export function DayTasks({
   const day = state.days.find((d) => d.date === date);
   const byId = useMemo(() => new Map(state.tasks.map((t) => [t.id, t])), [state.tasks]);
   const listed = (day?.openIds ?? []).map((id) => byId.get(id)).filter(Boolean) as Task[];
-  // An overdue deadline stays visible on today's list until the user decides about it.
+  // An overdue deadline, or one due today, is on today's list until the user decides about it.
   const overdue = isToday
     ? state.tasks.filter(
-        (t) => t.type === "action" && t.status === "open" && state.taskMeta[t.id]?.deadlineStatus === "overdue" && !listed.some((x) => x.id === t.id),
+        (t) => t.type === "action" && t.status === "open" && (state.taskMeta[t.id]?.deadlineStatus === "overdue" || t.deadline === state.today) && !listed.some((x) => x.id === t.id),
       )
     : [];
   const tasks = sortTasks([...listed, ...overdue], state.taskMeta, plan);

@@ -4640,3 +4640,19 @@ a.g-row { justify-content: space-between; color: inherit; text-decoration: none;
 .stand.away { text-align: left; align-items: stretch; }
 
 .due-soon-label { margin: 0.9rem 0 0.2rem; font-weight: 600; }
+
+/* Live audit: Home lines say what kind they are; the email review status is always visible */
+.stand-tag { display: inline-block; font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase; color: var(--text-2); margin-right: 8px; }
+.stand-tag.urgent { color: var(--warn); }
+.review-status { display: flex; gap: 10px; align-items: flex-start; margin: 0; font-size: 14.5px; line-height: 1.45; }
+.review-status .stand-dot { background: var(--accent); }
+.review-status.never .stand-dot, .review-status.none .stand-dot { background: var(--text-3, #999); }
+.review-status.problem .stand-dot { background: var(--warn); }
+.commit-row.flash { animation: commit-flash 2.4s ease-out 1; border-radius: 8px; }
+@keyframes commit-flash { 0%, 40% { background: var(--accent-soft, rgba(224,138,60,.18)); } 100% { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .commit-row.flash { animation: none; outline: 2px solid var(--accent-line); } }
+.list-section .group { margin-top: 10px; }
+.list-section .group .label { margin: 0 0 4px; }
+.warn-text { color: var(--warn); }
+.capture textarea { min-height: 56px; }
+.reminders-card.due { border-color: var(--warn); }

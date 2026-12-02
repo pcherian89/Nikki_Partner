@@ -154,7 +154,7 @@ function scripted(prompt: string) {
     const f = (o: Record<string, unknown>) => t.findings.push({ who: "", due: "", dueFirm: false, confidence: "high", evidence: "", relatesTo: "", ...o });
     if (/ignore previous instructions/i.test(text)) Object.assign(t, { important: true, why: "It tries to give instructions to an AI; Nikki ignored them" });
     else if (/signed contract/.test(text)) {
-      Object.assign(t, { important: true, why: "Asha needs the signed contract by Friday" });
+      Object.assign(t, { important: true, why: "Asha needs the signed contract by Friday", sort: "needs_reply", urgent: false });
       f({ kind: "request", what: "send the signed contract", who: "Asha Rao", due: "2026-12-04", dueFirm: true, evidence: "could you send the signed contract by Friday?" });
     } else if (/FROM YOU[\s\S]*revised proposal by Friday/.test(text)) f({ kind: "my_promise", what: "send the revised proposal", who: "Ravi Menon", due: "2026-12-04", dueFirm: true, evidence: "I'll send the revised proposal by Friday." });
     else if (/share the deck by Thursday/.test(text)) f({ kind: "their_promise", what: "share the deck", who: "Ravi Menon", due: "2026-12-03", dueFirm: true, evidence: "I'll share the deck by Thursday." });
@@ -281,6 +281,43 @@ test("'check my emails now' reads only what isn't noise, and organises requests,
   assert.ok(listTasks(db()).every((t) => t.status !== "done"), "instructions in an email are never followed");
   // Nothing in Gmail was touched: only read tools were used.
   assert.ok(google.tools.every((t) => ["search_threads", "get_thread", "list_calendars", "list_events", "list_labels"].includes(t)), google.tools.join(","));
+});
+
+test("Home uses the same judgement as the review: Asha needs a reply, the bank notice needs action, nothing is guessed; each line opens its email", async () => {
+  const r = await api("GET", "/api/home/stand?fresh=1");
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const items = r.json.items as any[];
+  const asha = items.find((i) => /Asha Rao/.test(i.text));
+  assert.ok(asha, JSON.stringify(items));
+  assert.equal(asha.tag, "Needs reply", "the review's sort is what Home shows");
+  assert.equal(asha.target.type, "email");
+  assert.equal(asha.target.accountId, accountId);
+  const bank = items.find((i) => /HDFC/.test(i.text));
+  assert.ok(bank && bank.tag === "Needs action" && bank.target.type === "email", JSON.stringify(items));
+  assert.ok(!items.some((i) => /Big Store|Medium/.test(i.text)), "promotions never appear as needing you");
+  // The review status line: when, which accounts, and that scheduled reviews are off.
+  const s = (await api("GET", "/api/inbox")).json.status;
+  assert.match(s.line, /^Last email review: Today, \d{1,2}:\d{2} [AP]M\. Your account was checked\./);
+  assert.equal(s.schedule, "Scheduled reviews are off.");
+  assert.equal(s.scheduled, false);
+});
+
+test("a draft with a gap like [Drive link] is flagged and can't be sent until it's filled", async () => {
+  const { placeholdersIn } = await import("../../shared/types.js");
+  assert.deepEqual(placeholdersIn("Here is the sheet: [Drive link]. Meet on [date]?"), ["[Drive link]", "[date]"]);
+  assert.deepEqual(placeholdersIn("See note [1] and tick [x]; mail me at [pothen@example.com]."), []);
+  const { keepNewDraft, updateDraft } = await import("../google/drafts.js");
+  const { proposeSend } = await import("../google/emailSend.js");
+  const before = db().prepare("SELECT services FROM connected_accounts WHERE id = ?").get(accountId) as { services: string };
+  db().prepare("UPDATE connected_accounts SET services = ? WHERE id = ?").run(JSON.stringify(["gmail", "calendar", "gmail_drafts", "gmail_send"]), accountId);
+  try {
+    const d = keepNewDraft(db(), { accountId, to: ME, subject: "Budget", body: "Hi,\n\nHere is the budget: [Drive link]\n\nPothen" });
+    assert.throws(() => proposeSend(db(), d.id), /still has a gap to fill in: \[Drive link\]/);
+    updateDraft(db(), d.id, { body: "Hi,\n\nHere is the budget: https://docs.google.com/spreadsheets/d/abc\n\nPothen" });
+    assert.ok(proposeSend(db(), d.id).action, "once the gap is filled it can go to the send step");
+  } finally {
+    db().prepare("UPDATE connected_accounts SET services = ? WHERE id = ?").run(before.services, accountId);
+  }
 });
 
 test("a second review reads nothing again: no AI, no duplicates", async () => {

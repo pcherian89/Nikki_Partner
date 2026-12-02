@@ -8,7 +8,7 @@ import { ProposalCard } from "./ProposalCard";
 import { ActualTime, doneTodayTasks, MorningCheckIn, WrapUpPanel } from "./DayRhythm";
 import { DayBar } from "./DayBar";
 import { EarlierToday } from "./History";
-import { ReminderSheet, ReminderStrip } from "./Reminders";
+import { RemindersCard } from "./Reminders";
 import { TodayHero } from "./Hero";
 import { AddTask, CarryLine, ContextBanner, DayTasks, FocusCard, useTimerControls } from "./TaskList";
 import { isWeekProposal, Week } from "./Week";
@@ -194,7 +194,6 @@ function TodayBody({ state, actions, busy }: { state: AppState; actions: AppActi
   const complete = useCompletion(state, actions);
   const plan = state.plan;
   const [dayMenu, setDayMenu] = useState(false);
-  const [addingReminder, setAddingReminder] = useState(false);
   const openReplan = () => {
     setReplanOpen(true);
     setWrapOpen(false);
@@ -218,13 +217,11 @@ function TodayBody({ state, actions, busy }: { state: AppState; actions: AppActi
             <button className="icon-btn head-more" aria-label="Day options" onClick={() => setDayMenu(true)} disabled={busy}>
               ⋯
             </button>
-            {addingReminder && <ReminderSheet state={state} actions={actions} onClose={() => setAddingReminder(false)} />}
             {dayMenu && (
               <ActionSheet
                 title="Today"
                 onClose={() => setDayMenu(false)}
                 items={[
-                  { label: "Add a reminder…", run: () => setAddingReminder(true) },
                   {
                     label: "Weekly review",
                     run: () => {
@@ -261,7 +258,6 @@ function TodayBody({ state, actions, busy }: { state: AppState; actions: AppActi
 
       {replanOpen && plan && <ReplanForm plan={plan} state={state} actions={actions} onClose={() => setReplanOpen(false)} busy={busy} />}
 
-      <ReminderStrip state={state} actions={actions} date={state.today} />
       <FocusCard state={state} actions={actions} timers={timers} />
       {quiet && <ContextBanner state={state} actions={actions} timers={timers} onWrap={dayOver ? openWrap : undefined} />}
 
@@ -317,28 +313,22 @@ function TodayBody({ state, actions, busy }: { state: AppState; actions: AppActi
       )}
       {timers.sheets}
 
-      <EarlierToday state={state} actions={actions} />
       <Meetings state={state} actions={actions} date={state.today} meetings={state.meetings} label="today" />
-      {state.workspace !== "demo" && <CommitmentsCard actions={actions} tasks={state.tasks} />}
+      <RemindersCard state={state} actions={actions} date={state.today} />
+      {state.workspace !== "demo" && <CommitmentsCard actions={actions} tasks={state.tasks} day={{ date: state.today, isToday: true, word: "today" }} />}
+      <EarlierToday state={state} actions={actions} />
       <Completed state={state} plan={plan} onToggle={complete} actions={actions} />
     </>
   );
 }
 
-/** The row under a day's task list: optional planning, and adding a reminder. */
-function DayActions({ state, actions, date, offer }: { state: AppState; actions: AppActions; date: string; offer: React.ReactNode }) {
-  const [adding, setAdding] = useState(false);
-  const isToday = date === state.today;
-  // Today: the next full hour; another day: 9:00 AM.
-  const nextHour = `${String(Math.min(23, Math.floor(toMin(state.now) / 60) + 1)).padStart(2, "0")}:00`;
+/** The row under a day's task list: the optional planning offer (reminders have their own section). */
+function DayActions({ offer }: { state: AppState; actions: AppActions; date: string; offer: React.ReactNode }) {
+  if (!offer) return null;
   return (
     <div className="row gap wrap plan-offer">
       {offer}
-      <button className="btn" onClick={() => setAdding(true)}>
-        🔔 Reminder
-      </button>
-      {offer ? <span className="muted small">Both optional. You can start any task without a plan.</span> : null}
-      {adding && <ReminderSheet state={state} actions={actions} defaultDate={date} defaultTime={isToday ? nextHour : "09:00"} onClose={() => setAdding(false)} />}
+      <span className="muted small">Optional. You can start any task without a plan.</span>
     </div>
   );
 }
@@ -372,7 +362,6 @@ function TomorrowBody({ state, actions, busy }: { state: AppState; actions: AppA
         </div>
       )}
       {proposal && <ProposalCard state={state} proposal={proposal} actions={actions} onShowPlan={() => window.scrollTo({ top: 0, behavior: "smooth" })} />}
-      <ReminderStrip state={state} actions={actions} date={t.date} />
       <DayTasks state={state} actions={actions} date={t.date} plan={t.plan} onToggle={complete} timers={timers} empty="Nothing assigned to tomorrow yet. Add a task below." />
       {t.plan && (
         <details className="card">
@@ -395,6 +384,8 @@ function TomorrowBody({ state, actions, busy }: { state: AppState; actions: AppA
       />
       {timers.sheets}
       <Meetings state={state} actions={actions} date={t.date} meetings={t.meetings} label="tomorrow" />
+      <RemindersCard state={state} actions={actions} date={t.date} />
+      {state.workspace !== "demo" && <CommitmentsCard actions={actions} tasks={state.tasks} day={{ date: t.date, isToday: false, word: "tomorrow" }} />}
     </>
   );
 }
@@ -604,14 +595,14 @@ function Meetings({
   return (
     <div className="card meetings">
       <div className="row between center-y">
-        <h3 className="h3">Fixed times</h3>
+        <h3 className="h3">Schedule</h3>
         {!adding && (
           <button className="btn small ghost" onClick={() => { setAdding(true); setEditId(null); setForm({ title: "", start: "", end: "" }); }}>
             + Add
           </button>
         )}
       </div>
-      {meetings.length === 0 && !adding && <p className="muted small">No meetings or appointments today. Calendar events appear here; you can also add one.</p>}
+      {meetings.length === 0 && !adding && <p className="muted small">No meetings or appointments {label}.</p>}
       <ul className="plain-list">
         {meetings.map((m) => (
           <li key={m.id} className="row between center-y">

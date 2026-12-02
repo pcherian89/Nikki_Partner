@@ -51,14 +51,18 @@ export function Welcome({ state, actions, sendError }: { state: AppState; action
       </div>
 
       <div className="welcome-input card">
-        <label htmlFor="dump" className="sr-only">
-          What's on your mind?
+        <label htmlFor="dump" className={returning ? "eyebrow" : "sr-only"}>
+          Ask Nikki
         </label>
         <textarea
           id="dump"
           ref={ref}
-          rows={4}
-          placeholder="e.g. I have about 5 hours today and a call at 2. I need to finish the proposal, follow up with two clients, and I keep thinking about a podcast idea…"
+          rows={returning ? 3 : 4}
+          placeholder={
+            returning
+              ? "Ask anything or tell me what to do. For example: “What needs my attention today?”, “Remind me to call the supplier tomorrow”, “Ravi promised to send the revised budget by Friday”, or “Plan my day”."
+              : "e.g. I have about 5 hours today and a call at 2. I need to finish the proposal, follow up with two clients, and I keep thinking about a podcast idea…"
+          }
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
@@ -73,11 +77,16 @@ export function Welcome({ state, actions, sendError }: { state: AppState; action
                 Try an example
               </button>
             )}
+            {returning && !liveOff && (
+              <button className="btn small ghost" onClick={() => submit("Plan my day")}>
+                Plan my day
+              </button>
+            )}
           </div>
           <div className="row gap center-y">
           {!liveOff && <MicButton onText={(t) => setText((cur) => (cur ? `${cur.trimEnd()} ${t}` : t))} />}
           <button className="btn primary" onClick={() => submit()} disabled={!text.trim() || liveOff}>
-            Plan my day
+            {returning ? "Ask Nikki" : "Plan my day"}
           </button>
           </div>
         </div>

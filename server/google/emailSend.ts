@@ -1,3 +1,4 @@
+import { placeholdersIn, placeholderWarning } from "../../shared/types.js";
 import { z } from "zod";
 import { clockIso, type DB } from "../db.js";
 import { UserFacingError } from "../errors.js";
@@ -73,6 +74,8 @@ export function proposeSend(db: DB, draftId: string): { action: Action; summary:
   const bcc = plainAddresses(d.bcc);
   if (!to.length) throw new UserFacingError("Add who it's to first.", 400, "no_recipient");
   if (!d.body.trim()) throw new UserFacingError("The draft is empty.", 400, "empty_draft");
+  const gaps = placeholdersIn(`${d.subject ?? ""}\n${d.body}`);
+  if (gaps.length) throw new UserFacingError(placeholderWarning(gaps), 409, "draft_incomplete");
   if (to.length + cc.length + bcc.length > MAX_RECIPIENTS) throw new UserFacingError(`Nikki sends to at most ${MAX_RECIPIENTS} people at once.`, 400, "too_many");
   const bad = [...to, ...cc, ...bcc].find((x) => !email.safeParse(x).success);
   if (bad) throw new UserFacingError(`“${bad}” isn't a complete email address.`, 400, "bad_address");
@@ -165,6 +168,7 @@ async function execute(db: DB, p: EmailSend, ctx: { actionId: string }) {
   if (!d) throw new DefiniteFailure("The draft was deleted, so nothing was sent.");
   if (d.status === "done") throw new DefiniteFailure("This draft is already marked as sent, so it wasn't sent again.");
   if (draftHash(d) !== p.draftHash || d.account_id !== p.accountId) throw new DefiniteFailure("The draft changed after you approved it, so nothing was sent. Check it and tap Send again.");
+  if (placeholdersIn(`${d.subject ?? ""}\n${d.body}`).length) throw new DefiniteFailure(`${placeholderWarning(placeholdersIn(`${d.subject ?? ""}\n${d.body}`))} Nothing was sent.`);
   const since = (db.prepare("SELECT created_at FROM actions WHERE id = ?").get(ctx.actionId) as { created_at: string } | undefined)?.created_at ?? clockIso();
   // Never twice: if this email is already in Sent (an earlier try that did go through), it isn't sent again.
   const already = await findSent(db, acc, p, since).catch(() => null);
