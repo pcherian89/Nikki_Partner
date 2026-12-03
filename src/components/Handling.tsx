@@ -192,8 +192,8 @@ export function AwayCard({ actions }: { actions: AppActions }) {
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.4L12 15l-1.8-4.6L5.5 9l4.7-1.4z" /><path d="M18 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" /></svg>
         </span>
         <span>
-          <h2 className="dash-title">While you were away</h2>
-          <p className="dash-sub">{s.last ? s.last.summary : "What Nikki found and organised from your email"}</p>
+          <h2 className="dash-title">What Nikki found in your email</h2>
+          <p className="dash-sub">{s.last ? s.last.summary : "What Nikki read since you last looked, and where she put each thing."}</p>
         </span>
       </div>
       {!fresh.length && st?.state !== "never" && <p className="small muted">Nothing new from your email needs organising.</p>}

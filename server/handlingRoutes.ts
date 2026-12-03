@@ -89,17 +89,17 @@ handlingRouter.get("/api/home", h(async (req, res) => {
   res.json(await homeDashboard(db(), tz(), { fresh: req.query.fresh === "1" }));
 }));
 handlingRouter.post("/api/home/act", h(async (req, res) => {
-  const b = parse(z.object({ id: z.string().min(1).max(200), action: z.enum(["handled", "hide", "done", "received", "not_important"]) }), req.body);
+  const b = parse(z.object({ id: z.string().min(1).max(200), action: z.enum(["handled", "hide", "done", "received", "not_important", "task", "later"]), date: z.string().max(10).nullable().optional() }), req.body);
   let item = lastHomeItems().find((i) => i.id === b.id);
   if (!item) {
     await homeDashboard(db(), tz());
     item = lastHomeItems().find((i) => i.id === b.id);
   }
-  const r = actOnHome(db(), tz(), item ?? { id: b.id }, b.action);
+  const r = actOnHome(db(), tz(), item ?? { id: b.id }, b.action, b.date ?? null);
   res.json({ ...r, home: await homeDashboard(db(), tz()) });
 }));
 handlingRouter.post("/api/home/undo", h(async (req, res) => {
-  const b = parse(z.object({ kind: z.enum(["restore", "reopen_task", "reopen_commitment"]), id: z.string().min(1).max(200) }), req.body);
+  const b = parse(z.object({ kind: z.enum(["restore", "reopen_task", "reopen_commitment", "remove_task"]), id: z.string().min(1).max(420) }), req.body);
   undoHome(db(), tz(), b);
   res.json({ home: await homeDashboard(db(), tz()) });
 }));
