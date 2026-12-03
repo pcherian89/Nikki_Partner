@@ -367,7 +367,6 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
   const allOpen = data.commitments.filter((c: Any) => c.status === "open" && (c.direction === "theirs" || !c.taskId));
   // Today also lists promises with no date yet, so none is ever out of sight.
   const open = day ? allOpen.filter((c: Any) => (c.due ? (day.isToday ? c.due <= day.date : c.due === day.date) : day.isToday)) : allOpen;
-  const elsewhere = allOpen.length - open.length;
   // People and obligations: who you owe, and who owes you. A promise that has a task says so (one responsibility):
   // keeping the promise finishes its task, and finishing the task keeps the promise when the task is the promise itself.
   const mine = open.filter((c: Any) => c.direction === "mine");
@@ -459,11 +458,6 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
             if (date) void call("PATCH", `/api/commitments/${c.id}`, { due: date });
           }}
         />
-      )}
-      {day && elsewhere > 0 && (
-        <button className="link small" onClick={() => actions.setView("everything")}>
-          {elsewhere} more on later dates, in Everything
-        </button>
       )}
       {adding && (
         <form
