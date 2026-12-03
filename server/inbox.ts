@@ -1,6 +1,6 @@
 import { clockIso, createTask, getProfile, getSetting, getTask, newId, setSetting, updateTask, type DB } from "./db.js";
 import { UserFacingError } from "./errors.js";
-import { addDays, localNow, weekdayOf } from "./time.js";
+import { addDays, currentInstant, localNow, weekdayOf } from "./time.js";
 import { logActivity } from "./system/activity.js";
 import { addCommitment, getCommitment, linkCommitmentToTask, listCommitments, setCommitmentStatus, type Commitment } from "./commitments.js";
 import { accountName, listGoogleAccounts, usableAccounts } from "./google/accounts.js";
@@ -723,7 +723,7 @@ export function ignoreSender(db: DB, sender: string) {
 
 /** What the reviews set aside, newest first, with the reason: so nothing is silently lost. */
 export function filteredRecently(db: DB, days = 2) {
-  return db.prepare("SELECT account_id AS accountId, thread_id AS threadId, reason, sender, sender_email AS senderEmail, subject, at FROM inbox_seen WHERE result = 'filtered' AND at >= ? ORDER BY at DESC LIMIT 40").all(new Date(Date.now() - days * 864e5).toISOString()) as { accountId: string; threadId: string; reason: string; sender: string; senderEmail: string | null; subject: string; at: string }[];
+  return db.prepare("SELECT account_id AS accountId, thread_id AS threadId, reason, sender, sender_email AS senderEmail, subject, at FROM inbox_seen WHERE result = 'filtered' AND at >= ? ORDER BY at DESC LIMIT 40").all(new Date(currentInstant().getTime() - days * 864e5).toISOString()) as { accountId: string; threadId: string; reason: string; sender: string; senderEmail: string | null; subject: string; at: string }[];
 }
 
 /** For "while you were away": what reviews organised since a moment, and the last review's state. */

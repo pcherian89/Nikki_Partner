@@ -29,6 +29,11 @@ type Item = {
 type Tile = { count: number; line: string; alert: boolean };
 type Dashboard = { summary: string; next: Item | null; tiles: { tasks: Tile; schedule: Tile; reminders: Tile; commitments: Tile }; attention: Item[]; done?: { kind: "task" | "reminder" | "commitment"; title: string; at: string }[]; more: number; unsorted: number; notes: string[]; gmail: number };
 
+/** Where each item comes from, said first, so you always know what it is: a task, an email, your calendar… */
+const SOURCE: Record<Item["kind"], string> = { task: "Task", email: "Email", commitment: "Task", meeting: "Calendar", reminder: "Reminder", drafts: "Email draft", approvals: "Approval" };
+const sourceOf = (it: Item) => (it.kind === "commitment" && it.dates?.direction === "theirs" ? "Waiting for" : SOURCE[it.kind]);
+const tagLine = (it: Item) => [sourceOf(it), it.urgent && !/Overdue|Clash|Late/.test(it.tag) ? "Urgent" : "", it.tag].filter((x, i, a) => x && a.indexOf(x) === i).join(" · ");
+
 const LABEL: Record<Action, string> = { done: "Done", move: "Move", handled: "Handled", hide: "Remove from Home", open: "Open", prepare: "Prepare me", not_important: "Not important", received: "Received", task: "Add to tasks", later: "Later" };
 
 const Icon = ({ name }: { name: "tasks" | "schedule" | "reminders" | "commitments" | "attention" | "next" }) => {
@@ -234,7 +239,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
       {next && (
         <section className={`dash-next ${next.urgent ? "urgent" : ""} ${leaving.has(next.id) ? "leaving" : ""}`} aria-label="Next up">
           <p className="dash-next-eyebrow">
-            <Icon name="next" /> Do this next · {next.tag}
+            <Icon name="next" /> Do this next · {tagLine(next)}
           </p>
           <button className="dash-next-title" onClick={() => open(next)}>
             {next.title}
@@ -260,7 +265,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
           </span>
           <span>
             <h2 className="dash-title">Also waiting on you</h2>
-            <p className="dash-sub">{!d ? "Checking…" : attention.length ? "Everything else waiting on you, most urgent first." : d.next ? "Nothing else is waiting on you." : "Nothing is waiting on you."}</p>
+            <p className="dash-sub">{!d ? "Checking…" : attention.length ? "From your tasks, calendar and email, and what others owe you. Most urgent first." : d.next ? "Nothing else is waiting on you." : "Nothing is waiting on you."}</p>
           </span>
         </div>
         {d && attention.length > 0 && (
@@ -268,7 +273,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
             {attention.map((it) => (
               <li key={it.id} className={`dash-row ${it.urgent ? "urgent" : ""} ${leaving.has(it.id) ? "leaving" : ""}`}>
                 <button className="dash-row-main" onClick={() => open(it)}>
-                  <span className={`dash-tag k-${it.kind} ${it.urgent ? "urgent" : ""}`}>{it.urgent && !/Overdue|Clash/.test(it.tag) ? `Urgent · ${it.tag}` : it.tag}</span>
+                  <span className={`dash-tag k-${it.kind} ${it.urgent ? "urgent" : ""}`}>{tagLine(it)}</span>
                   <span className="dash-row-title">{it.title}</span>
                   {it.detail && <span className="dash-row-detail">{it.detail}</span>}
                 </button>
@@ -294,7 +299,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
             </span>
             <span>
               <h2 className="dash-title">Done today</h2>
-              <p className="dash-sub">{d.done!.length === 1 ? "1 thing" : `${d.done!.length} things`} you finished today.</p>
+              <p className="dash-sub">{d.done!.length === 1 ? "1 thing" : `${d.done!.length} things`} you finished today: tasks, reminders and things you received.</p>
             </span>
           </div>
           <ul className="done-list">

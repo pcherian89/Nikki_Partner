@@ -222,7 +222,7 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
     items.push({
       id,
       kind: "commitment",
-      tag: c.direction === "mine" ? (late ? "Overdue" : "Due today") : "Waiting for",
+      tag: c.direction === "mine" ? (late ? "Overdue" : "Due today") : late ? "Late" : "Expected today",
       title: c.direction === "mine" ? cap(`${clip(c.what, 80)} for ${c.who || "someone"}`) : `${c.who || "Someone"}: ${clip(c.what, 80)}`,
       detail: c.direction === "mine" ? `You promised it ${late ? `for ${dayWord(c.due, today)}` : "for today"}` : late ? `They said ${dayWord(c.due, today)}; not received yet` : "Expected today",
       urgent: late && c.direction === "mine",
@@ -280,7 +280,7 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
 
   // Waiting on you inside Nikki.
   const drafts = listDrafts(db).filter((d) => d.status === "draft").length;
-  if (drafts && !stillCleared(off, "drafts", String(drafts))) items.push({ id: "drafts", kind: "drafts", tag: "Drafts", title: `${plural(drafts, "email draft")} not sent yet`, detail: "", urgent: false, actions: ["open", "later"], target: { type: "drafts" }, score: 20, sig: String(drafts) });
+  if (drafts && !stillCleared(off, "drafts", String(drafts))) items.push({ id: "drafts", kind: "drafts", tag: "Not sent", title: `${plural(drafts, "email draft")} not sent yet`, detail: "", urgent: false, actions: ["open", "later"], target: { type: "drafts" }, score: 20, sig: String(drafts) });
   const approvals = (db.prepare("SELECT COUNT(*) AS n FROM actions WHERE status = 'pending'").get() as { n: number }).n;
   if (approvals && !stillCleared(off, "approvals", String(approvals))) items.push({ id: "approvals", kind: "approvals", tag: "Needs your yes", title: `${plural(approvals, "action")} waiting for your approval`, detail: "", urgent: false, actions: ["open"], target: { type: "approvals" }, score: 58 });
 
@@ -293,7 +293,7 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
   for (const r of rems.filter((r) => r.status === "due")) {
     const id = `reminder:${r.id}`;
     if (stillCleared(off, id, r.remind_at)) continue;
-    items.push({ id, kind: "reminder", tag: "Reminder", title: r.title, detail: `Was ${fmtT(r.remind_at)}`, urgent: false, actions: ["done", "move"], target: { type: "reminders" }, score: 68, dates: { at: dayOf(r.remind_at), time: timeOf(r.remind_at) }, sig: r.remind_at });
+    items.push({ id, kind: "reminder", tag: "Due now", title: r.title, detail: `Was ${fmtT(r.remind_at)}`, urgent: false, actions: ["done", "move"], target: { type: "reminders" }, score: 68, dates: { at: dayOf(r.remind_at), time: timeOf(r.remind_at) }, sig: r.remind_at });
   }
 
   // The schedule.
