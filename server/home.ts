@@ -1,4 +1,4 @@
-import { clockIso, getSetting, setSetting, getTask, type DB } from "./db.js";
+import { clockIso, createTask, deleteTask, getSetting, setSetting, getTask, type DB } from "./db.js";
 import { UserFacingError } from "./errors.js";
 import { addDays, localNow } from "./time.js";
 import { eventsBetween } from "./google/calendarSync.js";
@@ -8,7 +8,8 @@ import { listDrafts } from "./google/drafts.js";
 import { getCommitment, openCommitments, setCommitmentStatus, type Commitment } from "./commitments.js";
 import { emailFacts } from "./briefing.js";
 import { onHomeChange } from "./homeEvents.js";
-import { alignPlannedReminders } from "./autoRemind.js";
+import { alignPlannedReminders, alignTaskReminders } from "./autoRemind.js";
+import { cancelForDeletedTask } from "./reminders.js";
 import { promisesAsTasksOnce } from "./handling.js";
 import { setTaskFields } from "./commands.js";
 import type { EmailSummary } from "./google/gmail.js";
@@ -24,7 +25,7 @@ import type { EmailSummary } from "./google/gmail.js";
  * - Nothing outside Nikki is changed: Gmail is never marked, moved or archived.
  */
 
-export type HomeAction = "done" | "move" | "handled" | "hide" | "open" | "prepare" | "not_important" | "received";
+export type HomeAction = "done" | "move" | "handled" | "hide" | "open" | "prepare" | "not_important" | "received" | "task" | "later";
 export type HomeItem = {
   /** "task:<id>", "email:<account>|<thread>", "commitment:<id>", "meeting:<id>", "reminder:<id>", "drafts", "approvals". */
   id: string;
@@ -84,14 +85,20 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 type ClearedRow = { item: string; mode: string; sig: string };
 const cleared = (db: DB) => new Map((db.prepare("SELECT item, mode, sig FROM home_cleared").all() as ClearedRow[]).map((r) => [r.item, r]));
 
-/** Still cleared? An email comes back with a new message; a task or commitment when its dates change. */
+/** The day Home is built for: "Later" items come back on their day. */
+let clearToday = "";
+/**
+ * Still cleared? An email comes back with a new message; a task or commitment when its dates change; anything you
+ * put off with "Later" on the day you chose.
+ */
 function stillCleared(map: Map<string, ClearedRow>, id: string, sig: string, email = false): boolean {
   const r = map.get(id);
   if (!r) return false;
+  if (r.mode.startsWith("later:") && clearToday && r.mode.slice(6) <= clearToday) return false;
   return email ? Number(sig) <= Number(r.sig) : r.sig === sig;
 }
 
-export function clearFromHome(db: DB, id: string, mode: "handled" | "hidden" | "not_important", sig: string, label: string) {
+export function clearFromHome(db: DB, id: string, mode: string, sig: string, label: string) {
   db.prepare("INSERT OR REPLACE INTO home_cleared (item, mode, sig, label, created_at) VALUES (?, ?, ?, ?, ?)").run(id, mode, sig, label.slice(0, 200), clockIso());
 }
 export function restoreToHome(db: DB, id: string) {
@@ -136,6 +143,7 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
   }
   const now = localNow(tz);
   const today = now.date;
+  clearToday = today;
   const off = cleared(db);
   const items: HomeItem[] = [];
   const notes: string[] = [];
@@ -174,7 +182,7 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
       title: t.title,
       detail: [isOverdue ? `Was due ${dayWord(t.deadline!, today)}` : isDue && t.deadline_time ? `Due by ${h12(t.deadline_time)}` : "", taskRem.get(t.id) ?? "", mail ? "From email" : ""].filter(Boolean).join(" · "),
       urgent: isOverdue,
-      actions: ["done", "move", "hide"],
+      actions: ["done", "move"],
       target: { type: "task", id: t.id },
       link: mail?.link ?? null,
       score: isOverdue ? 90 : isDue ? 70 : decision ? 55 : 45,
@@ -197,7 +205,7 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
         title: c.direction === "mine" ? (c.taskId ? open.find((t) => t.id === c.taskId)?.title : null) ?? cap(`${clip(c.what, 80)} for ${c.who || "someone"}`) : `${c.who || "Someone"}: ${clip(c.what, 80)}`,
         detail: c.direction === "mine" ? `You promised this to ${c.who || "someone"} with no date. When is it due?` : "When do you expect it?",
         urgent: false,
-        actions: ["move", "hide"],
+        actions: ["move", "later"],
         target: { type: "commitment", id: c.id },
         link: c.link,
         score: 30,
@@ -218,7 +226,7 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
       title: c.direction === "mine" ? cap(`${clip(c.what, 80)} for ${c.who || "someone"}`) : `${c.who || "Someone"}: ${clip(c.what, 80)}`,
       detail: c.direction === "mine" ? `You promised it ${late ? `for ${dayWord(c.due, today)}` : "for today"}` : late ? `They said ${dayWord(c.due, today)}; not received yet` : "Expected today",
       urgent: late && c.direction === "mine",
-      actions: c.direction === "mine" ? ["done", "move", "hide"] : ["received", "move", "hide"],
+      actions: c.direction === "mine" ? ["done", "move"] : ["received", "move"],
       target: { type: "commitment", id: c.id },
       link: c.link,
       score: c.direction === "mine" ? (late ? 85 : 65) : late ? 50 : 35,
@@ -262,9 +270,9 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
           });
         }
       };
-      add(e.needs, "Needs reply", 62, ["handled", "hide", "not_important"]);
-      add(e.todo, "Needs action", 60, ["handled", "hide", "not_important"]);
-      add(e.important, "Important", 40, ["handled", "hide", "not_important"]);
+      add(e.needs, "Needs reply", 62, ["task", "handled", "later", "not_important"]);
+      add(e.todo, "Needs action", 60, ["task", "handled", "later", "not_important"]);
+      add(e.important, "Important", 40, ["task", "handled", "later", "not_important"]);
     } catch (err) {
       notes.push(`Couldn't check email just now (${(err as Error).message.slice(0, 80)}).`);
     }
@@ -272,7 +280,7 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
 
   // Waiting on you inside Nikki.
   const drafts = listDrafts(db).filter((d) => d.status === "draft").length;
-  if (drafts && !stillCleared(off, "drafts", String(drafts))) items.push({ id: "drafts", kind: "drafts", tag: "Drafts", title: `${plural(drafts, "email draft")} not sent yet`, detail: "", urgent: false, actions: ["open", "hide"], target: { type: "drafts" }, score: 20, sig: String(drafts) });
+  if (drafts && !stillCleared(off, "drafts", String(drafts))) items.push({ id: "drafts", kind: "drafts", tag: "Drafts", title: `${plural(drafts, "email draft")} not sent yet`, detail: "", urgent: false, actions: ["open", "later"], target: { type: "drafts" }, score: 20, sig: String(drafts) });
   const approvals = (db.prepare("SELECT COUNT(*) AS n FROM actions WHERE status = 'pending'").get() as { n: number }).n;
   if (approvals && !stillCleared(off, "approvals", String(approvals))) items.push({ id: "approvals", kind: "approvals", tag: "Needs your yes", title: `${plural(approvals, "action")} waiting for your approval`, detail: "", urgent: false, actions: ["open"], target: { type: "approvals" }, score: 58 });
 
@@ -395,7 +403,8 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
  * "received": something you were waiting for arrived; "not_important": off Home, and after three from the same
  * sender Nikki offers to ignore them (never on her own).
  */
-export function actOnHome(db: DB, tz: string, item: Pick<HomeItem, "id"> & Partial<HomeItem>, action: "handled" | "hide" | "done" | "received" | "not_important"): { text: string; undo?: { kind: "restore" | "reopen_task" | "reopen_commitment"; id: string }; offer?: { sender: string; count: number } } {
+export type HomeUndo = { kind: "restore" | "reopen_task" | "reopen_commitment" | "remove_task"; id: string };
+export function actOnHome(db: DB, tz: string, item: Pick<HomeItem, "id"> & Partial<HomeItem>, action: "handled" | "hide" | "done" | "received" | "not_important" | "task" | "later", date?: string | null): { text: string; undo?: HomeUndo; offer?: { sender: string; count: number } } {
   const id = item.id;
   const [kind, ref = ""] = id.includes(":") ? [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)] : [id, ""];
   const label = item.title || id;
@@ -411,6 +420,24 @@ export function actOnHome(db: DB, tz: string, item: Pick<HomeItem, "id"> & Parti
     if (kind === "drafts") return String(listDrafts(db).filter((d) => d.status === "draft").length);
     return "";
   };
+  const today = localNow(tz).date;
+  const dayText = (d: string) => (d === today ? "today" : d === addDays(today, 1) ? "tomorrow" : dayWord(d, today));
+  if (action === "later") {
+    // Off Home until the day you pick (sooner if a new email arrives in that conversation). Nothing else changes.
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date <= today) throw new UserFacingError("Pick a day after today.", 400, "invalid");
+    clearFromHome(db, id, `later:${date}`, sigNow(), label);
+    return { text: `I'll show it again ${dayText(date)}: ${clip(label, 60)}.${kind === "email" ? " Nothing changed in Gmail." : ""}`, undo: { kind: "restore", id } };
+  }
+  if (action === "task") {
+    // An email becomes a task on the day you pick (or with no day). The email leaves Home: the task stands for it.
+    if (kind !== "email") throw new UserFacingError("That can't be made into a task.", 400, "invalid");
+    if (date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < today)) throw new UserFacingError("Pick today or a later day.", 400, "invalid");
+    const title = clip(item.tag === "Needs reply" ? `Reply to ${label}` : label, 160);
+    const t = createTask(db, { title, type: "action", status: "open", plannedDate: date ?? null, notes: item.link ? `From email: ${item.link}` : "From email.", source: "nikki" } as never);
+    alignTaskReminders(db, tz, t.id);
+    clearFromHome(db, id, "task", sigNow(), label);
+    return { text: `Added to your tasks${date ? ` for ${dayText(date)}` : " (no day yet)"}: ${clip(title, 60)}. Nothing changed in Gmail.`, undo: { kind: "remove_task", id: `${t.id}|${id}` } };
+  }
   if (action === "handled" || action === "hide" || action === "not_important") {
     clearFromHome(db, id, action === "hide" ? "hidden" : action, sigNow(), label);
     let offer: { sender: string; count: number } | undefined;
@@ -447,8 +474,14 @@ export function actOnHome(db: DB, tz: string, item: Pick<HomeItem, "id"> & Parti
   throw new UserFacingError("That can't be done for this item.", 400, "invalid");
 }
 
-export function undoHome(db: DB, tz: string, u: { kind: "restore" | "reopen_task" | "reopen_commitment"; id: string }) {
+export function undoHome(db: DB, tz: string, u: HomeUndo) {
   if (u.kind === "restore") restoreToHome(db, u.id);
+  else if (u.kind === "remove_task") {
+    const [taskId, itemId] = [u.id.slice(0, u.id.indexOf("|")), u.id.slice(u.id.indexOf("|") + 1)];
+    deleteTask(db, taskId);
+    cancelForDeletedTask(db, taskId);
+    restoreToHome(db, itemId);
+  }
   else if (u.kind === "reopen_task") setTaskFields(db, u.id, { status: "open" }, { tz, viewer: { clientId: null, prevSeenAt: null } });
   else setCommitmentStatus(db, u.id, "open");
 }

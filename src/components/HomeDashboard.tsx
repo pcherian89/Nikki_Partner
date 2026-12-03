@@ -13,7 +13,7 @@ import { useMoveTask } from "./Today";
  * Built by the server from Nikki's own records and the stored email judgement (no AI on opening).
  */
 
-type Action = "done" | "move" | "handled" | "hide" | "open" | "prepare" | "not_important" | "received";
+type Action = "done" | "move" | "handled" | "hide" | "open" | "prepare" | "not_important" | "received" | "task" | "later";
 type Item = {
   id: string;
   kind: "task" | "email" | "commitment" | "meeting" | "reminder" | "drafts" | "approvals";
@@ -29,7 +29,7 @@ type Item = {
 type Tile = { count: number; line: string; alert: boolean };
 type Dashboard = { summary: string; next: Item | null; tiles: { tasks: Tile; schedule: Tile; reminders: Tile; commitments: Tile }; attention: Item[]; done?: { kind: "task" | "reminder" | "commitment"; title: string; at: string }[]; more: number; unsorted: number; notes: string[]; gmail: number };
 
-const LABEL: Record<Action, string> = { done: "Done", move: "Move", handled: "Handled", hide: "Remove from Home", open: "Open", prepare: "Prepare me", not_important: "Not important", received: "Received" };
+const LABEL: Record<Action, string> = { done: "Done", move: "Move", handled: "Handled", hide: "Remove from Home", open: "Open", prepare: "Prepare me", not_important: "Not important", received: "Received", task: "Add to tasks", later: "Later" };
 
 const Icon = ({ name }: { name: "tasks" | "schedule" | "reminders" | "commitments" | "attention" | "next" }) => {
   const p = { fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
@@ -76,6 +76,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
   const [leaving, setLeaving] = useState<Set<string>>(new Set());
   const [moving, setMoving] = useState<Item | null>(null);
   const [showAllDone, setShowAllDone] = useState(false);
+  const [picking, setPicking] = useState<{ it: Item; mode: "task" | "later" } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   const load = useCallback(async (fresh = false) => {
@@ -120,9 +121,11 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
     actions.setView("today");
   };
 
-  const act = async (it: Item, a: Action) => {
+  const act = async (it: Item, a: Action, date?: string | null) => {
     if (a === "open") return open(it);
     if (a === "move") return setMoving(it);
+    // "Make a task" and "Later" ask for a day first.
+    if ((a === "task" || a === "later") && date === undefined) return setPicking({ it, mode: a });
     if (a === "prepare") {
       actions.openChat();
       return void actions.send(`Prepare me for ${it.title}`);
@@ -131,10 +134,10 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
     setBusy(it.id);
     setLeaving((s) => new Set(s).add(it.id));
     try {
-      const r = await api<{ text: string; undo?: { kind: string; id: string }; offer?: { sender: string }; home: Dashboard }>("POST", "/api/home/act", { id: it.id, action: a });
+      const r = await api<{ text: string; undo?: { kind: string; id: string }; offer?: { sender: string }; home: Dashboard }>("POST", "/api/home/act", { id: it.id, action: a, date: date ?? null });
       await new Promise((res) => setTimeout(res, 180));
       setD(r.home);
-      if (a === "done" || a === "received") void actions.mutate("GET", "/api/state");
+      if (a === "done" || a === "received" || a === "task") void actions.mutate("GET", "/api/state");
       const undo = r.undo;
       actions.toast({
         text: r.offer ? `${r.text} You've marked several from ${r.offer.sender} as not important: say “ignore ${r.offer.sender}” if you never want them.` : r.text,
@@ -231,7 +234,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
       {next && (
         <section className={`dash-next ${next.urgent ? "urgent" : ""} ${leaving.has(next.id) ? "leaving" : ""}`} aria-label="Next up">
           <p className="dash-next-eyebrow">
-            <Icon name="next" /> Next up · {next.tag}
+            <Icon name="next" /> Do this next · {next.tag}
           </p>
           <button className="dash-next-title" onClick={() => open(next)}>
             {next.title}
@@ -256,8 +259,8 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
             <Icon name="attention" />
           </span>
           <span>
-            <h2 className="dash-title">Needs your attention</h2>
-            <p className="dash-sub">{!d ? "Checking…" : attention.length ? "Tasks, what you're waiting for, and email. Most important first." : d.next ? "Nothing else needs you right now." : "Nothing needs you right now."}</p>
+            <h2 className="dash-title">Also waiting on you</h2>
+            <p className="dash-sub">{!d ? "Checking…" : attention.length ? "Everything else waiting on you, most urgent first." : d.next ? "Nothing else is waiting on you." : "Nothing is waiting on you."}</p>
           </span>
         </div>
         {d && attention.length > 0 && (
@@ -291,7 +294,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
             </span>
             <span>
               <h2 className="dash-title">Done today</h2>
-              <p className="dash-sub">{d.done!.length === 1 ? "1 thing finished" : `${d.done!.length} things finished`} today.</p>
+              <p className="dash-sub">{d.done!.length === 1 ? "1 thing" : `${d.done!.length} things`} you finished today.</p>
             </span>
           </div>
           <ul className="done-list">
@@ -313,6 +316,20 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
 
       {state.connected?.gmail && <AwayCard actions={actions} />}
 
+      {picking && (
+        <MoveSheet
+          title={picking.it.title}
+          choices={picking.mode === "task" ? ["today", "tomorrow", "next_week", "pick", "someday"] : ["tomorrow", "next_week", "pick"]}
+          minDate={picking.mode === "task" ? state.today : state.tomorrow.date}
+          note={picking.mode === "task" ? "Which day will you do it? It goes on your tasks, and the email leaves Home. Nothing changes in Gmail." : "When should it come back to Home? It comes back sooner if a new email arrives in that conversation."}
+          onClose={() => setPicking(null)}
+          onPick={(c, date) => {
+            const p = picking;
+            setPicking(null);
+            void act(p.it, p.mode, c === "someday" ? null : pickDay(c, date) ?? null);
+          }}
+        />
+      )}
       {moving && (
         <MoveSheet
           title={moving.title}

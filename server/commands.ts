@@ -105,7 +105,7 @@ export const ActionRequest = z.object({
   switch_mode: z.enum(["pause", "finish", ""]).optional().default(""),
   /** home_clear: an item id from app_facts.home, and what you meant. */
   home_item: z.string().optional().default(""),
-  mode: z.enum(["handled", "hide", "not_important", ""]).optional().default(""),
+  mode: z.enum(["handled", "hide", "not_important", "later", ""]).optional().default(""),
 });
 export type ActionRequest = z.infer<typeof ActionRequest>;
 
@@ -262,7 +262,7 @@ export function runAction(db: DB, a: ActionRequest, ctx: CommandCtx): Receipt {
     const item = lastHomeItems().find((i) => i.id === a.home_item);
     if (!item) return { ok: false, text: "I couldn't find that on Home any more." };
     try {
-      const r = actOnHome(db, ctx.tz, item, a.mode === "hide" ? "hide" : a.mode === "not_important" ? "not_important" : "handled");
+      const r = actOnHome(db, ctx.tz, item, a.mode === "hide" ? "hide" : a.mode === "not_important" ? "not_important" : a.mode === "later" ? "later" : "handled", a.mode === "later" ? a.date : null);
       return { ok: true, text: r.text };
     } catch (e) {
       return { ok: false, text: e instanceof UserFacingError ? `Not done: ${e.message}` : "Not done." };

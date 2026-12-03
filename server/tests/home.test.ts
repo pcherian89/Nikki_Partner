@@ -154,7 +154,7 @@ test("a promise with no date is never out of sight: after a few days Home asks f
   d = await homeDashboard(db(), TZ, { fresh: true });
   const it = [d.next, ...d.attention].find((i) => i?.id === `commitment:${c.id}`);
   assert.equal(it?.tag, "No date yet");
-  assert.deepEqual(it?.actions, ["move", "hide"]);
+  assert.deepEqual(it?.actions, ["move", "later"]);
 });
 
 test("promises you made are tasks for someone; the Waiting for tile counts only what others owe you", async () => {
@@ -171,4 +171,31 @@ test("promises you made are tasks for someone; the Waiting for tile counts only 
   const d = await homeDashboard(db(), TZ, { fresh: true });
   assert.equal(d.tiles.commitments.count, 1);
   assert.equal(d.tiles.commitments.line, "1 late");
+});
+
+test("Later puts an item off Home until the day you pick; it comes back on that day", async () => {
+  const c = addCommitment(db(), { direction: "theirs", what: "the signed contract", who: "the venue", due: "2026-11-30" });
+  const id = `commitment:${c.id}`;
+  let d = await homeDashboard(db(), TZ, { fresh: true });
+  assert.ok([d.next, ...d.attention].some((i) => i?.id === id));
+  assert.throws(() => actOnHome(db(), TZ, { id }, "later", "2026-12-01"), /after today/);
+  actOnHome(db(), TZ, { id }, "later", "2026-12-03");
+  d = await homeDashboard(db(), TZ, { fresh: true });
+  assert.ok(![d.next, ...d.attention].some((i) => i?.id === id), "gone until then");
+  at("2026-12-03T03:30:00Z");
+  d = await homeDashboard(db(), TZ, { fresh: true });
+  assert.ok([d.next, ...d.attention].some((i) => i?.id === id), "back on the day");
+});
+
+test("Add to tasks turns an email on Home into a task on the day you pick; Undo removes the task and brings the email back", async () => {
+  const id = "email:acct|thread-1";
+  const r = actOnHome(db(), TZ, { id, title: "Asha: confirm the headcount", tag: "Needs reply", link: "https://mail.example/x", sig: "1" }, "task", "2026-12-02");
+  const t = db().prepare("SELECT * FROM tasks WHERE title = ?").get("Reply to Asha: confirm the headcount") as any;
+  assert.equal(t.planned_date, "2026-12-02");
+  assert.equal(reminders(t.id)[0].source, "nikki", "a task for tomorrow gets Nikki's reminder");
+  assert.equal((db().prepare("SELECT mode FROM home_cleared WHERE item = ?").get(id) as any).mode, "task");
+  undoHome(db(), TZ, r.undo!);
+  assert.equal(getTask(db(), t.id), null);
+  assert.equal(reminders(t.id).length, 0);
+  assert.equal(db().prepare("SELECT 1 FROM home_cleared WHERE item = ?").get(id), undefined);
 });
