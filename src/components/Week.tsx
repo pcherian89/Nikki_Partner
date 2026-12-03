@@ -50,7 +50,7 @@ export function Week({ state, actions, onOpenDay, busy }: { state: AppState; act
   // Commitments both ways, on the day they're due (overdue ones on today), like Today and Tomorrow.
   const { data: handling } = useHandling();
   const commitsOn = (d: string, first: boolean) =>
-    ((handling?.commitments ?? []) as { id: string; status: string; due: string | null; direction: string; who: string; what: string }[]).filter((c) => c.status === "open" && c.due && (c.due === d || (first && c.due < d)));
+    ((handling?.commitments ?? []) as { id: string; status: string; due: string | null; direction: string; who: string; what: string }[]).filter((c) => c.status === "open" && c.direction !== "mine" && c.due && (c.due === d || (first && c.due < d)));
   const move = useMoveTask(state, actions, complete);
 
   return (
@@ -141,8 +141,8 @@ export function Week({ state, actions, onOpenDay, busy }: { state: AppState; act
                   <div key={`c-${c.id}`} className="week-item commitment">
                     <span className="agenda-dot" aria-hidden />
                     <span>
-                      {c.direction === "mine" ? `You promised ${c.who || "someone"}: ${c.what}` : `${c.who || "Someone"} owes you: ${c.what}`}{" "}
-                      <span className={`tag ${c.due! < state.today ? "warn" : "subtle"}`}>{c.due! < state.today ? "Overdue" : "Commitment"}</span>
+                      {`${c.who || "Someone"} owes you: ${c.what}`}{" "}
+                      <span className={`tag ${c.due! < state.today ? "warn" : "subtle"}`}>{c.due! < state.today ? "Overdue" : "Waiting for"}</span>
                     </span>
                   </div>
                 ))}

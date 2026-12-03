@@ -7,7 +7,7 @@ import { ActionSheet, MoveSheet, nextMonday } from "./MoveSheet";
 import { FormSheet } from "./TaskList";
 import { NotificationChoices } from "./Safety";
 
-const addDays = (date: string, n: number) => {
+export const addDays = (date: string, n: number) => {
   const d = new Date(`${date}T12:00:00Z`);
   d.setUTCDate(d.getUTCDate() + n);
   return d.toISOString().slice(0, 10);
@@ -121,9 +121,6 @@ export function RemindersCard({ state, actions, date }: { state: AppState; actio
   const isToday = date === state.today;
   const word = isToday ? "today" : date === state.tomorrow.date ? "tomorrow" : "on this day";
   const todays = state.reminders.filter((r) => (isToday ? r.status === "due" || (r.status === "pending" && r.localDate <= date) : r.status === "pending" && r.localDate === date));
-  // On Today, the reminders of the coming week are listed too (folded), so you can see what Nikki will remind you about.
-  const weekEnd = addDays(state.today, 6);
-  const coming = isToday ? state.reminders.filter((r) => r.status === "pending" && r.localDate > date && r.localDate <= weekEnd) : [];
   const due = todays.filter((r) => r.status === "due");
   const call = (url: string, body?: unknown) => actions.mutate("POST", url, body);
   const nextHour = `${String(Math.min(23, Math.floor(toMin(state.now) / 60) + 1)).padStart(2, "0")}:00`;
@@ -169,14 +166,6 @@ export function RemindersCard({ state, actions, date }: { state: AppState; actio
         </button>
       </div>
       {todays.length ? <ul className="plain-list reminder-list">{todays.map(row)}</ul> : <p className="muted small">No reminders scheduled {word}.</p>}
-      {coming.length > 0 && (
-        <>
-          <button className="link small" aria-expanded={open} onClick={() => setOpen(!open)}>
-            {open ? "Hide" : "Show"} the rest of this week ({coming.length})
-          </button>
-          {open && <ul className="plain-list reminder-list">{coming.map(row)}</ul>}
-        </>
-      )}
       {menu && (
         <ActionSheet
           title={menu.title}
