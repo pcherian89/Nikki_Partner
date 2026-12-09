@@ -89,6 +89,8 @@ export interface Profile {
   workEnd: string;
   timezone: string;
   preferences: string;
+  /** A short summary of who you are, your areas and your rules. Read by chat, email reviews and briefings. */
+  aboutMe: string;
   updatedAt: string | null;
 }
 
@@ -102,6 +104,7 @@ export const CONTEXT_FIELDS = [
   "workEnd",
   "timezone",
   "preferences",
+  "aboutMe",
 ] as const;
 export type ContextField = (typeof CONTEXT_FIELDS)[number];
 
