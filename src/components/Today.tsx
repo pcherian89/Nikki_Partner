@@ -9,6 +9,8 @@ import { ActualTime, doneTodayTasks, MorningCheckIn, WrapUpPanel } from "./DayRh
 import { DayBar } from "./DayBar";
 import { EarlierToday } from "./History";
 import { RemindersCard, addDays } from "./Reminders";
+import { setAreaFilter, syncItemAreas, useAreaFilter } from "../areaFilter";
+import { AREAS } from "../../shared/areas";
 import { TodayHero } from "./Hero";
 import { AddTask, CarryLine, ContextBanner, DayTasks, FocusCard, useTimerControls } from "./TaskList";
 import { isWeekProposal, Week } from "./Week";
@@ -120,6 +122,7 @@ export function Today({ state, actions, busy }: { state: AppState; actions: AppA
   // Progress is the whole day's list (assigned and scheduled tasks), not only the scheduled ones.
   const d0 = state.days[0];
   const doneCount = d0 ? { done: d0.doneCount, total: d0.doneCount + d0.openIds.length } : null;
+  syncItemAreas(state.itemAreas);
   return (
     <div className="today">
       <div className="day-switch-row">
@@ -138,6 +141,7 @@ export function Today({ state, actions, busy }: { state: AppState; actions: AppA
           </button>
         </div>
       </div>
+      {day !== "week" && <AreaChips state={state} />}
       {day === "today" ? (
         <TodayBody state={state} actions={actions} busy={busy} onWeek={() => setDay("week")} />
       ) : day === "tomorrow" ? (
@@ -779,5 +783,24 @@ function LaterThisWeek({ state, onWeek }: { state: AppState; onWeek: () => void 
         </button>
       </div>
     </section>
+  );
+}
+
+/** Focus Today on one area. Shown once you've put something in an area; "All" is the default. Meetings aren't sorted by area, so they always show. */
+function AreaChips({ state }: { state: AppState }) {
+  const focus = useAreaFilter();
+  if (!Object.keys(state.itemAreas ?? {}).length) return null;
+  const chip = (id: string | null, label: string) => (
+    <button key={id ?? "all"} className={`area-chip ${focus.area === id ? "on" : ""}`} aria-pressed={focus.area === id} onClick={() => setAreaFilter(id)}>
+      {label}
+    </button>
+  );
+  return (
+    <div className="area-chips" role="group" aria-label="Focus on an area">
+      {chip(null, "All areas")}
+      {AREAS.map((a) => chip(a.id, a.short))}
+      {chip("none", "No area yet")}
+      {focus.area && <span className="muted tiny area-chips-note">Showing {focus.area === "none" ? "items with no area" : AREAS.find((a) => a.id === focus.area)?.name}. Meetings always show.</span>}
+    </div>
   );
 }

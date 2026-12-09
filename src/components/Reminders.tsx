@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useAreaFilter } from "../areaFilter";
 import type { AppState, Reminder, Task } from "../../shared/types";
 import { api, ApiError } from "../api";
 import type { AppActions } from "../App";
@@ -120,7 +121,8 @@ export function RemindersCard({ state, actions, date }: { state: AppState; actio
   const [moving, setMoving] = useState<Reminder | null>(null);
   const isToday = date === state.today;
   const word = isToday ? "today" : date === state.tomorrow.date ? "tomorrow" : "on this day";
-  const todays = state.reminders.filter((r) => (isToday ? r.status === "due" || (r.status === "pending" && r.localDate <= date) : r.status === "pending" && r.localDate === date));
+  const focus = useAreaFilter();
+  const todays = state.reminders.filter((r) => focus.show([r.taskId ? `task:${r.taskId}` : `reminder:${r.id}`]) && (isToday ? r.status === "due" || (r.status === "pending" && r.localDate <= date) : r.status === "pending" && r.localDate === date));
   const due = todays.filter((r) => r.status === "due");
   const call = (url: string, body?: unknown) => actions.mutate("POST", url, body);
   const nextHour = `${String(Math.min(23, Math.floor(toMin(state.now) / 60) + 1)).padStart(2, "0")}:00`;

@@ -6,16 +6,9 @@ import { openCommitments } from "./commitments.js";
  * yet"). Nothing is guessed from keywords: you set an area with one tap, and Nikki remembers it. A task made from an
  * email starts in that email's area, and later email from the same sender starts there too.
  */
-export const AREAS = [
-  { id: "sutherland", name: "Sutherland", short: "Sutherland" },
-  { id: "srtsu", name: "LiveInSports / SRTSU", short: "SRTSU" },
-  { id: "revivo", name: "Revivo", short: "Revivo" },
-  { id: "avagama", name: "Avagama", short: "Avagama" },
-  { id: "fitness", name: "Fitness coaching", short: "Fitness" },
-  { id: "personal", name: "Personal", short: "Personal" },
-] as const;
-export type AreaId = (typeof AREAS)[number]["id"];
-export const isArea = (x: string | null | undefined): x is AreaId => !!x && AREAS.some((a) => a.id === x);
+import { AREAS, isArea, type AreaId } from "../shared/areas.js";
+export { AREAS, isArea };
+export type { AreaId };
 
 const ITEMS = "item_areas";
 const SENDERS = "sender_areas";
@@ -51,6 +44,21 @@ export function setItemArea(db: DB, id: string, area: string | null, sender?: st
     else delete s[sender.toLowerCase()];
     setSetting(db, SENDERS, JSON.stringify(s));
   }
+}
+
+/** The AI's guess for an email thread (account|thread). Shown as "Suggested: Revivo"; it counts only once you confirm. */
+const SUGGESTED = "suggested_areas";
+export function rememberSuggestedArea(db: DB, key: string, area: string) {
+  if (!isArea(area)) return;
+  const map = read(db, SUGGESTED);
+  map[key] = area;
+  const keys = Object.keys(map);
+  for (const k of keys.slice(0, Math.max(0, keys.length - 400))) delete map[k];
+  setSetting(db, SUGGESTED, JSON.stringify(map));
+}
+export function suggestedArea(db: DB, id: string, map = read(db, SUGGESTED)): AreaId | null {
+  const a = id.startsWith("email:") ? map[id.slice(6)] : null;
+  return isArea(a) ? a : null;
 }
 
 export interface AreaSummary {

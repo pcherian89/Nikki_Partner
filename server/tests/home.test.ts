@@ -262,3 +262,16 @@ test("areas: you set an area with one tap; counts follow it; a task made from an
   setItemArea(db(), `task:${a.id}`, null);
   assert.equal(areaOf(db(), `task:${a.id}`), null);
 });
+
+test("areas: an AI suggestion is only a suggestion until you confirm it, and Today's state carries the areas", async () => {
+  const { rememberSuggestedArea, suggestedArea, setItemArea, areaOf, itemAreas } = await import("../areas.js");
+  const id = "email:acc9|thrS";
+  rememberSuggestedArea(db(), "acc9|thrS", "avagama");
+  assert.equal(suggestedArea(db(), id), "avagama");
+  assert.equal(areaOf(db(), id), null, "a suggestion is not an area");
+  assert.equal(itemAreas(db())[id], undefined, "a suggestion never shows in the area filter");
+  rememberSuggestedArea(db(), "acc9|thrS", "not-an-area");
+  assert.equal(suggestedArea(db(), id), "avagama", "an unknown area is ignored");
+  setItemArea(db(), id, "avagama");
+  assert.equal(itemAreas(db())[id], "avagama", "confirmed items reach the state");
+});

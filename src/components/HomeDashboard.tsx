@@ -26,6 +26,7 @@ type Item = {
   target?: { type: string; id?: string; accountId?: string; threadId?: string };
   link?: string | null;
   area?: string | null;
+  suggestedArea?: string | null;
   sender?: string | null;
   dates?: { planned?: string | null; deadline?: string | null; due?: string | null; at?: string | null; time?: string | null; direction?: "mine" | "theirs" };
 };
@@ -224,6 +225,18 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
       {it.kind === "email" && (
         <button className="btn tiny ghost quiet" onClick={(e) => { e.stopPropagation(); setPickArea(it); }} aria-label={`Area: ${it.title}`}>
           {it.area ? d?.areas.find((x) => x.id === it.area)?.short ?? "Area" : "Area"}
+        </button>
+      )}
+      {it.kind === "email" && !it.area && it.suggestedArea && (
+        <button
+          className="btn tiny ghost suggest"
+          onClick={(e) => {
+            e.stopPropagation();
+            void api("POST", "/api/areas/assign", { id: it.id, area: it.suggestedArea, sender: it.sender ?? null }).then(() => load());
+          }}
+          aria-label={`Confirm area ${d?.areas.find((x) => x.id === it.suggestedArea)?.name}: ${it.title}`}
+        >
+          Suggested: {d?.areas.find((x) => x.id === it.suggestedArea)?.short} ✓
         </button>
       )}
       {it.actions.map((a, i) => (

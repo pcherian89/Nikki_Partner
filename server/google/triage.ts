@@ -1,5 +1,6 @@
 import { clockIso, getProfile, type DB } from "../db.js";
 import { aboutMeBlock } from "../contextMemory.js";
+import { AREAS, isArea, rememberSuggestedArea } from "../areas.js";
 import { UserFacingError } from "../errors.js";
 import type { EmailSummary } from "./gmail.js";
 import { ask } from "./understand.js";
@@ -28,6 +29,8 @@ export interface Triage {
   byAi: boolean;
   /** Not sorted by the AI or a clear rule yet: shown as "not sorted yet", never as needing a reply. */
   unsorted?: boolean;
+  /** The AI's suggestion of which of your areas it belongs to, only when clear. A suggestion, never a decision. */
+  area?: string;
 }
 
 /** One set of words for the six kinds, used on Home, in briefings, in chat and on the Email page. */
@@ -126,6 +129,7 @@ export async function triageThreads(db: DB, threads: EmailSummary[], o: { today:
         const r = sorted[i];
         if (!r) return;
         map.set(id(t), r);
+        if (r.area) rememberSuggestedArea(db, `${t.accountId}|${t.threadId}`, r.area);
         put.run(keyOf(t), t.accountId, t.threadId, r.bucket, r.urgent ? 1 : 0, r.reason, 1, clockIso());
       });
     } catch (e) {
@@ -149,7 +153,8 @@ For each numbered email return one item, in the same order, with:
 - "n": its number;
 - "bucket": "needs_reply" (a real person expects an answer or decision from ${name}), "action" (${name} needs to do something, such as fix, pay, sign or renew, but not to reply), "important" (no action needed but ${name} should know: money, security, official, travel or legal matters, or news from a sender ${name} marked important), "waiting" (${name} is waiting for someone else to act), "fyi" (routine, worth a glance at most), or "noise" (promotions, marketing, newsletters, automated notices of no consequence);
 - "urgent": true only if it has a deadline within 2 days, is explicitly urgent, or is a money, security or legal matter that needs prompt attention;
-- "reason": at most 10 plain words saying why (for example "Asha asks you to confirm Thursday's venue").
+- "reason": at most 10 plain words saying why (for example "Asha asks you to confirm Thursday's venue");
+- "area": which of ${name}'s areas it belongs to, one of ${AREAS.map((a) => `"${a.id}" (${a.name})`).join(", ")}, but ONLY when the sender, subject or preview clearly shows it. Otherwise "" . Never guess; an empty "area" is a good answer.
 Judge only from the sender, subject and preview. Choose needs_reply only if a person (not a company's marketing or a machine) addresses a question or request to ${name}; a question in a marketing subject ("Night out?") is marketing. A sender marked ★ is one ${name} said is important.`;
   const schema = {
     type: "object",
@@ -161,8 +166,8 @@ Judge only from the sender, subject and preview. Choose needs_reply only if a pe
         items: {
           type: "object",
           additionalProperties: false,
-          required: ["n", "bucket", "urgent", "reason"],
-          properties: { n: { type: "integer" }, bucket: { type: "string", enum: [...BUCKETS] }, urgent: { type: "boolean" }, reason: { type: "string" } },
+          required: ["n", "bucket", "urgent", "reason", "area"],
+          properties: { n: { type: "integer" }, bucket: { type: "string", enum: [...BUCKETS] }, urgent: { type: "boolean" }, reason: { type: "string" }, area: { type: "string", enum: ["", ...AREAS.map((a) => a.id)] } },
         },
       },
     },
@@ -176,7 +181,8 @@ Judge only from the sender, subject and preview. Choose needs_reply only if a pe
     const bucket = (it as any)?.bucket;
     if (!Number.isInteger(n) || n < 1 || n > threads.length || !(BUCKETS as readonly string[]).includes(bucket)) continue;
     const reason = typeof (it as any).reason === "string" ? (it as any).reason.replace(/\s+/g, " ").trim().slice(0, 100) : "";
-    out[n - 1] = { bucket, urgent: (it as any).urgent === true, reason, byAi: true };
+    const area = isArea((it as any).area) ? ((it as any).area as string) : undefined;
+    out[n - 1] = { bucket, urgent: (it as any).urgent === true, reason, byAi: true, ...(area ? { area } : {}) };
   }
   return out;
 }

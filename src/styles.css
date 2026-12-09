@@ -4823,3 +4823,9 @@ a.g-row { justify-content: space-between; color: inherit; text-decoration: none;
 .area-view .dash-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 @media (max-width: 640px) { .world-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 body.area-open .nikki-figure { display: none; }
+
+/* Today: focus on one area */
+.area-chips { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 4px 0 12px; }
+.area-chip { min-height: 36px; padding: 6px 13px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--text-2); font-size: 13px; font-weight: 600; cursor: pointer; }
+.area-chip.on { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-ink); }
+.area-chips-note { flex-basis: 100%; }

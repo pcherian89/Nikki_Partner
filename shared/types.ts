@@ -376,6 +376,8 @@ export interface AppState {
   reminders: Reminder[];
   notifications: NotificationStatus;
   taskMeta: Record<string, TaskMeta>;
+  /** Which of your areas each item belongs to, by id ("task:<id>", "commitment:<id>", "reminder:<id>", "email:…"). */
+  itemAreas: Record<string, string>;
   /** One responsibility (final release): what is attached to a task: your promise, and the email it came from. */
   taskLinks?: Record<string, TaskLinks>;
   /** Today and the next six days, computed once for Today, Tomorrow and Week. */

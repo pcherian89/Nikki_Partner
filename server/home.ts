@@ -8,7 +8,7 @@ import { listDrafts } from "./google/drafts.js";
 import { getCommitment, openCommitments, setCommitmentStatus, type Commitment } from "./commitments.js";
 import { emailFacts } from "./briefing.js";
 import { addPreference, listPreferences, normalisePrefValue, removePreference } from "./google/preferences.js";
-import { AreaSummary, areaOf, areaSummaries, itemAreas, setItemArea } from "./areas.js";
+import { AreaSummary, areaOf, areaSummaries, itemAreas, setItemArea, suggestedArea } from "./areas.js";
 import { onHomeChange } from "./homeEvents.js";
 import { alignPlannedReminders, alignTaskReminders } from "./autoRemind.js";
 import { cancelForDeletedTask } from "./reminders.js";
@@ -51,6 +51,8 @@ export type HomeItem = {
   sender?: string | null;
   /** Which of your areas it belongs to, if you set one (an email: or the one you gave that sender). */
   area?: string | null;
+  /** The AI's guess for an email with no area yet; counts only once you confirm it. */
+  suggestedArea?: string | null;
 };
 
 export interface Dashboard {
@@ -382,7 +384,10 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
       : "Nothing urgent. Your day is clear.";
   lastItems = [...(next ? [next] : []), ...attention];
   const amap = itemAreas(db);
-  for (const i of lastItems) i.area = areaOf(db, i.id, i.sender, amap);
+  for (const i of lastItems) {
+    i.area = areaOf(db, i.id, i.sender, amap);
+    if (!i.area && i.kind === "email") i.suggestedArea = suggestedArea(db, i.id);
+  }
   const sums = areaSummaries(db, tz, today, lastItems.filter((i) => i.kind === "email"));
   return {
     items: lastItems,
