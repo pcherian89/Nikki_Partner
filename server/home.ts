@@ -7,6 +7,8 @@ import { senderName } from "./google/chat.js";
 import { listDrafts } from "./google/drafts.js";
 import { getCommitment, openCommitments, setCommitmentStatus, type Commitment } from "./commitments.js";
 import { emailFacts } from "./briefing.js";
+import { addPreference, listPreferences, normalisePrefValue, removePreference } from "./google/preferences.js";
+import { AreaSummary, areaOf, areaSummaries, itemAreas, setItemArea } from "./areas.js";
 import { onHomeChange } from "./homeEvents.js";
 import { alignPlannedReminders, alignTaskReminders } from "./autoRemind.js";
 import { cancelForDeletedTask } from "./reminders.js";
@@ -47,6 +49,8 @@ export type HomeItem = {
   sig?: string;
   /** An email's sender address, for "not important". */
   sender?: string | null;
+  /** Which of your areas it belongs to, if you set one (an email: or the one you gave that sender). */
+  area?: string | null;
 };
 
 export interface Dashboard {
@@ -59,6 +63,9 @@ export interface Dashboard {
     commitments: { count: number; line: string; alert: boolean };
   };
   attention: HomeItem[];
+  /** Your six areas, with what is open in each; and how many items have no area yet. */
+  areas: AreaSummary[];
+  noArea: number;
   /** What you finished today: tasks, reminders and promises (newest first). */
   done: { kind: "task" | "reminder" | "commitment"; title: string; at: string }[];
   more: number;
@@ -95,6 +102,8 @@ function stillCleared(map: Map<string, ClearedRow>, id: string, sig: string, ema
   const r = map.get(id);
   if (!r) return false;
   if (r.mode.startsWith("later:") && clearToday && r.mode.slice(6) <= clearToday) return false;
+  // "Not important" is remembered: a new message in the same conversation doesn't bring it back.
+  if (email && r.mode === "not_important") return true;
   return email ? Number(sig) <= Number(r.sig) : r.sig === sig;
 }
 
@@ -338,14 +347,14 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
   const remToday = rems.filter((r) => r.status === "due" || dayOf(r.remind_at) === today);
   const dueRems = rems.filter((r) => r.status === "due").length;
   const nextRem = rems.find((r) => r.status === "pending");
-  const remLine = dueRems ? `${dueRems} waiting for you` : nextRem ? `${remToday.length ? "" : "None today · "}Next: ${dayOf(nextRem.remind_at) === today ? "" : `${dayWord(dayOf(nextRem.remind_at), today)}, `}${fmtT(nextRem.remind_at)}` : "None set";
+  const remLine = dueRems ? `${dueRems} due now` : nextRem ? `${remToday.length ? "" : "None today · "}Next: ${dayOf(nextRem.remind_at) === today ? "" : `${dayWord(dayOf(nextRem.remind_at), today)}, `}${fmtT(nextRem.remind_at)}` : "None set";
   const mine = commits.filter((c) => c.direction === "mine");
   const theirs = commits.filter((c) => c.direction === "theirs");
   const lateC = commits.filter((c) => c.due && c.due < today);
-  // "Waiting for": what other people owe you. Your own promises are tasks (for someone), counted under Tasks.
+  // "Owed to you": what other people owe you. Your own promises are tasks (for someone), counted under Tasks.
   const lateTheirs = theirs.filter((c) => c.due && c.due < today);
   const nextTheirs = theirs.filter((c) => c.due && c.due >= today).sort((a, b) => a.due!.localeCompare(b.due!))[0];
-  const comLine = !theirs.length ? "Nothing you're waiting for" : lateTheirs.length ? `${lateTheirs.length} late` : nextTheirs ? `Next: ${clip(nextTheirs.who || nextTheirs.what, 22)}, ${dayWord(nextTheirs.due!, today)}` : `${theirs.length} with no date`;
+  const comLine = !theirs.length ? "Nothing owed to you" : lateTheirs.length ? `${lateTheirs.length} late` : nextTheirs ? `Next: ${clip(nextTheirs.who || nextTheirs.what, 22)}, ${dayWord(nextTheirs.due!, today)}` : `${theirs.length} with no date`;
 
   // ---------- done today: so you can see what's finished ----------
   const since = new Date(Date.parse(clockIso()) - 36 * 3600_000).toISOString();
@@ -372,6 +381,9 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
       ? `Nothing urgent. Your next meeting is at ${h12(left[0].start)}.`
       : "Nothing urgent. Your day is clear.";
   lastItems = [...(next ? [next] : []), ...attention];
+  const amap = itemAreas(db);
+  for (const i of lastItems) i.area = areaOf(db, i.id, i.sender, amap);
+  const sums = areaSummaries(db, tz, today, lastItems.filter((i) => i.kind === "email"));
   return {
     items: lastItems,
     value: {
@@ -384,6 +396,8 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
         commitments: { count: theirs.length, line: comLine, alert: lateTheirs.length > 0 },
       },
       attention: shown,
+      areas: sums.areas,
+      noArea: sums.none,
       done,
       more: Math.max(0, attention.length - shown.length),
       unsorted,
@@ -403,7 +417,7 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
  * "received": something you were waiting for arrived; "not_important": off Home, and after three from the same
  * sender Nikki offers to ignore them (never on her own).
  */
-export type HomeUndo = { kind: "restore" | "reopen_task" | "reopen_commitment" | "remove_task"; id: string };
+export type HomeUndo = { kind: "restore" | "reopen_task" | "reopen_commitment" | "remove_task" | "unignore"; id: string };
 export function actOnHome(db: DB, tz: string, item: Pick<HomeItem, "id"> & Partial<HomeItem>, action: "handled" | "hide" | "done" | "received" | "not_important" | "task" | "later", date?: string | null): { text: string; undo?: HomeUndo; offer?: { sender: string; count: number } } {
   const id = item.id;
   const [kind, ref = ""] = id.includes(":") ? [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)] : [id, ""];
@@ -434,6 +448,9 @@ export function actOnHome(db: DB, tz: string, item: Pick<HomeItem, "id"> & Parti
     if (date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < today)) throw new UserFacingError("Pick today or a later day.", 400, "invalid");
     const title = clip(item.tag === "Needs reply" ? `Reply to ${label}` : label, 160);
     const t = createTask(db, { title, type: "action", status: "open", plannedDate: date ?? null, notes: item.link ? `From email: ${item.link}` : "From email.", source: "nikki" } as never);
+    // The task starts in the email's area (the one you set, or the one you gave that sender).
+    const fromArea = areaOf(db, id, item.sender);
+    if (fromArea) setItemArea(db, `task:${t.id}`, fromArea);
     alignTaskReminders(db, tz, t.id);
     clearFromHome(db, id, "task", sigNow(), label);
     return { text: `Added to your tasks${date ? ` for ${dayText(date)}` : " (no day yet)"}: ${clip(title, 60)}. Nothing changed in Gmail.`, undo: { kind: "remove_task", id: `${t.id}|${id}` } };
@@ -441,18 +458,19 @@ export function actOnHome(db: DB, tz: string, item: Pick<HomeItem, "id"> & Parti
   if (action === "handled" || action === "hide" || action === "not_important") {
     clearFromHome(db, id, action === "hide" ? "hidden" : action, sigNow(), label);
     let offer: { sender: string; count: number } | undefined;
+    let ignored: string | null = null;
     if (action === "not_important" && kind === "email") {
+      // Remembered: this sender is left out of Home, briefings and alerts from now on (Email → Senders, with Undo).
       const sender = (item.sender ?? "").toLowerCase();
-      if (sender) {
-        const key = `inbox_not_important:${sender}`;
-        const n = Number(getSetting(db, key) ?? 0) + 1;
-        setSetting(db, key, String(n));
-        if (n >= 3) offer = { sender, count: n };
+      if (sender && !listPreferences(db).some((p) => p.kind === "ignore" && p.value === normalisePrefValue(sender))) {
+        addPreference(db, "ignore", sender, "Added when you marked an email from them not important");
+        ignored = sender;
       }
     }
     const what = action === "handled" ? "Marked as handled" : action === "hide" ? "Removed from Home" : "Marked not important";
     const keep = action === "hide" && (kind === "task" || kind === "commitment") ? ` It's still in your ${kind === "task" ? "tasks" : "commitments"}.` : kind === "email" ? " Nothing changed in Gmail." : "";
-    return { text: `${what}: ${clip(label, 60)}.${keep}`, undo: { kind: "restore", id }, offer };
+    const remembered = ignored ? ` I'll stop showing emails from ${ignored}. You can change this under Email → Senders.` : "";
+    return { text: `${what}: ${clip(label, 60)}.${keep}${remembered}`, undo: ignored ? { kind: "unignore", id: `${id}|${ignored}` } : { kind: "restore", id }, offer };
   }
   if (action === "done" && kind === "task") {
     const t = getTask(db, ref);
@@ -476,7 +494,13 @@ export function actOnHome(db: DB, tz: string, item: Pick<HomeItem, "id"> & Parti
 
 export function undoHome(db: DB, tz: string, u: HomeUndo) {
   if (u.kind === "restore") restoreToHome(db, u.id);
-  else if (u.kind === "remove_task") {
+  else if (u.kind === "unignore") {
+    const cut = u.id.lastIndexOf("|");
+    restoreToHome(db, u.id.slice(0, cut));
+    const value = normalisePrefValue(u.id.slice(cut + 1));
+    const pref = listPreferences(db).find((p) => p.kind === "ignore" && p.value === value);
+    if (pref) removePreference(db, pref.id);
+  } else if (u.kind === "remove_task") {
     const [taskId, itemId] = [u.id.slice(0, u.id.indexOf("|")), u.id.slice(u.id.indexOf("|") + 1)];
     deleteTask(db, taskId);
     cancelForDeletedTask(db, taskId);

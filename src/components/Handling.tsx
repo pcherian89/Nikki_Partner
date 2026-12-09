@@ -154,7 +154,7 @@ export function HomeStand({ actions }: { actions: AppActions }) {
 
 // ---------- Home: while you were away (inbox reviews) ----------
 
-const FINDING_LABEL: Record<string, string> = { request: "Request", action: "To do", decision: "Decision", my_promise: "Your promise", their_promise: "Waiting for", deadline_change: "Date changed", delivered: "Arrived", meeting_change: "Meeting", development: "Update" };
+const FINDING_LABEL: Record<string, string> = { request: "Request", action: "To do", decision: "Decision", my_promise: "Your promise", their_promise: "Owed to you", deadline_change: "Date changed", delivered: "Arrived", meeting_change: "Meeting", development: "Update" };
 
 /**
  * What Nikki organised from your email since you last looked, each item with its source, and one tap to keep it,
@@ -417,7 +417,7 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
     <div className="card commitments">
       <div className="row between center-y">
         <span>
-          <h3 className="h3">Waiting for</h3>
+          <h3 className="h3">Owed to you</h3>
           <p className="section-sub">What other people owe you</p>
         </span>
         {!adding && (
@@ -428,7 +428,7 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
       </div>
       {!open.length && !adding && (
         <p className="muted small">
-          {day ? `Nothing expected ${day.word}.` : "Nothing you're waiting for."} Tell Nikki, for example “I’m waiting for the revised budget from the accountant”.
+          {day ? `Nothing expected ${day.word}.` : "Nothing owed to you."} Tell Nikki, for example “I’m waiting for the revised budget from the accountant”.
         </p>
       )}
       {mine.length > 0 && (

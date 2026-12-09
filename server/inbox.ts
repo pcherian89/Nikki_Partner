@@ -2,6 +2,7 @@ import { clockIso, createTask, getProfile, getSetting, getTask, newId, setSettin
 import { UserFacingError } from "./errors.js";
 import { addDays, currentInstant, localNow, weekdayOf } from "./time.js";
 import { logActivity } from "./system/activity.js";
+import { aboutMeBlock } from "./contextMemory.js";
 import { addCommitment, getCommitment, linkCommitmentToTask, listCommitments, setCommitmentStatus, type Commitment } from "./commitments.js";
 import { accountName, listGoogleAccounts, usableAccounts } from "./google/accounts.js";
 import { getConversation, gmailLink, searchEmail, type EmailSummary } from "./google/gmail.js";
@@ -242,7 +243,7 @@ Then say whether it matters to ${name} ("important": true for anything needing $
 - "development": an important change that isn't one of the above.
 Rules: "what" is a short action phrase without the person's name or the date ("send the signed contract"); "who" is the other person or organisation; "due" is YYYY-MM-DD only if the email gives or clearly implies a date (resolve "Friday" from today), else ""; "dueFirm" true only if the date is stated as a deadline, false if it's a suggestion or vague; "evidence" is the shortest quote (max 20 words) that shows it; "relatesTo" is the ref of an OPEN ITEM that is the SAME responsibility (e.g. "T3" or "C2"), else "". If it's the same as an open item and nothing changed, return no finding for it. "project" is one of ${name}'s AREAS AND PROJECTS (exactly as written) only when the email clearly belongs to it, else "". "when" (for request, action, decision and my_promise) is the day ${name} should do it, so it lands on the right day's list: "today" for anything urgent or due within 2 days, "tomorrow", "this_week" (due within a week), "next_week", or "no_date" when nothing in the email sets a time. Never later than "due". "remindAt" is "YYYY-MM-DDTHH:MM" (${name}'s local time) only when a reminder clearly helps: a firm deadline (remind the working morning before, 09:00), a payment or renewal that must not be missed, or a time-bound appointment; else "". Not for requests ${name} hasn't agreed to unless they are urgent. When you sort a conversation "action" or "needs_reply" because something must be done (a failed payment to fix, a bill to pay, a form to sign, a sign-in to check, a question to answer by a date), give at least one finding for it, unless the same thing is already an OPEN ITEM. Never invent people, dates, amounts or promises. Routine newsletters, receipts with nothing to do, and FYI notes have no findings. Keep it to what matters: at most 4 findings per conversation.`;
   const user = `OPEN ITEMS (${name}'s current tasks and commitments):\n${items.map((i) => `${i.ref}. ${i.line}`).join("\n") || "(none)"}\n\nAREAS AND PROJECTS: ${projectNames(db).join(", ") || "(none yet)"}\n\nNEW EMAIL\n${batch.map((c, i) => `<conversation n="${i + 1}" account="${c.t.accountEmail ?? ""}">\n${c.text.replace(/<\/?conversation[^>]*>/gi, "")}\n</conversation>`).join("\n\n")}`;
-  return ask(db, "inbox_review", system, user, SCHEMA as unknown as Record<string, unknown>);
+  return ask(db, "inbox_review", system + aboutMeBlock(db, name), user, SCHEMA as unknown as Record<string, unknown>);
 }
 
 // ---------- 3. organising: tasks and commitments, linked and reversible ----------
@@ -410,7 +411,7 @@ export function placementOf(db: DB, f: Pick<Finding, "taskId" | "commitmentId" |
   if (f.commitmentId) {
     const c = getCommitment(db, f.commitmentId);
     if (!c) return null;
-    return c.status === "open" ? `${c.direction === "theirs" ? "In Waiting for" : "In your promises"}${c.due ? ` · ${dayName(c.due, today)}` : ""}` : c.status === "done" ? "Done" : null;
+    return c.status === "open" ? `${c.direction === "theirs" ? "In Owed to you" : "In your promises"}${c.due ? ` · ${dayName(c.due, today)}` : ""}` : c.status === "done" ? "Done" : null;
   }
   return null;
 }

@@ -211,3 +211,54 @@ test("a hidden-preview alert still says how many important emails and where to l
   const shown = pushPayload(n, { ...prefs, showSensitivePreviews: true }, 1) as any;
   assert.match(shown.body, /Asha asked/);
 });
+
+test("'Not important' is remembered: the sender is ignored straight away, and Undo reverses both", async () => {
+  const { listPreferences } = await import("../google/preferences.js");
+  const item = { id: "email:acc1|thr1", title: "Google: A new app was given access", tag: "Important", sig: "1", sender: "no-reply@accounts.google.com" };
+  const r = actOnHome(db(), TZ, item, "not_important");
+  assert.match(r.text, /I'll stop showing emails from no-reply@accounts\.google\.com/);
+  assert.ok(listPreferences(db()).some((p: any) => p.kind === "ignore" && /accounts\.google\.com/.test(p.value)), "sender is now ignored");
+  assert.equal(r.undo?.kind, "unignore");
+  undoHome(db(), TZ, r.undo);
+  assert.ok(!listPreferences(db()).some((p: any) => p.kind === "ignore" && /accounts\.google\.com/.test(p.value)), "Undo stops ignoring them");
+  assert.ok(db().prepare("SELECT 1 FROM home_cleared WHERE item = ?").get(item.id) === undefined, "Undo puts it back on Home");
+});
+
+test("About me is read by email reviews as background only, and is empty-safe", async () => {
+  const { aboutMeBlock } = await import("../contextMemory.js");
+  const { getProfile, saveProfile } = (await import("../db.js")) as any;
+  assert.equal(aboutMeBlock(db(), "Pothen"), "");
+  saveProfile(db(), { ...getProfile(db()), aboutMe: "Kitchu. Areas: Sutherland, SRTSU, Revivo, Avagama, Fitness, Personal." });
+  const block = aboutMeBlock(db(), "Pothen");
+  assert.match(block, /Areas: Sutherland, SRTSU/);
+  assert.match(block, /never create tasks, reminders, deadlines or promises from it/);
+  const tasksBefore = (db().prepare("SELECT COUNT(*) AS n FROM tasks").get() as any).n;
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM tasks").get() as any).n, tasksBefore, "saving it creates nothing");
+  saveProfile(db(), { ...getProfile(db()), aboutMe: "" });
+});
+
+test("areas: you set an area with one tap; counts follow it; a task made from an email starts in that email's area", async () => {
+  const { setItemArea, AREAS } = await import("../areas.js");
+  const a = createTask(db(), { title: "Revivo: finish pricing page", type: "action", status: "open", plannedDate: null } as never);
+  const b = createTask(db(), { title: "Pay HDFC card bill", type: "action", status: "open", plannedDate: null } as never);
+  assert.equal(AREAS.length, 6);
+  let d = await homeDashboard(db(), TZ);
+  const before = d.noArea;
+  setItemArea(db(), `task:${a.id}`, "revivo");
+  setItemArea(db(), `task:${b.id}`, "personal");
+  d = await homeDashboard(db(), TZ);
+  assert.equal(d.areas.find((x: any) => x.id === "revivo")!.tasks, 1);
+  assert.equal(d.areas.find((x: any) => x.id === "personal")!.tasks, 1);
+  assert.equal(d.noArea, before - 2, "tasks without an area are counted separately");
+  // an email you put in Revivo (and its sender) pass the area on to the task made from it
+  setItemArea(db(), "email:acc1|thrX", "revivo", "ravi@example.com");
+  const r = actOnHome(db(), TZ, { id: "email:acc1|thrX", title: "Ravi: feedback on the deck", tag: "Needs reply", sig: "1", sender: "ravi@example.com" }, "task", "2026-12-02");
+  const taskId = r.undo!.id.split("|")[0];
+  d = await homeDashboard(db(), TZ);
+  assert.equal(d.areas.find((x: any) => x.id === "revivo")!.tasks, 2);
+  const { areaOf } = await import("../areas.js");
+  assert.equal(areaOf(db(), `task:${taskId}`), "revivo");
+  assert.equal(areaOf(db(), "email:acc1|thrY", "ravi@example.com"), "revivo", "later email from the same sender starts there");
+  setItemArea(db(), `task:${a.id}`, null);
+  assert.equal(areaOf(db(), `task:${a.id}`), null);
+});

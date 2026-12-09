@@ -11,6 +11,7 @@ import { activeReminders, reanchorForTask } from "./reminders.js";
 import { MAX_THREADS_ON_REQUEST, actOnFinding, filteredRecently, ignoreSender, listFindings, placeEmailTasksOnce, placementOf, reviewInbox, reviewSummary, sinceSummary } from "./inbox.js";
 import { forgetHomeCache, whereThingsStand } from "./briefing.js";
 import { actOnHome, homeDashboard, lastHomeItems, undoHome } from "./home.js";
+import { AREAS, areaRows, isArea, setItemArea } from "./areas.js";
 import { usableAccounts } from "./google/accounts.js";
 import { getPrefs } from "./system/notifications.js";
 import { controls } from "./system/controls.js";
@@ -98,8 +99,25 @@ handlingRouter.post("/api/home/act", h(async (req, res) => {
   const r = actOnHome(db(), tz(), item ?? { id: b.id }, b.action, b.date ?? null);
   res.json({ ...r, home: await homeDashboard(db(), tz()) });
 }));
+// ---------- areas ----------
+
+handlingRouter.get("/api/areas/:id", h(async (req, res) => {
+  const id = String(req.params.id);
+  if (id !== "none" && !isArea(id)) throw new UserFacingError("Unknown area.", 404, "not_found");
+  const today = localNow(tz()).date;
+  const rows = areaRows(db(), tz(), today, id);
+  const dash = await homeDashboard(db(), tz());
+  const emails = [...(dash.next ? [dash.next] : []), ...lastHomeItems()].filter((i, n, a) => i.kind === "email" && a.findIndex((x) => x.id === i.id) === n && (id === "none" ? !i.area : i.area === id));
+  res.json({ id, name: id === "none" ? "No area yet" : AREAS.find((a) => a.id === id)!.name, rows, emails, areas: AREAS });
+}));
+handlingRouter.post("/api/areas/assign", h(async (req, res) => {
+  const b = parse(z.object({ id: z.string().min(1).max(420), area: z.string().max(40).nullable(), sender: z.string().max(320).nullish() }), req.body);
+  if (b.area && !isArea(b.area)) throw new UserFacingError("Unknown area.", 400, "invalid");
+  setItemArea(db(), b.id, b.area, b.sender ?? null);
+  res.json({ ok: true, home: await homeDashboard(db(), tz(), { fresh: false }) });
+}));
 handlingRouter.post("/api/home/undo", h(async (req, res) => {
-  const b = parse(z.object({ kind: z.enum(["restore", "reopen_task", "reopen_commitment", "remove_task"]), id: z.string().min(1).max(420) }), req.body);
+  const b = parse(z.object({ kind: z.enum(["restore", "reopen_task", "reopen_commitment", "remove_task", "unignore"]), id: z.string().min(1).max(420) }), req.body);
   undoHome(db(), tz(), b);
   res.json({ home: await homeDashboard(db(), tz()) });
 }));

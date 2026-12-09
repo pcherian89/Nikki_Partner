@@ -1,0 +1,165 @@
+import { useCallback, useEffect, useState } from "react";
+import { api } from "../api";
+import type { AppActions } from "../App";
+import { openEmailThread } from "./Email";
+import { ActionSheet } from "./MoveSheet";
+
+/**
+ * One area of your life: everything open in it, on any day. Tasks, reminders, what others owe you and the emails that
+ * need a decision. "No area yet" lists what you haven't sorted. One tap puts any row in an area.
+ */
+
+type Row = { id: string; kind: "task" | "reminder" | "commitment"; title: string; detail: string; area: string | null };
+type Mail = { id: string; title: string; detail: string; tag: string; sender?: string | null; target?: { type: string; accountId?: string; threadId?: string } };
+type Detail = { id: string; name: string; rows: Row[]; emails: Mail[]; areas: { id: string; name: string }[] };
+
+export const AREA_EVENT = "nikki:areas-changed";
+
+export function AreaView({ id, actions, onBack, onOpenArea }: { id: string; actions: AppActions; onBack: () => void; onOpenArea?: (id: string) => void }) {
+  const [d, setD] = useState<Detail | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [pick, setPick] = useState<{ id: string; title: string; sender?: string | null } | null>(null);
+  const load = useCallback(async () => {
+    try {
+      setD(await api<Detail>("GET", `/api/areas/${id}`));
+      setFailed(false);
+    } catch {
+      setFailed(true);
+    }
+  }, [id]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  // Nikki's picture belongs to Home; this page needs the room.
+  useEffect(() => {
+    document.body.classList.add("area-open");
+    return () => document.body.classList.remove("area-open");
+  }, []);
+
+  const assign = async (item: { id: string; sender?: string | null }, area: string | null) => {
+    try {
+      await api("POST", "/api/areas/assign", { id: item.id, area, sender: item.sender ?? null });
+      window.dispatchEvent(new Event(AREA_EVENT));
+      void load();
+      void actions.mutate("GET", "/api/state");
+    } catch (e) {
+      actions.toast({ text: (e as Error).message, tone: "error" });
+    }
+  };
+  const finish = async (r: Row) => {
+    try {
+      if (r.kind === "task") await actions.mutate("PATCH", `/api/tasks/${r.id.slice(5)}`, { status: "done" });
+      else await api("POST", "/api/home/act", { id: r.id, action: r.kind === "commitment" ? "received" : "done", date: null });
+      window.dispatchEvent(new Event(AREA_EVENT));
+      void load();
+    } catch (e) {
+      actions.toast({ text: (e as Error).message, tone: "error" });
+    }
+  };
+
+  const tasks = d?.rows.filter((r) => r.kind === "task") ?? [];
+  const rems = d?.rows.filter((r) => r.kind === "reminder") ?? [];
+  const owed = d?.rows.filter((r) => r.kind === "commitment") ?? [];
+  const mail = d?.emails ?? [];
+  const empty = d && !tasks.length && !rems.length && !owed.length && !mail.length;
+  const areaBtn = (item: { id: string; title: string; sender?: string | null }, label = "Area") => (
+    <button className="btn tiny ghost quiet" onClick={() => setPick(item)} aria-label={`${label}: ${item.title}`}>
+      {label}
+    </button>
+  );
+
+  return (
+    <div className="dash area-view">
+      <div className="area-head">
+        <button className="btn tiny ghost" onClick={onBack}>
+          ← Home
+        </button>
+        <h1 className="h2">{d ? d.name : "…"}</h1>
+        <p className="muted small">{id === "none" ? "Things you haven't put in an area yet. Tap Area on each to sort it." : "Everything open in this area, on any day."}</p>
+      </div>
+      {failed && <p className="muted">Couldn't load this area. Try again in a moment.</p>}
+      {empty && <section className="dash-card"><p className="muted">{id === "none" ? "Everything has an area. Nice." : "Nothing open in this area."}</p></section>}
+      {tasks.length > 0 && (
+        <section className="dash-card" aria-label="Tasks">
+          <h2 className="dash-title">Tasks</h2>
+          <ul className="dash-list">
+            {tasks.map((r) => (
+              <li key={r.id} className="dash-row">
+                <input type="checkbox" className="check small" aria-label={`Mark ${r.title} done`} onChange={() => void finish(r)} />
+                <span className="dash-row-main">
+                  <span className="dash-row-title">{r.title}</span>
+                  <span className="dash-row-detail">{r.detail}</span>
+                </span>
+                {areaBtn(r)}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {rems.length > 0 && (
+        <section className="dash-card" aria-label="Reminders">
+          <h2 className="dash-title">Reminders</h2>
+          <ul className="dash-list">
+            {rems.map((r) => (
+              <li key={r.id} className="dash-row">
+                <span className="dash-row-main">
+                  <span className="dash-row-title">{r.title}</span>
+                  <span className="dash-row-detail">{r.detail}</span>
+                </span>
+                {areaBtn(r)}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {owed.length > 0 && (
+        <section className="dash-card" aria-label="Owed to you">
+          <h2 className="dash-title">Owed to you</h2>
+          <p className="dash-sub">What other people promised you.</p>
+          <ul className="dash-list">
+            {owed.map((r) => (
+              <li key={r.id} className="dash-row">
+                <span className="dash-row-main">
+                  <span className="dash-row-title">{r.title}</span>
+                  <span className="dash-row-detail">{r.detail}</span>
+                </span>
+                <button className="btn tiny ghost" onClick={() => void finish(r)} aria-label={`Received: ${r.title}`}>
+                  Received
+                </button>
+                {areaBtn(r)}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {mail.length > 0 && (
+        <section className="dash-card" aria-label="Emails that need a decision">
+          <h2 className="dash-title">Emails that need a decision</h2>
+          <ul className="dash-list">
+            {mail.map((m) => (
+              <li key={m.id} className="dash-row">
+                <button className="dash-row-main" onClick={() => m.target?.accountId && m.target.threadId && openEmailThread(actions, m.target.accountId, m.target.threadId)}>
+                  <span className="dash-tag">{m.tag}</span>
+                  <span className="dash-row-title">{m.title}</span>
+                  {m.detail && <span className="dash-row-detail">{m.detail}</span>}
+                </button>
+                {areaBtn(m)}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {pick && d && (
+        <ActionSheet
+          title={`Which area is this? ${pick.title.slice(0, 50)}`}
+          note={pick.id.startsWith("email:") ? "Nikki remembers: new email from the same sender starts in this area. Nothing changes in Gmail." : undefined}
+          onClose={() => setPick(null)}
+          items={[
+            ...d.areas.map((a) => ({ label: a.name, run: () => void assign(pick, a.id) })),
+            { label: "No area", run: () => void assign(pick, null) },
+          ]}
+        />
+      )}
+    </div>
+  );
+}
