@@ -199,3 +199,15 @@ test("Add to tasks turns an email on Home into a task on the day you pick; Undo 
   assert.equal(reminders(t.id).length, 0);
   assert.equal(db().prepare("SELECT 1 FROM home_cleared WHERE item = ?").get(id), undefined);
 });
+
+test("a hidden-preview alert still says how many important emails and where to look", async () => {
+  const { pushPayload } = await import("../system/notifications.js");
+  const prefs = { ...getPrefs(db()), showSensitivePreviews: false };
+  const n = { id: "n1", category: "important", title: "Asha asked: send the contract (by Fri)", body: "Asha asked: send the contract (by Fri)", sensitive: true, link: "/?view=home" } as any;
+  const hidden = pushPayload(n, prefs, 1, undefined, "2 important emails need you. Open Nikki to see who and what.") as any;
+  assert.equal(hidden.title, "Nikki");
+  assert.match(hidden.body, /2 important emails/);
+  assert.ok(!/Asha|contract/.test(hidden.body), "no names or subjects while previews are off");
+  const shown = pushPayload(n, { ...prefs, showSensitivePreviews: true }, 1) as any;
+  assert.match(shown.body, /Asha asked/);
+});
