@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useAreaFilter } from "../areaFilter";
 import { api } from "../api";
 import { requestEdit } from "../editRequest";
 import { openDrafts, openEmailThread } from "./Email";
@@ -358,6 +359,7 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
   const [adding, setAdding] = useState(false);
   const [form, setForm] = useState({ direction: "theirs", what: "", who: "", due: day?.date ?? "" });
   const [moving, setMoving] = useState<Any | null>(null);
+  const focus = useAreaFilter();
   const call = async (method: string, url: string, body?: unknown) => {
     try {
       setData(await api<Any>(method, url, body));
@@ -367,7 +369,7 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
   };
   if (!data) return null;
   // Your promises are tasks (for someone); this card is what other people owe you. A promise without a task still shows.
-  const allOpen = data.commitments.filter((c: Any) => c.status === "open" && (c.direction === "theirs" || !c.taskId));
+  const allOpen = data.commitments.filter((c: Any) => c.status === "open" && (c.direction === "theirs" || !c.taskId) && focus.show([c.taskId ? `task:${c.taskId}` : `commitment:${c.id}`]));
   // Today also lists promises with no date yet, so none is ever out of sight.
   const open = day ? allOpen.filter((c: Any) => (c.due ? (day.isToday ? c.due <= day.date : c.due === day.date) : day.isToday)) : allOpen;
   // People and obligations: who you owe, and who owes you. A promise that has a task says so (one responsibility):

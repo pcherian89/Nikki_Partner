@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useAreaFilter } from "../areaFilter";
 import { createPortal } from "react-dom";
 import type { AppState, OverrunPreview, Plan, Task, TaskPriority, TaskMeta, WorkSession } from "../../shared/types";
 import { api, ApiError, serverNowMs } from "../api";
@@ -557,12 +558,13 @@ export function DayTasks({
         (t) => t.type === "action" && t.status === "open" && (state.taskMeta[t.id]?.deadlineStatus === "overdue" || t.deadline === state.today) && !listed.some((x) => x.id === t.id),
       )
     : [];
-  const tasks = sortTasks([...listed, ...overdue], state.taskMeta, plan);
+  const focus = useAreaFilter();
+  const tasks = sortTasks([...listed, ...overdue], state.taskMeta, plan).filter((t) => focus.show([`task:${t.id}`]));
   // Due in the coming week but not on today's list: shown so a deadline is never out of sight.
   const weekEnd = new Date(Date.parse(`${state.today}T00:00:00Z`) + 7 * 864e5).toISOString().slice(0, 10);
   const dueSoon = isToday
     ? state.tasks
-        .filter((t) => t.type === "action" && t.status !== "done" && t.deadline && t.deadline >= state.today && t.deadline <= weekEnd && !tasks.some((x) => x.id === t.id))
+        .filter((t) => t.type === "action" && t.status !== "done" && t.deadline && t.deadline >= state.today && t.deadline <= weekEnd && !tasks.some((x) => x.id === t.id) && focus.show([`task:${t.id}`]))
         .sort((a, b) => (a.deadline! < b.deadline! ? -1 : 1))
         .slice(0, 5)
     : [];
