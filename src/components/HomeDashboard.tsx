@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { AreaIcon } from "./AreaIcon";
 import type { AppState, Task } from "../../shared/types";
 import { api } from "../api";
 import { requestEdit } from "../editRequest";
@@ -301,7 +302,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
           <div className="world-grid">
             {d.areas.map((a) => (
               <button key={a.id} data-area={a.id} className={`world-area ${a.alert ? "alert" : ""}`} onClick={() => setAreaView(a.id)} aria-label={`${a.name}: ${a.line}`}>
-                <span className="world-dot" aria-hidden>{a.short.charAt(0)}</span>
+                <span className="world-dot" aria-hidden><AreaIcon id={a.id} /></span>
                 <b>{a.short}</b>
                 <span>{a.line}</span>
                 {a.alert && <em>{a.dueToday} due</em>}
@@ -309,7 +310,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
             ))}
             {d.noArea > 0 && (
               <button className="world-area none" onClick={() => setAreaView("none")} aria-label={`No area yet: ${d.noArea} items`}>
-                <span className="world-dot" aria-hidden>?</span>
+                <span className="world-dot" aria-hidden><AreaIcon id="none" /></span>
                 <b>No area yet</b>
                 <span>{d.noArea} to sort</span>
               </button>
