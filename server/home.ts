@@ -246,7 +246,7 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
       const e = await mail(db, today);
       notes.push(...e.notes);
       unsorted = e.counts.unsorted;
-      const add = (list: { t: EmailSummary; tr: { urgent: boolean; reason: string; byAi: boolean } }[], tag: string, base: number, actions: HomeAction[]) => {
+      const add = (list: { t: EmailSummary; tr: { urgent: boolean; reason: string; byAi: boolean } }[], tag: string, base: number, actions: HomeAction[], why: string) => {
         for (const { t, tr } of list) {
           const key = `${t.accountId}|${t.threadId}`;
           if (linked.has(key)) continue; // already a task or commitment: shown as that
@@ -259,7 +259,7 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
             kind: "email",
             tag,
             title: `${who}: ${clip(what.charAt(0).toUpperCase() + what.slice(1), 110)}`,
-            detail: [e.multi && t.accountEmail ? t.accountEmail : "", tr.byAi ? "" : "Not reviewed yet"].filter(Boolean).join(" · "),
+            detail: [tr.byAi ? `Why: ${why}` : "Not reviewed yet, so I haven't judged it", e.multi && t.accountEmail ? t.accountEmail : ""].filter(Boolean).join(" · "),
             urgent: tr.urgent,
             actions,
             target: { type: "email", accountId: t.accountId, threadId: t.threadId },
@@ -270,9 +270,9 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
           });
         }
       };
-      add(e.needs, "Needs reply", 62, ["task", "handled", "later", "not_important"]);
-      add(e.todo, "Needs action", 60, ["task", "handled", "later", "not_important"]);
-      add(e.important, "Important", 40, ["task", "handled", "later", "not_important"]);
+      add(e.needs, "Needs reply", 62, ["task", "handled", "later", "not_important"], "it looks like it needs your reply");
+      add(e.todo, "Needs action", 60, ["task", "handled", "later", "not_important"], "it asks you to do something");
+      add(e.important, "Important", 40, ["task", "handled", "later", "not_important"], "it looks important");
     } catch (err) {
       notes.push(`Couldn't check email just now (${(err as Error).message.slice(0, 80)}).`);
     }

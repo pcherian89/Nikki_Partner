@@ -718,7 +718,7 @@ async function runInboxReview(db: DB, r: Responsibility, tz: string) {
     const summary = reviewSummary(out);
     const important = out.findings.filter((f) => f.important && f.status !== "dismissed");
     if (c.notify === "important" && important.length) {
-      await notify(db, { category: "important", priority: "high", title: important.length === 1 ? reviewHeadline(important[0]) : `${important.length} important things in your email`, body: important.slice(0, 3).map(reviewHeadline).join(" · ").slice(0, 180), sensitive: true, link: "/?view=today", dedupeKey: `inbox-${r.id}-${now.date}-${slot}` });
+      await notify(db, { category: "important", priority: "high", title: important.length === 1 ? reviewHeadline(important[0]) : `${important.length} important things in your email`, body: important.slice(0, 3).map(reviewHeadline).join(" · ").slice(0, 180), sensitive: true, hiddenBody: `${important.length} important ${important.length === 1 ? "email" : "emails"} need${important.length === 1 ? "s" : ""} you. Open Nikki to see who and what.`, link: "/?view=home", dedupeKey: `inbox-${r.id}-${now.date}-${slot}` });
     }
     ran(db, r.id, out.checked.length ? (out.missed.length ? `Incomplete: ${summary}` : summary) : `Couldn't check Gmail: ${summary}`);
   });

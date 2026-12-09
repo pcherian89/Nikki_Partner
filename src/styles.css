@@ -4797,3 +4797,8 @@ a.g-row { justify-content: space-between; color: inherit; text-decoration: none;
   .done-list li { grid-template-columns: 22px 1fr; }
   .done-kind { grid-column: 2; }
 }
+
+/* Home: one decision list */
+.dash-subtitle { margin: 6px 0 0; font-size: 0.95rem; font-weight: 600; }
+.away-embed { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+.dash-today-link { align-self: flex-start; min-height: 44px; padding: 0; border: 0; background: none; color: var(--accent, inherit); font: inherit; font-size: 0.9rem; font-weight: 600; text-align: left; cursor: pointer; }

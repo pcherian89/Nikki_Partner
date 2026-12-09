@@ -75,12 +75,15 @@ const Icon = ({ name }: { name: "tasks" | "schedule" | "reminders" | "commitment
   );
 };
 
+const plural = (n: number, one: string) => `${n} ${n === 1 ? one : one.replace("task or promise", "tasks or promises")}`;
+
 export function HomeDashboard({ state, actions, greeting, ask }: { state: AppState; actions: AppActions; greeting: React.ReactNode; ask: React.ReactNode }) {
   const [d, setD] = useState<Dashboard | null>(null);
   const [failed, setFailed] = useState(false);
   const [leaving, setLeaving] = useState<Set<string>>(new Set());
   const [moving, setMoving] = useState<Item | null>(null);
   const [showAllDone, setShowAllDone] = useState(false);
+  const [doneOpen, setDoneOpen] = useState(false);
   const [picking, setPicking] = useState<{ it: Item; mode: "task" | "later" } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -226,7 +229,9 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
   );
 
   const next = d?.next;
-  const attention = d?.attention ?? [];
+  // Home holds what needs a decision from you. Tasks and what others owe you already live on Today.
+  const onToday = (d?.attention ?? []).filter((i) => i.kind === "task" || i.kind === "commitment");
+  const attention = (d?.attention ?? []).filter((i) => i.kind !== "task" && i.kind !== "commitment");
   return (
     <div className="dash">
       <div className="dash-greeting">
@@ -234,6 +239,13 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
         <p className="dash-summary" role="status">
           {!d ? (failed ? "Here's how your day is looking." : "Looking at your day…") : <>Here's how your day is looking. <span>{d.summary}</span></>}
         </p>
+      </div>
+
+      <div className="dash-tiles" role="group" aria-label="Your day">
+        {tile("tasks", "Tasks", ["for today", "for today"])}
+        {tile("schedule", "Schedule", ["meeting left", "meetings left"])}
+        {tile("reminders", "Reminders", ["today", "today"])}
+        {tile("commitments", "Waiting for", ["open", "open"])}
       </div>
 
       {next && (
@@ -249,23 +261,14 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
         </section>
       )}
 
-      <div className="dash-tiles" role="group" aria-label="Your day">
-        {tile("tasks", "Tasks", ["for today", "for today"])}
-        {tile("schedule", "Schedule", ["meeting left", "meetings left"])}
-        {tile("reminders", "Reminders", ["today", "today"])}
-        {tile("commitments", "Waiting for", ["open", "open"])}
-      </div>
-
-      {ask}
-
-      <section className="dash-card attention" aria-label="Needs your attention">
+      <section className="dash-card attention" aria-label="Needs your decision">
         <div className="dash-card-head">
           <span className="dash-icon">
             <Icon name="attention" />
           </span>
           <span>
-            <h2 className="dash-title">Also waiting on you</h2>
-            <p className="dash-sub">{!d ? "Checking…" : attention.length ? "From your tasks, calendar and email, and what others owe you. Most urgent first." : d.next ? "Nothing else is waiting on you." : "Nothing is waiting on you."}</p>
+            <h2 className="dash-title">Needs your decision</h2>
+            <p className="dash-sub">{!d ? "Checking…" : attention.length ? "Emails, drafts and approvals that wait for a yes, no or later from you. Most urgent first." : "Nothing is waiting for a decision from you."}</p>
           </span>
         </div>
         {d && attention.length > 0 && (
@@ -282,6 +285,12 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
             ))}
           </ul>
         )}
+        {state.connected?.gmail && <AwayCard actions={actions} embedded />}
+        {d && onToday.length > 0 && (
+          <button className="dash-today-link" onClick={() => actions.setView("today")}>
+            {plural(onToday.length, "task or promise")} also {onToday.length === 1 ? "needs" : "need"} you. See them on Today →
+          </button>
+        )}
         {d && (d.more > 0 || d.unsorted > 0 || d.notes.length > 0) && (
           <p className="tiny muted dash-foot">
             {d.more > 0 && <>{d.more} more in your full briefing. </>}
@@ -290,6 +299,8 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
           </p>
         )}
       </section>
+
+      {ask}
 
       {d && (d.done?.length ?? 0) > 0 && (
         <section className="dash-card done-today" aria-label="Done today">
@@ -302,6 +313,10 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
               <p className="dash-sub">{d.done!.length === 1 ? "1 thing" : `${d.done!.length} things`} you finished today: tasks, reminders and things you received.</p>
             </span>
           </div>
+          <button className="btn tiny quiet" aria-expanded={doneOpen} onClick={() => setDoneOpen((v) => !v)}>
+            {doneOpen ? "Hide" : "Show what you finished"}
+          </button>
+          {doneOpen && (
           <ul className="done-list">
             {(showAllDone ? d.done! : d.done!.slice(0, 4)).map((x, i) => (
               <li key={i}>
@@ -311,7 +326,8 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
               </li>
             ))}
           </ul>
-          {d.done!.length > 4 && (
+          )}
+          {doneOpen && d.done!.length > 4 && (
             <button className="btn tiny quiet" onClick={() => setShowAllDone((v) => !v)}>
               {showAllDone ? "Show less" : `Show all ${d.done!.length}`}
             </button>
@@ -319,7 +335,6 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
         </section>
       )}
 
-      {state.connected?.gmail && <AwayCard actions={actions} />}
 
       {picking && (
         <MoveSheet
