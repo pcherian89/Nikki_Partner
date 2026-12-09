@@ -300,7 +300,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
           </div>
           <div className="world-grid">
             {d.areas.map((a) => (
-              <button key={a.id} className={`world-area ${a.alert ? "alert" : ""}`} onClick={() => setAreaView(a.id)} aria-label={`${a.name}: ${a.line}`}>
+              <button key={a.id} data-area={a.id} className={`world-area ${a.alert ? "alert" : ""}`} onClick={() => setAreaView(a.id)} aria-label={`${a.name}: ${a.line}`}>
                 <span className="world-dot" aria-hidden>{a.short.charAt(0)}</span>
                 <b>{a.short}</b>
                 <span>{a.line}</span>
