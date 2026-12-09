@@ -191,6 +191,7 @@ export function buildAppState(c: ContextInput): string {
       commitments: p.commitments,
       usual_working_hours: p.workStart && p.workEnd ? `${p.workStart}-${p.workEnd}` : p.workStart || p.workEnd,
       planning_preferences: p.preferences,
+      about_me: p.aboutMe,
     }).filter(([, v]) => v),
   );
   const state = {

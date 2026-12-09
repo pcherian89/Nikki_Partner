@@ -142,7 +142,7 @@ export function Week({ state, actions, onOpenDay, busy }: { state: AppState; act
                     <span className="agenda-dot" aria-hidden />
                     <span>
                       {`${c.who || "Someone"} owes you: ${c.what}`}{" "}
-                      <span className={`tag ${c.due! < state.today ? "warn" : "subtle"}`}>{c.due! < state.today ? "Overdue" : "Waiting for"}</span>
+                      <span className={`tag ${c.due! < state.today ? "warn" : "subtle"}`}>{c.due! < state.today ? "Overdue" : "Owed to you"}</span>
                     </span>
                   </div>
                 ))}

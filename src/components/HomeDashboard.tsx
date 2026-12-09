@@ -5,8 +5,9 @@ import { requestEdit } from "../editRequest";
 import type { AppActions } from "../App";
 import { openDrafts, openEmailThread } from "./Email";
 import { AwayCard, focusCommitment, HOME_REFRESH } from "./Handling";
-import { MoveSheet, nextMonday, type MoveChoice } from "./MoveSheet";
+import { ActionSheet, MoveSheet, nextMonday, type MoveChoice } from "./MoveSheet";
 import { useMoveTask } from "./Today";
+import { AREA_EVENT, AreaView } from "./AreaView";
 
 /**
  * Home: how the day looks, what needs you, what's next and what Nikki did, in a few seconds.
@@ -24,14 +25,17 @@ type Item = {
   actions: Action[];
   target?: { type: string; id?: string; accountId?: string; threadId?: string };
   link?: string | null;
+  area?: string | null;
+  sender?: string | null;
   dates?: { planned?: string | null; deadline?: string | null; due?: string | null; at?: string | null; time?: string | null; direction?: "mine" | "theirs" };
 };
+type AreaSum = { id: string; name: string; short: string; tasks: number; dueToday: number; reminders: number; owed: number; emails: number; line: string; alert: boolean };
 type Tile = { count: number; line: string; alert: boolean };
-type Dashboard = { summary: string; next: Item | null; tiles: { tasks: Tile; schedule: Tile; reminders: Tile; commitments: Tile }; attention: Item[]; done?: { kind: "task" | "reminder" | "commitment"; title: string; at: string }[]; more: number; unsorted: number; notes: string[]; gmail: number };
+type Dashboard = { summary: string; next: Item | null; tiles: { tasks: Tile; schedule: Tile; reminders: Tile; commitments: Tile }; attention: Item[]; areas: AreaSum[]; noArea: number; done?: { kind: "task" | "reminder" | "commitment"; title: string; at: string }[]; more: number; unsorted: number; notes: string[]; gmail: number };
 
 /** Where each item comes from, said first, so you always know what it is: a task, an email, your calendar… */
 const SOURCE: Record<Item["kind"], string> = { task: "Task", email: "Email", commitment: "Task", meeting: "Calendar", reminder: "Reminder", drafts: "Email draft", approvals: "Approval" };
-const sourceOf = (it: Item) => (it.kind === "commitment" && it.dates?.direction === "theirs" ? "Waiting for" : SOURCE[it.kind]);
+const sourceOf = (it: Item) => (it.kind === "commitment" && it.dates?.direction === "theirs" ? "Owed to you" : SOURCE[it.kind]);
 const tagLine = (it: Item) => [sourceOf(it), it.urgent && !/Overdue|Clash|Late/.test(it.tag) ? "Urgent" : "", it.tag].filter((x, i, a) => x && a.indexOf(x) === i).join(" · ");
 
 const LABEL: Record<Action, string> = { done: "Done", move: "Move", handled: "Handled", hide: "Remove from Home", open: "Open", prepare: "Prepare me", not_important: "Not important", received: "Received", task: "Add to tasks", later: "Later" };
@@ -75,12 +79,17 @@ const Icon = ({ name }: { name: "tasks" | "schedule" | "reminders" | "commitment
   );
 };
 
+const plural = (n: number, one: string) => `${n} ${n === 1 ? one : one.replace("task or promise", "tasks or promises")}`;
+
 export function HomeDashboard({ state, actions, greeting, ask }: { state: AppState; actions: AppActions; greeting: React.ReactNode; ask: React.ReactNode }) {
   const [d, setD] = useState<Dashboard | null>(null);
   const [failed, setFailed] = useState(false);
   const [leaving, setLeaving] = useState<Set<string>>(new Set());
   const [moving, setMoving] = useState<Item | null>(null);
   const [showAllDone, setShowAllDone] = useState(false);
+  const [doneOpen, setDoneOpen] = useState(false);
+  const [areaView, setAreaView] = useState<string | null>(null);
+  const [pickArea, setPickArea] = useState<Item | null>(null);
   const [picking, setPicking] = useState<{ it: Item; mode: "task" | "later" } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -104,7 +113,11 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
   useEffect(() => {
     const again = () => void load(true);
     window.addEventListener(HOME_REFRESH, again);
-    return () => window.removeEventListener(HOME_REFRESH, again);
+    window.addEventListener(AREA_EVENT, again);
+    return () => {
+      window.removeEventListener(HOME_REFRESH, again);
+      window.removeEventListener(AREA_EVENT, again);
+    };
   }, [load]);
 
   const moveTask = useMoveTask(state, actions, (t: Task, done: boolean) => void actions.mutate("PATCH", `/api/tasks/${t.id}`, { status: done ? "done" : "open" }));
@@ -208,6 +221,11 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
   const label = (it: Item, a: Action) => (a === "move" && it.kind === "commitment" && !(it.dates as { due?: string | null } | undefined)?.due ? "Add a date" : LABEL[a]);
   const buttons = (it: Item, primary: boolean) => (
     <div className="dash-actions">
+      {it.kind === "email" && (
+        <button className="btn tiny ghost quiet" onClick={(e) => { e.stopPropagation(); setPickArea(it); }} aria-label={`Area: ${it.title}`}>
+          {it.area ? d?.areas.find((x) => x.id === it.area)?.short ?? "Area" : "Area"}
+        </button>
+      )}
       {it.actions.map((a, i) => (
         <button
           key={a}
@@ -225,8 +243,11 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
     </div>
   );
 
+  if (areaView) return <AreaView id={areaView} actions={actions} onBack={() => { setAreaView(null); void load(); }} />;
   const next = d?.next;
-  const attention = d?.attention ?? [];
+  // Home holds what needs a decision from you. Tasks and what others owe you already live on Today.
+  const onToday = (d?.attention ?? []).filter((i) => i.kind === "task" || i.kind === "commitment");
+  const attention = (d?.attention ?? []).filter((i) => i.kind !== "task" && i.kind !== "commitment");
   return (
     <div className="dash">
       <div className="dash-greeting">
@@ -234,6 +255,13 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
         <p className="dash-summary" role="status">
           {!d ? (failed ? "Here's how your day is looking." : "Looking at your day…") : <>Here's how your day is looking. <span>{d.summary}</span></>}
         </p>
+      </div>
+
+      <div className="dash-tiles" role="group" aria-label="Your day">
+        {tile("tasks", "Tasks", ["for today", "for today"])}
+        {tile("schedule", "Schedule", ["meeting left", "meetings left"])}
+        {tile("reminders", "Reminders", ["today", "today"])}
+        {tile("commitments", "Owed to you", ["open", "open"])}
       </div>
 
       {next && (
@@ -249,23 +277,43 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
         </section>
       )}
 
-      <div className="dash-tiles" role="group" aria-label="Your day">
-        {tile("tasks", "Tasks", ["for today", "for today"])}
-        {tile("schedule", "Schedule", ["meeting left", "meetings left"])}
-        {tile("reminders", "Reminders", ["today", "today"])}
-        {tile("commitments", "Waiting for", ["open", "open"])}
-      </div>
+      {d && d.areas && (
+        <section className="dash-card world" aria-label="Your world">
+          <div className="dash-card-head">
+            <span>
+              <h2 className="dash-title">Your world</h2>
+              <p className="dash-sub">Tap an area to see what's open in it.</p>
+            </span>
+          </div>
+          <div className="world-grid">
+            {d.areas.map((a) => (
+              <button key={a.id} className={`world-area ${a.alert ? "alert" : ""}`} onClick={() => setAreaView(a.id)} aria-label={`${a.name}: ${a.line}`}>
+                <span className="world-dot" aria-hidden>{a.short.charAt(0)}</span>
+                <b>{a.short}</b>
+                <span>{a.line}</span>
+                {a.alert && <em>{a.dueToday} due</em>}
+              </button>
+            ))}
+            {d.noArea > 0 && (
+              <button className="world-area none" onClick={() => setAreaView("none")} aria-label={`No area yet: ${d.noArea} items`}>
+                <span className="world-dot" aria-hidden>?</span>
+                <b>No area yet</b>
+                <span>{d.noArea} to sort</span>
+              </button>
+            )}
+          </div>
+        </section>
+      )}
 
-      {ask}
 
-      <section className="dash-card attention" aria-label="Needs your attention">
+      <section className="dash-card attention" aria-label="Needs your decision">
         <div className="dash-card-head">
           <span className="dash-icon">
             <Icon name="attention" />
           </span>
           <span>
-            <h2 className="dash-title">Also waiting on you</h2>
-            <p className="dash-sub">{!d ? "Checking…" : attention.length ? "From your tasks, calendar and email, and what others owe you. Most urgent first." : d.next ? "Nothing else is waiting on you." : "Nothing is waiting on you."}</p>
+            <h2 className="dash-title">Needs your decision</h2>
+            <p className="dash-sub">{!d ? "Checking…" : attention.length ? "Emails, drafts and approvals that wait for a yes, no or later from you. Most urgent first." : "Nothing is waiting for a decision from you."}</p>
           </span>
         </div>
         {d && attention.length > 0 && (
@@ -282,6 +330,12 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
             ))}
           </ul>
         )}
+        {state.connected?.gmail && <AwayCard actions={actions} embedded />}
+        {d && onToday.length > 0 && (
+          <button className="dash-today-link" onClick={() => actions.setView("today")}>
+            {plural(onToday.length, "task or promise")} also {onToday.length === 1 ? "needs" : "need"} you. See them on Today →
+          </button>
+        )}
         {d && (d.more > 0 || d.unsorted > 0 || d.notes.length > 0) && (
           <p className="tiny muted dash-foot">
             {d.more > 0 && <>{d.more} more in your full briefing. </>}
@@ -290,6 +344,8 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
           </p>
         )}
       </section>
+
+      {ask}
 
       {d && (d.done?.length ?? 0) > 0 && (
         <section className="dash-card done-today" aria-label="Done today">
@@ -302,6 +358,10 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
               <p className="dash-sub">{d.done!.length === 1 ? "1 thing" : `${d.done!.length} things`} you finished today: tasks, reminders and things you received.</p>
             </span>
           </div>
+          <button className="btn tiny quiet" aria-expanded={doneOpen} onClick={() => setDoneOpen((v) => !v)}>
+            {doneOpen ? "Hide" : "Show what you finished"}
+          </button>
+          {doneOpen && (
           <ul className="done-list">
             {(showAllDone ? d.done! : d.done!.slice(0, 4)).map((x, i) => (
               <li key={i}>
@@ -311,7 +371,8 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
               </li>
             ))}
           </ul>
-          {d.done!.length > 4 && (
+          )}
+          {doneOpen && d.done!.length > 4 && (
             <button className="btn tiny quiet" onClick={() => setShowAllDone((v) => !v)}>
               {showAllDone ? "Show less" : `Show all ${d.done!.length}`}
             </button>
@@ -319,7 +380,6 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
         </section>
       )}
 
-      {state.connected?.gmail && <AwayCard actions={actions} />}
 
       {picking && (
         <MoveSheet
@@ -333,6 +393,23 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
             setPicking(null);
             void act(p.it, p.mode, c === "someday" ? null : pickDay(c, date) ?? null);
           }}
+        />
+      )}
+      {pickArea && d && (
+        <ActionSheet
+          title={`Which area is this? ${pickArea.title.slice(0, 50)}`}
+          note="Nikki remembers: new email from the same sender starts in this area. Nothing changes in Gmail."
+          onClose={() => setPickArea(null)}
+          items={[
+            ...d.areas.map((a) => ({
+              label: a.name,
+              run: () => {
+                const it = pickArea;
+                void api("POST", "/api/areas/assign", { id: it.id, area: a.id, sender: it.sender ?? null }).then(() => load());
+              },
+            })),
+            { label: "No area", run: () => void api("POST", "/api/areas/assign", { id: pickArea.id, area: null, sender: pickArea.sender ?? null }).then(() => load()) },
+          ]}
         />
       )}
       {moving && (

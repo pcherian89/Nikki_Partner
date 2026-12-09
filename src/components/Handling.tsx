@@ -154,13 +154,13 @@ export function HomeStand({ actions }: { actions: AppActions }) {
 
 // ---------- Home: while you were away (inbox reviews) ----------
 
-const FINDING_LABEL: Record<string, string> = { request: "Request", action: "To do", decision: "Decision", my_promise: "Your promise", their_promise: "Waiting for", deadline_change: "Date changed", delivered: "Arrived", meeting_change: "Meeting", development: "Update" };
+const FINDING_LABEL: Record<string, string> = { request: "Request", action: "To do", decision: "Decision", my_promise: "Your promise", their_promise: "Owed to you", deadline_change: "Date changed", delivered: "Arrived", meeting_change: "Meeting", development: "Update" };
 
 /**
  * What Nikki organised from your email since you last looked, each item with its source, and one tap to keep it,
  * finish it, dismiss it or say it isn't important. Dismissed items never come back from the same email.
  */
-export function AwayCard({ actions }: { actions: AppActions }) {
+export function AwayCard({ actions, embedded = false }: { actions: AppActions; embedded?: boolean }) {
   const [s, setS] = useState<Any | null>(null);
   const [busy, setBusy] = useState(false);
   const [offer, setOffer] = useState<{ sender: string } | null>(null);
@@ -185,14 +185,17 @@ export function AwayCard({ actions }: { actions: AppActions }) {
   if (!s) return null;
   const fresh = s.findings.filter((f: Any) => f.status === "new");
   const st = s.status;
+  const Wrap = (embedded ? "div" : "section") as "div";
   return (
-    <section className="dash-card away" aria-label="While you were away">
+    <Wrap className={embedded ? "away-embed" : "dash-card away"} aria-label="While you were away">
       <div className="dash-card-head">
-        <span className="dash-icon" aria-hidden>
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.4L12 15l-1.8-4.6L5.5 9l4.7-1.4z" /><path d="M18 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" /></svg>
-        </span>
+        {!embedded && (
+          <span className="dash-icon" aria-hidden>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.4L12 15l-1.8-4.6L5.5 9l4.7-1.4z" /><path d="M18 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" /></svg>
+          </span>
+        )}
         <span>
-          <h2 className="dash-title">What Nikki found in your email</h2>
+          {embedded ? <h3 className="dash-subtitle">Organised from new email</h3> : <h2 className="dash-title">What Nikki found in your email</h2>}
           <p className="dash-sub">{s.last ? s.last.summary : "What Nikki read since you last looked, and where she put each thing."}</p>
         </span>
       </div>
@@ -332,7 +335,7 @@ export function AwayCard({ actions }: { actions: AppActions }) {
           </span>
         </p>
       )}
-    </section>
+    </Wrap>
   );
 }
 
@@ -414,7 +417,7 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
     <div className="card commitments">
       <div className="row between center-y">
         <span>
-          <h3 className="h3">Waiting for</h3>
+          <h3 className="h3">Owed to you</h3>
           <p className="section-sub">What other people owe you</p>
         </span>
         {!adding && (
@@ -425,7 +428,7 @@ export function CommitmentsCard({ actions, tasks = [], day }: { actions: AppActi
       </div>
       {!open.length && !adding && (
         <p className="muted small">
-          {day ? `Nothing expected ${day.word}.` : "Nothing you're waiting for."} Tell Nikki, for example “I’m waiting for the revised budget from the accountant”.
+          {day ? `Nothing expected ${day.word}.` : "Nothing owed to you."} Tell Nikki, for example “I’m waiting for the revised budget from the accountant”.
         </p>
       )}
       {mine.length > 0 && (

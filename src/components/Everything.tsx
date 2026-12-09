@@ -153,10 +153,10 @@ export function Everything({ state, actions }: { state: AppState; actions: AppAc
           ))}
       </section>
 
-      <section className="card list-section" aria-label="Waiting for">
-        <h2 className="h3">Waiting for {count(theirs.length + waitingTasks.length)}</h2>
+      <section className="card list-section" aria-label="Owed to you">
+        <h2 className="h3">Owed to you {count(theirs.length + waitingTasks.length)}</h2>
         <p className="section-sub">What other people owe you. Promises you made are tasks, marked with who they're for.</p>
-        {!theirs.length && !waitingTasks.length && <p className="muted small">Nothing you're waiting for. Say “I'm waiting for the revised budget from the accountant”.</p>}
+        {!theirs.length && !waitingTasks.length && <p className="muted small">Nothing owed to you. Say “I'm waiting for the revised budget from the accountant”.</p>}
         {theirs.length > 0 && <ul className="plain-list">{theirs.map(commitRow)}</ul>}
         {waitingTasks.length > 0 && <TaskList items={waitingTasks} state={state} actions={actions} onToggle={complete} />}
         {mine.filter((c) => !c.taskId).length > 0 && <ul className="plain-list">{mine.filter((c) => !c.taskId).map(commitRow)}</ul>}

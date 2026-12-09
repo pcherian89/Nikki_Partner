@@ -1,4 +1,5 @@
 import { clockIso, getProfile, type DB } from "../db.js";
+import { aboutMeBlock } from "../contextMemory.js";
 import { UserFacingError } from "../errors.js";
 import type { EmailSummary } from "./gmail.js";
 import { ask } from "./understand.js";
@@ -168,7 +169,7 @@ Judge only from the sender, subject and preview. Choose needs_reply only if a pe
   };
   const neutral = (s: string) => s.replace(/[<>]/g, " ").replace(/\s+/g, " ").trim();
   const lines = threads.map((t, i) => `${i + 1}. ${t.standing === "important" ? "★ " : ""}From: ${neutral(t.sender)}${t.senderEmail ? ` <${t.senderEmail}>` : ""} | To: ${t.accountEmail ?? ""} | Subject: ${neutral(t.subject)} | ${t.messageCount} message${t.messageCount === 1 ? "" : "s"}${t.unread ? " | unread" : ""}${t.date ? ` | ${t.date.slice(0, 10)}` : ""}\n   Preview: ${neutral(t.snippet).slice(0, 220)}`);
-  const r = await ask(db, "email_triage", system, `<emails>\n${lines.join("\n")}\n</emails>`, schema);
+  const r = await ask(db, "email_triage", system + aboutMeBlock(db, name), `<emails>\n${lines.join("\n")}\n</emails>`, schema);
   const out: (Triage | null)[] = threads.map(() => null);
   for (const it of Array.isArray(r.items) ? r.items : []) {
     const n = Number((it as any)?.n);

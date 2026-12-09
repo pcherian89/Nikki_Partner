@@ -372,6 +372,7 @@ export function emptyProfile(): Profile {
     workEnd: "",
     timezone: "",
     preferences: "",
+    aboutMe: "",
     updatedAt: null,
   };
 }

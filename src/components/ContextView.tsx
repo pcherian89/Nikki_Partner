@@ -20,7 +20,7 @@ const toForm = (p: Profile): Form => {
 export function ContextView({ state, actions }: { state: AppState; actions: AppActions }) {
   const [form, setForm] = useState<Form>(toForm(state.profile));
   const [deleteText, setDeleteText] = useState("");
-  const SINGLE = ["name", "mainOutcome", "workStart", "workEnd", "timezone"] as const;
+  const SINGLE = ["name", "aboutMe", "mainOutcome", "workStart", "workEnd", "timezone"] as const;
   const dirty = SINGLE.some((k) => (form[k] ?? "") !== (state.profile[k] ?? ""));
   useEffect(() => setForm(toForm(state.profile)), [state.profile]);
 
@@ -78,6 +78,11 @@ export function ContextView({ state, actions }: { state: AppState; actions: AppA
         <label className="field">
           <span>Name</span>
           <input value={form.name} onChange={set("name")} placeholder="What should Nikki call you?" />
+        </label>
+        <label className="field">
+          <span>About me</span>
+          <AutoTextarea value={form.aboutMe ?? ""} onChange={(v) => set("aboutMe")({ target: { value: v } })} placeholder="Who you are, your main areas of work and life, and your rules for Nikki. Short is best. Nikki reads this with every chat, email review and briefing." />
+          <span className="muted tiny">Background only. It never creates tasks, reminders or deadlines. Keep passwords and account numbers out of it.</span>
         </label>
         <label className="field">
           <span>Current priority</span>

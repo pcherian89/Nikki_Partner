@@ -147,10 +147,10 @@ function publicOrigin(): string | null {
 }
 
 /** The push payload. Works with Nikki's service worker and, when the origin is known, as a Declarative Web Push message. */
-export function pushPayload(n: Pick<NotificationItem, "id" | "category" | "title" | "body" | "sensitive" | "link">, prefs: NotificationPrefs, badge: number, kind?: string) {
+export function pushPayload(n: Pick<NotificationItem, "id" | "category" | "title" | "body" | "sensitive" | "link">, prefs: NotificationPrefs, badge: number, kind?: string, hiddenBody?: string) {
   const hide = n.sensitive && !prefs.showSensitivePreviews;
   const title = hide ? "Nikki" : n.title;
-  const body = hide ? `New ${CATEGORY_LABEL[n.category].toLowerCase().replace(/s$/, "")} item. Open Nikki to see it.` : n.body;
+  const body = hide ? hiddenBody || `New ${CATEGORY_LABEL[n.category].toLowerCase().replace(/s$/, "")} item. Open Nikki to see it.` : n.body;
   const url = n.link ?? "/";
   const payload: Record<string, unknown> = { kind: kind ?? n.category, id: n.id, title, body, tag: n.id, url, badge };
   const origin = publicOrigin();
@@ -176,6 +176,8 @@ export interface NotifyInput {
   kind?: string;
   /** Reminders the user set for a time are delivered even in quiet hours. */
   bypassQuiet?: boolean;
+  /** What the lock screen says when private details are hidden: no names or subjects, but still useful ("3 important emails"). */
+  hiddenBody?: string;
 }
 
 export async function notify(db: DB, input: NotifyInput): Promise<{ item: NotificationItem; created: boolean; pushed: number }> {
@@ -196,7 +198,7 @@ export async function notify(db: DB, input: NotifyInput): Promise<{ item: Notifi
   else {
     try {
       const row = db.prepare("SELECT * FROM notifications WHERE id = ?").get(id) as Row;
-      pushed = await sendPush(db, pushPayload(toItem(row), prefs, unreadCount(db), input.kind), priority === "low" ? "normal" : "high");
+      pushed = await sendPush(db, pushPayload(toItem(row), prefs, unreadCount(db), input.kind, input.hiddenBody), priority === "low" ? "normal" : "high");
       status = pushed > 0 ? "sent" : "no_device";
     } catch {
       status = "failed";
