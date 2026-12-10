@@ -341,6 +341,35 @@ function keepOwnCopy(db: DB, acc: GoogleAccount, c: CalChange, eventId: string |
   if (c.date === today || c.date === addDays(today, 1)) rebuildPlanMeetings(db, c.date, today);
 }
 
+/**
+ * Once: meetings Nikki added before reminders came in (10 Dec) get their 30-minute reminder too, if still ahead and
+ * not moved or cancelled since. Reads Nikki's own records only; nothing is asked of Google.
+ */
+export async function backfillMeetingReminders(db: DB, tz: string) {
+  if (getSetting(db, "meeting_reminders_backfill_v1")) return;
+  setSetting(db, "meeting_reminders_backfill_v1", "1");
+  const rows = db.prepare("SELECT params, result FROM actions WHERE kind IN ('google.calendar_change','google.calendar_invite') AND status = 'succeeded' ORDER BY created_at").all() as { params: string; result: string | null }[];
+  const latest = new Map<string, CalChange | null>();
+  for (const r of rows) {
+    try {
+      const p = JSON.parse(r.params) as CalChange;
+      const res = r.result ? JSON.parse(r.result) : {};
+      const ev = p.op === "create" ? res.eventId : p.eventId;
+      if (ev) latest.set(`${p.accountId}|${ev}`, p.op === "delete" ? null : p);
+    } catch {
+      /* skip */
+    }
+  }
+  for (const [key, c] of latest) {
+    if (!c || c.allDay || !c.start) continue;
+    const [accId, ev] = key.split("|");
+    if (getSetting(db, `meeting_reminder:${accId}:${ev}`)) continue;
+    const acc = googleAccount(db, accId);
+    if (!acc) continue;
+    await meetingReminder(db, acc, { ...c, op: "create", tz }, ev).catch(() => null);
+  }
+}
+
 const REMIND_BEFORE = 30;
 /**
  * A meeting Nikki adds gets a Nikki reminder 30 minutes before it starts (shown under Reminders, in the meeting's area

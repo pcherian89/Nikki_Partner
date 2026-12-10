@@ -339,6 +339,18 @@ test("if Nikki can't read the calendar back, the meeting she added is still on h
   assert.equal((db().prepare("SELECT COUNT(*) n FROM meetings WHERE title = 'Sutherland onboarding call' AND deleted = 0").get() as any).n, 1);
 });
 
+test("meetings Nikki added before reminders existed get their 30-minute reminder once", async () => {
+  const { backfillMeetingReminders } = await import("../google/calendarWrite.js");
+  db().prepare("DELETE FROM reminders WHERE title = 'Sutherland KT meeting at 3:30 PM'").run();
+  db().prepare("DELETE FROM settings WHERE key LIKE 'meeting_reminder:%' OR key = 'meeting_reminders_backfill_v1'").run();
+  await backfillMeetingReminders(db(), TZ);
+  const r = db().prepare("SELECT remind_at FROM reminders WHERE title = 'Sutherland KT meeting at 3:30 PM' AND status = 'pending'").all() as any[];
+  assert.equal(r.length, 1);
+  assert.equal(r[0].remind_at, "2026-12-07T09:30:00.000Z");
+  await backfillMeetingReminders(db(), TZ);
+  assert.equal((db().prepare("SELECT COUNT(*) n FROM reminders WHERE title = 'Sutherland KT meeting at 3:30 PM'").get() as any).n, 1, "only once");
+});
+
 test("two timed meetings in one message: the second is offered right after you answer the first", async () => {
   calendarReading = { op: "create", summary: "Revivo call", date: "2026-12-03", start: "10:00", minutes: 30, also: [{ summary: "Avagama site visit", date: "2026-12-04", start: "11:00", end: "" }] };
   const rr = await api("POST", "/api/messages", { text: "add a Revivo call on Thursday at 10am and an Avagama site visit on Friday at 11am" });

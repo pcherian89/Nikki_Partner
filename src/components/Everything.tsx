@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AppState, Task, TaskPriority, TaskStatus } from "../../shared/types";
 import type { AppActions } from "../App";
-import { fmtDate, fmtDuration } from "../util";
+import { fmtDate, fmtDuration, fmtRange } from "../util";
 import { api } from "../api";
 import { useHandling } from "./Handling";
 import { whenLabel } from "./Reminders";
@@ -151,6 +151,32 @@ export function Everything({ state, actions }: { state: AppState; actions: AppAc
               <TaskList items={g.items} state={state} actions={actions} onToggle={complete} />
             </div>
           ))}
+      </section>
+
+      <section className="card list-section" aria-label="Schedule">
+        {(() => {
+          const meets = [...state.meetings.map((m) => ({ ...m, date: m.date ?? state.today })), ...state.tomorrow.meetings.map((m) => ({ ...m, date: m.date ?? state.tomorrow.date })), ...state.upcoming].filter((m, i, a) => a.findIndex((x) => x.id === m.id) === i);
+          return (
+            <>
+              <h2 className="h3">Schedule {count(meets.length)}</h2>
+              <p className="section-sub">Meetings, appointments and events from today to the next four weeks.</p>
+              {meets.length ? (
+                <ul className="plain-list">
+                  {meets.map((m) => (
+                    <li key={m.id} className="reminder-row">
+                      <span className="reminder-text">
+                        <span className="muted small">{m.date === state.today ? "Today" : m.date === state.tomorrow.date ? "Tomorrow" : fmtDate(m.date)} · {fmtRange(m.start, m.end)} · </span>
+                        <strong>{m.title}</strong>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="muted small">No meetings or appointments coming up.</p>
+              )}
+            </>
+          );
+        })()}
       </section>
 
       <section className="card list-section" aria-label="All reminders">
