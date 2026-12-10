@@ -278,15 +278,15 @@ test("'add dinner tomorrow at 7 pm': one card, nothing changes until yes; then a
   assert.match(calendarChangeStatus(db(), "dinner")!, /^Yes\. Added “Dinner” to Google Calendar .*, and I checked it in Google Calendar\./);
 });
 
-test("Pothen's two-in-one message: Monday's timed meeting gets a card; today's meeting with no fixed time becomes a task; area and a 30-minute reminder follow", async () => {
+test("Pothen's two-in-one message: Monday's timed meeting gets a card; today's meeting with no fixed time becomes a task “Fix time for …” (done once the meeting is added); area and a 30-minute reminder follow", async () => {
   const { areaRows } = await import("../areas.js");
   calendarReading = { op: "create", summary: "Sutherland KT meeting", date: "2026-12-07", start: "15:30", minutes: 60, also: [{ summary: "SRTSU meeting", date: "2026-12-01", start: "", end: "" }] };
   await api("POST", "/api/messages", { text: "Sutherland KT meeting on Monday at 3:30 pm , SRTSU meeting today but time is not fixed" });
   let m = last();
   assert.match(m.text, /^Add “Sutherland KT meeting” to Google Calendar/);
-  assert.match(m.text, /I've added “SRTSU meeting \(time not fixed yet\)” to your tasks for today, under LiveInSports \/ SRTSU\./);
+  assert.match(m.text, /I've added a task for today: “Fix time for SRTSU meeting”, under LiveInSports \/ SRTSU\./);
   assert.match(m.text, /Shall I go ahead\?$/, "the question stays last");
-  const task = db().prepare("SELECT id, planned_date FROM tasks WHERE title = 'SRTSU meeting (time not fixed yet)'").get() as { id: string; planned_date: string };
+  const task = db().prepare("SELECT id, planned_date FROM tasks WHERE title = 'Fix time for SRTSU meeting'").get() as { id: string; planned_date: string };
   assert.equal(task.planned_date, "2026-12-01");
   assert.ok(areaRows(db(), TZ, "2026-12-01", "srtsu").some((r) => r.id === `task:${task.id}`), "in SRTSU by its own name");
   await api("POST", "/api/messages", { text: "Yes, add it" });
@@ -302,8 +302,14 @@ test("Pothen's two-in-one message: Monday's timed meeting gets a card; today's m
   // Saying it again doesn't make a second task.
   calendarReading = { op: "none", also: [{ summary: "SRTSU meeting", date: "2026-12-01", start: "", end: "" }] };
   await api("POST", "/api/messages", { text: "SRTSU meeting today, time not fixed" });
-  assert.match(last().text, /^I've added “SRTSU meeting \(time not fixed yet\)”/);
-  assert.equal((db().prepare("SELECT COUNT(*) n FROM tasks WHERE title = 'SRTSU meeting (time not fixed yet)'").get() as { n: number }).n, 1);
+  assert.match(last().text, /^I've added a task for today: “Fix time for SRTSU meeting”/);
+  assert.equal((db().prepare("SELECT COUNT(*) n FROM tasks WHERE title = 'Fix time for SRTSU meeting'").get() as { n: number }).n, 1);
+  // The time is fixed: the meeting goes in the calendar and the "Fix time" task is done by itself.
+  calendarReading = { op: "create", summary: "SRTSU meeting", date: "2026-12-01", start: "17:00", minutes: 60 };
+  await api("POST", "/api/messages", { text: "SRTSU meeting today at 5 pm" });
+  await api("POST", "/api/messages", { text: "Yes, add it" });
+  assert.match(last().text, /^Done\. /);
+  assert.equal((db().prepare("SELECT status FROM tasks WHERE id = ?").get(task.id) as { status: string }).status, "done");
 });
 
 test("if Nikki can't read the calendar back, the meeting she added is still on her lists", async () => {
@@ -709,4 +715,13 @@ test("'their latest email' is the newest email FROM them: not an old conversatio
   } finally {
     google.threads = null;
   }
+});
+
+test("earlier '(time not fixed yet)' tasks get the 'Fix time for …' wording once", async () => {
+  const { renameOldFixTimeTasks } = await import("../fixTime.js");
+  const { createTask, setSetting } = await import("../db.js");
+  setSetting(db(), "fix_time_tasks_v1", "");
+  const t = createTask(db(), { title: "Avagama call (time not fixed yet)", plannedDate: "2026-12-02", source: "user" });
+  renameOldFixTimeTasks(db());
+  assert.equal((db().prepare("SELECT title FROM tasks WHERE id = ?").get(t.id) as { title: string }).title, "Fix time for Avagama call");
 });

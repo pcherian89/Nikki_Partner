@@ -9,6 +9,7 @@ import { logActivity } from "../system/activity.js";
 import { accessToken, accountName, googleAccount, markNeedsReconnect, usableAccounts, type GoogleAccount } from "./accounts.js";
 import { eventsBetween, isRestricted, syncGoogleCalendar } from "./calendarSync.js";
 import { rebuildPlanMeetings } from "../planOps.js";
+import { fixTimeDone } from "../fixTime.js";
 import { arr, callReadTool, callWriteTool, GoogleError } from "./mcp.js";
 
 /**
@@ -300,7 +301,10 @@ async function finish(db: DB, acc: GoogleAccount, c: CalChange, providerResult: 
   if (c.op !== "create" || check.verified) rememberAccount(db, acc.id);
   // Refresh Nikki's copy so Today, the planner and briefings see the change straight away.
   await syncGoogleCalendar(db, acc.id, c.tz).catch(() => undefined);
-  if (c.op === "create") keepOwnCopy(db, acc, c, eventId);
+  if (c.op === "create") {
+    keepOwnCopy(db, acc, c, eventId);
+    fixTimeDone(db, c.date, c.summary);
+  }
   const reminder = await meetingReminder(db, acc, c, eventId).catch(() => null);
   logActivity(db, "user", `calendar.${c.op}`, acc.id, { verified: check.verified }, acc.spaceId);
   return { eventId, verified: check.verified, link: check.link, ...(check.note ? { note: check.note } : {}), ...(reminder ? { reminder } : {}) };
