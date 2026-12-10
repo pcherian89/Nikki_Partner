@@ -94,6 +94,12 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
   const [doneOpen, setDoneOpen] = useState(false);
   const [showAllAttention, setShowAllAttention] = useState(false);
   const [areaView, setAreaView] = useState<string | null>(null);
+  // The Home tab (or Nikki's name) takes you from an area page back to Home.
+  useEffect(() => {
+    const back = () => setAreaView(null);
+    window.addEventListener("nikki:home-tab", back);
+    return () => window.removeEventListener("nikki:home-tab", back);
+  }, []);
   const [pickArea, setPickArea] = useState<Item | null>(null);
   const [more, setMore] = useState<Item | null>(null);
   const [picking, setPicking] = useState<{ it: Item; mode: "task" | "later" } | null>(null);

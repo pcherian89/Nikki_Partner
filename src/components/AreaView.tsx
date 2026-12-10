@@ -73,9 +73,6 @@ export function AreaView({ id, actions, onBack, onOpenArea }: { id: string; acti
   return (
     <div className="dash area-view" data-area={id}>
       <div className="area-head">
-        <button className="btn tiny ghost" onClick={onBack}>
-          ← Home
-        </button>
         <div className="area-title">
           <span className="area-badge" aria-hidden>
             <AreaIcon id={id} size={28} />
@@ -87,8 +84,9 @@ export function AreaView({ id, actions, onBack, onOpenArea }: { id: string; acti
         </div>
       </div>
       {failed && <p className="muted">Couldn't load this area. Try again in a moment.</p>}
-      {empty && <section className="dash-card"><p className="muted">{id === "none" ? "Everything has an area. Nice." : `Nothing open in ${d.name} right now. Tell Nikki anything for it, for example “${d.name.split(" /")[0]} meeting on Monday at 3:30”, and it will show here.`}</p></section>}
-      {tasks.length > 0 && (
+      {empty && id !== "none" && <p className="muted small area-empty">Nothing open in {d!.name} right now. Tell Nikki anything for it, for example “{d!.name.split(" /")[0]} meeting on Monday at 3:30”, and it will show here.</p>}
+      {empty && id === "none" && <section className="dash-card"><p className="muted">Everything has an area. Nice.</p></section>}
+      {d && (id !== "none" || tasks.length > 0) && (
         <section className="dash-card" aria-label="Tasks">
           <h2 className="dash-title">Tasks</h2>
           <ul className="dash-list">
@@ -103,12 +101,13 @@ export function AreaView({ id, actions, onBack, onOpenArea }: { id: string; acti
               </li>
             ))}
           </ul>
+          {!tasks.length && <p className="muted small">No open tasks here.</p>}
         </section>
       )}
-      {meets.length > 0 && (
-        <section className="dash-card" aria-label="Meetings">
-          <h2 className="dash-title">Meetings</h2>
-          <p className="dash-sub">From your calendar, the next four weeks.</p>
+      {d && id !== "none" && (
+        <section className="dash-card" aria-label="Schedule">
+          <h2 className="dash-title">Schedule</h2>
+          <p className="dash-sub">Meetings and events in your calendar for this area.</p>
           <ul className="dash-list">
             {meets.map((r) => (
               <li key={r.id} className="dash-row">
@@ -120,9 +119,10 @@ export function AreaView({ id, actions, onBack, onOpenArea }: { id: string; acti
               </li>
             ))}
           </ul>
+          {!meets.length && <p className="muted small">No meetings or events for this area.</p>}
         </section>
       )}
-      {rems.length > 0 && (
+      {d && (id !== "none" || rems.length > 0) && (
         <section className="dash-card" aria-label="Reminders">
           <h2 className="dash-title">Reminders</h2>
           <ul className="dash-list">
@@ -136,9 +136,10 @@ export function AreaView({ id, actions, onBack, onOpenArea }: { id: string; acti
               </li>
             ))}
           </ul>
+          {!rems.length && <p className="muted small">No reminders here.</p>}
         </section>
       )}
-      {owed.length > 0 && (
+      {d && (id !== "none" || owed.length > 0) && (
         <section className="dash-card" aria-label="Owed to you">
           <h2 className="dash-title">Owed to you</h2>
           <p className="dash-sub">What other people promised you.</p>
@@ -156,6 +157,7 @@ export function AreaView({ id, actions, onBack, onOpenArea }: { id: string; acti
               </li>
             ))}
           </ul>
+          {!owed.length && <p className="muted small">Nothing owed to you here.</p>}
         </section>
       )}
       {mail.length > 0 && (
