@@ -315,7 +315,7 @@ export default function App() {
               ["context", "Context"],
             ] as const
           ).map(([k, label]) => (
-            <button key={k} className={`tab ${view === k ? "active" : ""}`} onClick={() => setView(k)} aria-current={view === k} aria-label={label}>
+            <button key={k} className={`tab ${view === k ? "active" : ""}`} onClick={() => { if (k === "home") window.dispatchEvent(new Event("nikki:home-tab")); setView(k); }} aria-current={view === k} aria-label={label}>
               {label}
             </button>
           ))}

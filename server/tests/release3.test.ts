@@ -351,6 +351,19 @@ test("meetings Nikki added before reminders existed get their 30-minute reminder
   assert.equal((db().prepare("SELECT COUNT(*) n FROM reminders WHERE title = 'Sutherland KT meeting at 3:30 PM'").get() as any).n, 1, "only once");
 });
 
+test("a meeting plus a task and a reminder in one message: the meeting gets a card, the task and reminder go straight onto Nikki's lists", async () => {
+  calendarReading = { op: "create", summary: "Revivo investor call", date: "2026-12-04", start: "16:00", minutes: 60, also: [{ kind: "task", summary: "Prepare the Revivo deck", date: "2026-12-03", start: "", end: "" }, { kind: "reminder", summary: "Print the deck", date: "2026-12-04", start: "14:00", end: "" }] };
+  await api("POST", "/api/messages", { text: "add the Revivo investor call Friday 4pm, I need to prepare the deck Thursday and remind me Friday at 2 to print it" });
+  const m = last();
+  assert.match(m.text, /^Add “Revivo investor call” to Google Calendar/);
+  assert.match(m.text, /I've added “Prepare the Revivo deck” to your tasks for Thursday 3, under Revivo\./);
+  assert.match(m.text, /I'll remind you Friday 4 at 2 PM: “Print the deck”\./);
+  assert.match(m.text, /Shall I go ahead\?$/);
+  assert.ok(db().prepare("SELECT 1 FROM tasks WHERE title = 'Prepare the Revivo deck' AND planned_date = '2026-12-03'").get());
+  assert.ok(db().prepare("SELECT 1 FROM reminders WHERE title = 'Print the deck' AND remind_at = '2026-12-04T08:30:00.000Z'").get());
+  await api("POST", "/api/messages", { text: "no" });
+});
+
 test("two timed meetings in one message: the second is offered right after you answer the first", async () => {
   calendarReading = { op: "create", summary: "Revivo call", date: "2026-12-03", start: "10:00", minutes: 30, also: [{ summary: "Avagama site visit", date: "2026-12-04", start: "11:00", end: "" }] };
   const rr = await api("POST", "/api/messages", { text: "add a Revivo call on Thursday at 10am and an Avagama site visit on Friday at 11am" });
@@ -613,7 +626,10 @@ test("calendar wording: informal phrasing and small slips reach the calendar ste
   const no = ["remind me to call Ravi tomorrow at 5", "add a task to send the deck by friday", "thanks!", "what's the weather like"];
   for (const t of yes) assert.equal(needsUnderstanding(db(), t), true, t);
   for (const t of no) assert.equal(needsUnderstanding(db(), t) && /remind|task/.test(t), false, t);
-  assert.match(mixedCalendarNote(db(), "remind me to call Ravi and add dinner tomorrow at 7")!, /never say it is in Google Calendar/);
+  // A meeting plus a reminder or task: the calendar step does the meeting and puts the rest on Nikki's lists.
+  assert.equal(needsUnderstanding(db(), "remind me to prepare and add dinner with Asha tomorrow at 7"), true);
+  assert.equal(mixedCalendarNote(db(), "remind me to prepare and add dinner with Asha tomorrow at 7"), undefined);
+  assert.match(mixedCalendarNote(db(), "remind me to email Ravi and add the gym tomorrow at 7")!, /never say it is in Google Calendar/);
   assert.equal(mixedCalendarNote(db(), "remind me to call Ravi tomorrow"), undefined);
   assert.equal(mixedCalendarNote(db(), "add dinner tomorrow at 7"), undefined);
 });

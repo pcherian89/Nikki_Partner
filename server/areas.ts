@@ -126,13 +126,12 @@ function gather(db: DB, tz: string, today: string) {
   const map = read(db, ITEMS);
   const tasks = (db.prepare("SELECT id, title, deadline, planned_date FROM tasks WHERE deleted = 0 AND status = 'open' AND type = 'action' ORDER BY COALESCE(deadline, planned_date, '9999'), title").all() as TRow[]).map((t) => ({ t, area: areaOf(db, `task:${t.id}`, null, map, t.title) }));
   const rems = (db.prepare("SELECT id, title, remind_at, task_id FROM reminders WHERE status IN ('pending','due') ORDER BY remind_at").all() as RRow[])
-    .filter((r) => localDate(r.remind_at, tz) <= today)
     .map((r) => ({ r, area: areaOf(db, r.task_id ? `task:${r.task_id}` : `reminder:${r.id}`, null, map, r.task_id ? null : r.title) }));
   const owed = openCommitments(db)
     .filter((c) => c.direction === "theirs")
     .map((c) => ({ c, area: areaOf(db, c.taskId ? `task:${c.taskId}` : `commitment:${c.id}`, null, map) }));
-  // Meetings from today to four weeks ahead, in the area their title names (or the one you tapped).
-  const meetings = (db.prepare("SELECT id, date, title, start, end FROM meetings WHERE deleted = 0 AND date >= ? AND date <= ? ORDER BY date, start").all(today, addDays(today, 28)) as MRow[]).map((m) => ({ m, area: areaOf(db, `meeting:${m.id}`, null, map, m.title) }));
+  // Meetings from today as far ahead as Nikki copies your calendar (about a month), in the area their title names (or the one you tapped).
+  const meetings = (db.prepare("SELECT id, date, title, start, end FROM meetings WHERE deleted = 0 AND date >= ? AND date <= ? ORDER BY date, start").all(today, addDays(today, 31)) as MRow[]).map((m) => ({ m, area: areaOf(db, `meeting:${m.id}`, null, map, m.title) }));
   return { tasks, rems, owed, meetings };
 }
 
@@ -166,7 +165,10 @@ export function areaRows(db: DB, tz: string, today: string, area: string): AreaR
   }
   for (const { r, area: a } of g.rems) {
     if (a !== want || r.task_id) continue; // a task's reminder is shown with the task
-    rows.push({ id: `reminder:${r.id}`, kind: "reminder", title: r.title, detail: "Reminder", area: a });
+    const when = new Date(r.remind_at);
+    const d = localDate(r.remind_at, tz);
+    const time = new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" }).format(when);
+    rows.push({ id: `reminder:${r.id}`, kind: "reminder", title: r.title, detail: `${d < today ? "Was due " : ""}${dayLabel(d, today)}, ${time}`, area: a });
   }
   for (const { m, area: a } of g.meetings) {
     if (a !== want || want === null) continue; // meetings with no area aren't listed under "No area yet"
