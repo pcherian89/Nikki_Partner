@@ -317,6 +317,14 @@ test("if Nikki can't read the calendar back, the meeting she added is still on h
     assert.deepEqual({ ...row }, { date: "2026-12-09", start: "11:00", end: "11:30" });
     const { areaRows } = await import("../areas.js");
     assert.ok(areaRows(db(), TZ, "2026-12-01", "sutherland").some((r) => r.title === "Sutherland onboarding call"), "on the Sutherland page");
+    // Asked again while Google still won't show that time: Nikki's own record says it's there, so no second event.
+    db().prepare("DELETE FROM meetings WHERE title = 'Sutherland onboarding call'").run();
+    const n0 = google.events.filter((e) => e.summary === "Sutherland onboarding call").length;
+    await api("POST", "/api/messages", { text: "add Sutherland onboarding call next Wednesday at 11" });
+    await api("POST", "/api/messages", { text: "Yes, add it" });
+    assert.match(last().text, /already in your Google Calendar/);
+    assert.equal(google.events.filter((e) => e.summary === "Sutherland onboarding call").length, n0, "not added twice");
+    assert.ok(db().prepare("SELECT 1 FROM meetings WHERE title = 'Sutherland onboarding call' AND deleted = 0").get(), "back on Nikki's lists");
   } finally {
     google.listFails = false;
   }

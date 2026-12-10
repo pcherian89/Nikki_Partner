@@ -36,6 +36,11 @@ export const STALE_MS = 10 * 60_000;
 export const UNAVAILABLE_RETRY_MS = 6 * 60 * 60_000;
 
 /** True when the failure means Calendar access isn't offered for this account, rather than a passing problem. */
+/** Google refused because something in that stretch is restricted (DLP / grounding rules), not the whole calendar. */
+export function isRestricted(e: unknown): boolean {
+  return e instanceof GoogleError && /DLP|grounding|restricted/i.test(e.message);
+}
+
 export function isUnavailable(e: unknown): boolean {
   if (!(e instanceof GoogleError)) return false;
   if (e.code === "forbidden") return true;
@@ -394,46 +399,52 @@ async function doSync(
     // One calendar Google won't let Nikki read (a restricted work calendar, say) must not hide all the others: skip it,
     // keep Nikki's earlier copy of it, and read the rest. Only when every calendar fails does the whole sync fail.
     const failed: { cal: CalendarEntry; error: unknown }[] = [];
+    const blockedDays: string[] = [];
     for (const cal of chosen) {
       const before = { timed: timed.length, allDay: allDay.length };
       try {
-        let pageToken: string | undefined;
-        for (let page = 0; page < 6; page++) {
-          const r = await call(db, acc, "list_events", {
-            calendarId: cal.id,
-            startTime: `${fromDate}T00:00:00`,
-            endTime: `${addDays(today, SYNC_DAYS)}T00:00:00`,
-            timeZone: tz,
-            pageSize: 250,
-            orderBy: "startTime",
-            ...(pageToken ? { pageToken } : {}),
-          });
-          for (const ev of arr<GEvent>(r.events ?? r.items).filter(
-            (e) => e && typeof e === "object",
-          )) {
-            for (const o of convertEvent(ev, tz, from, to)) {
-              if (o.kind === "timed")
-                timed.push({
-                  mid: meetingId(acc.id, cal.id, ev.id, o.startIso),
-                  cal,
-                  ev,
-                  date: o.date,
-                  start: o.start,
-                  end: o.end,
-                  title: o.title,
-                });
-              else
-                allDay.push({
-                  mid: meetingId(acc.id, cal.id, ev.id, `${o.date}`),
-                  cal,
-                  ev,
-                  date: o.date,
-                  title: o.title,
-                });
+        // Google can refuse a whole read when something in that stretch of time is restricted (a work invite under
+        // DLP rules). Then Nikki reads the stretch in weeks, and a refused week day by day, so only the days Google
+        // won't show are left out instead of your whole calendar.
+        const readRange = async (s: string, e: string) => {
+          let pageToken: string | undefined;
+          for (let page = 0; page < 6; page++) {
+            const r = await call(db, acc, "list_events", { calendarId: cal.id, startTime: `${s}T00:00:00`, endTime: `${e}T00:00:00`, timeZone: tz, pageSize: 250, orderBy: "startTime", ...(pageToken ? { pageToken } : {}) });
+            for (const ev of arr<GEvent>(r.events ?? r.items).filter((x) => x && typeof x === "object")) {
+              for (const o of convertEvent(ev, tz, from, to)) {
+                if (o.kind === "timed") timed.push({ mid: meetingId(acc.id, cal.id, ev.id, o.startIso), cal, ev, date: o.date, start: o.start, end: o.end, title: o.title });
+                else allDay.push({ mid: meetingId(acc.id, cal.id, ev.id, `${o.date}`), cal, ev, date: o.date, title: o.title });
+              }
+            }
+            pageToken = r.nextPageToken;
+            if (!pageToken) break;
+          }
+        };
+        const endAll = addDays(today, SYNC_DAYS);
+        try {
+          await readRange(fromDate, endAll);
+        } catch (e) {
+          if (!isRestricted(e)) throw e;
+          let anyRead = false;
+          for (let w = fromDate; w < endAll; w = addDays(w, 7)) {
+            const wEnd = addDays(w, 7) < endAll ? addDays(w, 7) : endAll;
+            try {
+              await readRange(w, wEnd);
+              anyRead = true;
+            } catch (e2) {
+              if (!isRestricted(e2)) throw e2;
+              for (let d = w; d < wEnd; d = addDays(d, 1)) {
+                try {
+                  await readRange(d, addDays(d, 1));
+                  anyRead = true;
+                } catch (e3) {
+                  if (!isRestricted(e3)) throw e3;
+                  blockedDays.push(d);
+                }
+              }
             }
           }
-          pageToken = r.nextPageToken;
-          if (!pageToken) break;
+          if (!anyRead) throw e;
         }
       } catch (e) {
         if (
@@ -545,9 +556,13 @@ async function doSync(
           stamp,
         );
       }
-      const skipped = failed.length
-        ? `Couldn't read ${failed.map((f) => `“${f.cal.name}”`).join(", ")} (Google refused it); your other calendars are up to date.`
-        : null;
+      // Days Google wouldn't show: the meetings Nikki added there herself (from her own records) stay on your lists.
+      if (blockedDays.length) restoreOwnMeetings(db, acc.id, new Set(blockedDays), stamp);
+      const skippedCals = failed.length ? `Couldn't read ${failed.map((f) => `“${f.cal.name}”`).join(", ")} (Google refused it); your other calendars are up to date.` : "";
+      const skippedDays = blockedDays.length
+        ? `Google wouldn't show ${blockedDays.length === 1 ? "one day" : `${blockedDays.length} days`} (${blockedDays.slice(0, 4).map((d) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" })).join(", ")}${blockedDays.length > 4 ? "…" : ""}) because something there is restricted, probably a work invite. Everything else is up to date, and meetings Nikki added still show.`
+        : "";
+      const skipped = [skippedCals, skippedDays].filter(Boolean).join(" ") || null;
       db.prepare(
         "UPDATE connected_accounts SET sync_status = 'ok', last_sync_at = ?, last_error = ? WHERE id = ?",
       ).run(stamp, skipped, acc.id);
@@ -566,6 +581,17 @@ async function doSync(
     const msg = (e as Error).message;
     if (e instanceof GoogleError && e.code === "auth")
       await markNeedsReconnect(db, accountId, msg);
+    // Google wouldn't show any of it: the meetings Nikki added herself still show, from her own records.
+    if (isRestricted(e)) {
+      const days = new Set<string>();
+      for (let d = fromDate; d < addDays(today, SYNC_DAYS); d = addDays(d, 1)) days.add(d);
+      try {
+        restoreOwnMeetings(db, accountId, days, clockIso());
+        for (const d of [today, addDays(today, 1)]) rebuildPlanMeetings(db, d, today);
+      } catch {
+        /* best effort */
+      }
+    }
     // Google asked for your permission (it can't be answered in the background): the account card shows the question.
     const needsApproval =
       e instanceof GoogleError && e.code === "approval_needed";
@@ -616,6 +642,31 @@ async function doSync(
       calendars: 0,
       error: msg,
     };
+  }
+}
+
+/** Meetings Nikki added in this account (latest change per event wins; cancelled ones are left out), on the given days. */
+function restoreOwnMeetings(db: DB, accountId: string, days: Set<string>, stamp: string) {
+  const rows = db.prepare("SELECT params, result FROM actions WHERE kind IN ('google.calendar_change','google.calendar_invite') AND status = 'succeeded' ORDER BY created_at").all() as { params: string; result: string | null }[];
+  const latest = new Map<string, { date: string; start: string | null; end: string | null; summary: string; calendarId: string } | null>();
+  for (const r of rows) {
+    let p: Record<string, any>, res: Record<string, any>;
+    try {
+      p = JSON.parse(r.params);
+      res = r.result ? JSON.parse(r.result) : {};
+    } catch {
+      continue;
+    }
+    if (p.accountId !== accountId) continue;
+    const ev = p.op === "create" ? res.eventId : p.eventId;
+    if (!ev) continue;
+    latest.set(ev, p.op === "delete" || p.allDay ? null : { date: p.date, start: p.start, end: p.end, summary: p.summary, calendarId: p.calendarId });
+  }
+  const has = db.prepare("SELECT 1 FROM meetings WHERE deleted = 0 AND date = ? AND start = ? AND lower(title) = lower(?)");
+  const ins = db.prepare("INSERT OR REPLACE INTO meetings (id, date, title, start, end, created_at, deleted, source, feed_id) VALUES (?, ?, ?, ?, ?, ?, 0, 'calendar', ?)");
+  for (const [ev, m] of latest) {
+    if (!m || !m.start || !m.end || !days.has(m.date) || has.get(m.date, m.start, m.summary)) continue;
+    ins.run(`gown:${createHash("sha256").update(`${accountId}|${ev}`).digest("hex").slice(0, 24)}`, m.date, m.summary, m.start, m.end, stamp, feedIdFor(accountId, m.calendarId));
   }
 }
 
@@ -693,8 +744,8 @@ const lastAuto = new Map<string, number>();
 export function syncGoogleStale(db: DB, tz: string) {
   // Once after the 10 Dec fix (a refused calendar no longer stops the rest): try every account now rather than
   // waiting out the 6-hour pause an earlier refusal set.
-  const retryNow = !getSetting(db, "calendar_retry_after_fix_v1");
-  if (retryNow) setSetting(db, "calendar_retry_after_fix_v1", "1");
+  const retryNow = !getSetting(db, "calendar_retry_after_fix_v2");
+  if (retryNow) setSetting(db, "calendar_retry_after_fix_v2", "1");
   for (const a of usableAccounts(db, "calendar")) {
     if (retryNow) {
       lastAuto.set(a.id, Date.now());
@@ -705,7 +756,7 @@ export function syncGoogleStale(db: DB, tz: string) {
     const tried = lastAuto.get(a.id) ?? 0;
     if (
       Date.now() - Math.max(last, tried) <
-      (a.syncStatus === "unavailable" ? UNAVAILABLE_RETRY_MS : STALE_MS)
+      (a.syncStatus === "unavailable" ? UNAVAILABLE_RETRY_MS : /wouldn't show|restricted/i.test(a.lastError ?? "") ? 60 * 60_000 : STALE_MS) // reading day by day costs more calls: hourly
     )
       continue;
     lastAuto.set(a.id, Date.now());
