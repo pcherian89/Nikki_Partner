@@ -581,8 +581,8 @@ async function doSync(
     const msg = (e as Error).message;
     if (e instanceof GoogleError && e.code === "auth")
       await markNeedsReconnect(db, accountId, msg);
-    // Google wouldn't show any of it: the meetings Nikki added herself still show, from her own records.
-    if (isRestricted(e)) {
+    // Google couldn't be read: the meetings Nikki added herself still show, from her own records.
+    if (!(e instanceof GoogleError && e.code === "auth")) {
       const days = new Set<string>();
       for (let d = fromDate; d < addDays(today, SYNC_DAYS); d = addDays(d, 1)) days.add(d);
       try {
@@ -746,6 +746,7 @@ export function syncGoogleStale(db: DB, tz: string) {
   // waiting out the 6-hour pause an earlier refusal set.
   const retryNow = !getSetting(db, "calendar_retry_after_fix_v2");
   if (retryNow) setSetting(db, "calendar_retry_after_fix_v2", "1");
+  void import("./calendarWrite.js").then((m) => m.backfillMeetingReminders(db, tz)).catch(() => undefined);
   for (const a of usableAccounts(db, "calendar")) {
     if (retryNow) {
       lastAuto.set(a.id, Date.now());
