@@ -50,6 +50,8 @@ const google = {
   nextId: 1,
   /** When set, Gmail search answers with these conversations, in this (relevance, not date) order. */
   threads: null as null | Record<string, any>[],
+  /** Reading events fails (a blocked calendar): writes still work. */
+  listFails: false,
 };
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -127,6 +129,7 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
     return reply(applyWrite(name, a));
   }
   if (name === "list_calendars") return reply({ calendars: [{ id: "pothen.test@gmail.com", summary: "Pothen", primary: true }] });
+  if (name === "list_events" && google.listFails) return json({ jsonrpc: "2.0", id: rpc.id, result: { isError: true, content: [{ type: "text", text: "Access to this calendar is restricted by DLP or grounding policies." }] } });
   if (name === "list_events") {
     const from = a.startTime ? Date.parse(String(a.startTime).length > 10 ? toIso(a.startTime) : `${a.startTime}T00:00:00+05:30`) : 0;
     const to = a.endTime ? Date.parse(String(a.endTime).length > 10 ? toIso(a.endTime) : `${a.endTime}T00:00:00+05:30`) : Infinity;
@@ -301,6 +304,25 @@ test("Pothen's two-in-one message: Monday's timed meeting gets a card; today's m
   await api("POST", "/api/messages", { text: "SRTSU meeting today, time not fixed" });
   assert.match(last().text, /^I've added “SRTSU meeting \(time not fixed yet\)”/);
   assert.equal((db().prepare("SELECT COUNT(*) n FROM tasks WHERE title = 'SRTSU meeting (time not fixed yet)'").get() as { n: number }).n, 1);
+});
+
+test("if Nikki can't read the calendar back, the meeting she added is still on her lists", async () => {
+  google.listFails = true;
+  try {
+    calendarReading = { op: "create", summary: "Sutherland onboarding call", date: "2026-12-09", start: "11:00", minutes: 30 };
+    await api("POST", "/api/messages", { text: "add Sutherland onboarding call next Wednesday at 11" });
+    await api("POST", "/api/messages", { text: "Yes, add it" });
+    assert.match(last().text, /^Done\. /);
+    const row = db().prepare("SELECT date, start, end FROM meetings WHERE title = 'Sutherland onboarding call' AND deleted = 0").get() as any;
+    assert.deepEqual({ ...row }, { date: "2026-12-09", start: "11:00", end: "11:30" });
+    const { areaRows } = await import("../areas.js");
+    assert.ok(areaRows(db(), TZ, "2026-12-01", "sutherland").some((r) => r.title === "Sutherland onboarding call"), "on the Sutherland page");
+  } finally {
+    google.listFails = false;
+  }
+  // The next good read replaces Nikki's copy with Google's: still one.
+  await syncGoogleCalendar(db(), accountId, TZ);
+  assert.equal((db().prepare("SELECT COUNT(*) n FROM meetings WHERE title = 'Sutherland onboarding call' AND deleted = 0").get() as any).n, 1);
 });
 
 test("two timed meetings in one message: the second is offered right after you answer the first", async () => {

@@ -8,6 +8,7 @@ import { logActivity } from "../system/activity.js";
 
 import { accessToken, accountName, googleAccount, markNeedsReconnect, usableAccounts, type GoogleAccount } from "./accounts.js";
 import { eventsBetween, syncGoogleCalendar } from "./calendarSync.js";
+import { rebuildPlanMeetings } from "../planOps.js";
 import { arr, callReadTool, callWriteTool, GoogleError } from "./mcp.js";
 
 /**
@@ -298,9 +299,27 @@ async function finish(db: DB, acc: GoogleAccount, c: CalChange, providerResult: 
   if (c.op !== "create" || check.verified) rememberAccount(db, acc.id);
   // Refresh Nikki's copy so Today, the planner and briefings see the change straight away.
   await syncGoogleCalendar(db, acc.id, c.tz).catch(() => undefined);
+  if (c.op === "create") keepOwnCopy(db, acc, c, eventId);
   const reminder = await meetingReminder(db, acc, c, eventId).catch(() => null);
   logActivity(db, "user", `calendar.${c.op}`, acc.id, { verified: check.verified }, acc.spaceId);
   return { eventId, verified: check.verified, link: check.link, ...(check.note ? { note: check.note } : {}), ...(reminder ? { reminder } : {}) };
+}
+
+/**
+ * A meeting Nikki added is on Nikki's own lists even if reading the calendar back failed (a blocked calendar, Google
+ * slow): Nikki keeps her own copy until the next good read replaces it with Google's.
+ */
+function keepOwnCopy(db: DB, acc: GoogleAccount, c: CalChange, eventId: string | null) {
+  if (c.allDay || !c.start || !c.end) return;
+  const there = db.prepare("SELECT 1 FROM meetings WHERE deleted = 0 AND date = ? AND start = ? AND lower(title) = lower(?)").get(c.date, c.start, c.summary);
+  if (there) return;
+  const id = `gown:${createHash("sha256").update(`${acc.id}|${c.calendarId}|${eventId ?? c.summary}|${c.date}T${c.start}`).digest("hex").slice(0, 24)}`;
+  const stamp = clockIso();
+  db.prepare("INSERT OR REPLACE INTO meetings (id, date, title, start, end, created_at, deleted, source, feed_id) VALUES (?, ?, ?, ?, ?, ?, 0, 'calendar', ?)").run(id, c.date, c.summary, c.start, c.end, stamp, `google:${acc.id}:${c.calendarId}`);
+  if (eventId)
+    db.prepare("INSERT OR REPLACE INTO google_events (meeting_id, account_id, calendar_id, calendar_name, event_id, date, title, html_link, location, all_day, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, ?)").run(id, acc.id, c.calendarId, accountName(acc), eventId, c.date, c.summary, c.location ?? null, stamp);
+  const today = localNow(c.tz).date;
+  if (c.date === today || c.date === addDays(today, 1)) rebuildPlanMeetings(db, c.date, today);
 }
 
 const REMIND_BEFORE = 30;
