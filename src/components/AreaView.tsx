@@ -3,6 +3,7 @@ import { api } from "../api";
 import type { AppActions } from "../App";
 import { openEmailThread } from "./Email";
 import { ActionSheet } from "./MoveSheet";
+import { AreaIcon } from "./AreaIcon";
 
 /**
  * One area of your life: everything open in it, on any day. Tasks, reminders, what others owe you and the emails that
@@ -70,16 +71,23 @@ export function AreaView({ id, actions, onBack, onOpenArea }: { id: string; acti
   );
 
   return (
-    <div className="dash area-view">
+    <div className="dash area-view" data-area={id}>
       <div className="area-head">
         <button className="btn tiny ghost" onClick={onBack}>
           ← Home
         </button>
-        <h1 className="h2">{d ? d.name : "…"}</h1>
-        <p className="muted small">{id === "none" ? "Things you haven't put in an area yet. Tap Area on each to sort it." : "Everything open in this area, on any day."}</p>
+        <div className="area-title">
+          <span className="area-badge" aria-hidden>
+            <AreaIcon id={id} size={28} />
+          </span>
+          <span>
+            <h1 className="h2">{d ? d.name : "…"}</h1>
+            <p className="muted small">{id === "none" ? "Things you haven't put in an area yet. Tap Area on each to sort it." : "Everything open in this area, on any day."}</p>
+          </span>
+        </div>
       </div>
       {failed && <p className="muted">Couldn't load this area. Try again in a moment.</p>}
-      {empty && <section className="dash-card"><p className="muted">{id === "none" ? "Everything has an area. Nice." : "Nothing open in this area."}</p></section>}
+      {empty && <section className="dash-card"><p className="muted">{id === "none" ? "Everything has an area. Nice." : `Nothing open in ${d.name} right now. Tell Nikki anything for it, for example “${d.name.split(" /")[0]} meeting on Monday at 3:30”, and it will show here.`}</p></section>}
       {tasks.length > 0 && (
         <section className="dash-card" aria-label="Tasks">
           <h2 className="dash-title">Tasks</h2>
