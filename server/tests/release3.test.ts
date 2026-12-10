@@ -320,6 +320,12 @@ test("if Nikki can't read the calendar back, the meeting she added is still on h
   } finally {
     google.listFails = false;
   }
+  // Asked again for a meeting that's in Google but missing from Nikki's lists: "already there", and now on her lists.
+  db().prepare("DELETE FROM meetings WHERE title = 'Sutherland onboarding call'").run();
+  await api("POST", "/api/messages", { text: "add Sutherland onboarding call next Wednesday at 11" });
+  await api("POST", "/api/messages", { text: "Yes, add it" });
+  assert.match(last().text, /already in your Google Calendar/);
+  assert.ok(db().prepare("SELECT 1 FROM meetings WHERE title = 'Sutherland onboarding call' AND deleted = 0").get(), "back on Nikki's lists");
   // The next good read replaces Nikki's copy with Google's: still one.
   await syncGoogleCalendar(db(), accountId, TZ);
   assert.equal((db().prepare("SELECT COUNT(*) n FROM meetings WHERE title = 'Sutherland onboarding call' AND deleted = 0").get() as any).n, 1);

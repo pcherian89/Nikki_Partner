@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import IcalExpander from "ical-expander";
-import { clockIso, type DB } from "../db.js";
+import { clockIso, getSetting, setSetting, type DB } from "../db.js";
 import { rebuildPlanMeetings } from "../planOps.js";
 import {
   addDays,
@@ -691,7 +691,16 @@ export function overlappingFeeds(
 const lastAuto = new Map<string, number>();
 /** Background refresh: accounts not synced in the last 10 minutes. Never throws. */
 export function syncGoogleStale(db: DB, tz: string) {
+  // Once after the 10 Dec fix (a refused calendar no longer stops the rest): try every account now rather than
+  // waiting out the 6-hour pause an earlier refusal set.
+  const retryNow = !getSetting(db, "calendar_retry_after_fix_v1");
+  if (retryNow) setSetting(db, "calendar_retry_after_fix_v1", "1");
   for (const a of usableAccounts(db, "calendar")) {
+    if (retryNow) {
+      lastAuto.set(a.id, Date.now());
+      syncGoogleCalendar(db, a.id, tz).catch(() => undefined);
+      continue;
+    }
     const last = a.lastSyncAt ? Date.parse(a.lastSyncAt) : 0;
     const tried = lastAuto.get(a.id) ?? 0;
     if (
