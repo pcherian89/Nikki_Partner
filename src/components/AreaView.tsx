@@ -9,7 +9,7 @@ import { ActionSheet } from "./MoveSheet";
  * need a decision. "No area yet" lists what you haven't sorted. One tap puts any row in an area.
  */
 
-type Row = { id: string; kind: "task" | "reminder" | "commitment"; title: string; detail: string; area: string | null };
+type Row = { id: string; kind: "task" | "reminder" | "commitment" | "meeting"; title: string; detail: string; area: string | null };
 type Mail = { id: string; title: string; detail: string; tag: string; sender?: string | null; target?: { type: string; accountId?: string; threadId?: string } };
 type Detail = { id: string; name: string; rows: Row[]; emails: Mail[]; areas: { id: string; name: string }[] };
 
@@ -60,8 +60,9 @@ export function AreaView({ id, actions, onBack, onOpenArea }: { id: string; acti
   const tasks = d?.rows.filter((r) => r.kind === "task") ?? [];
   const rems = d?.rows.filter((r) => r.kind === "reminder") ?? [];
   const owed = d?.rows.filter((r) => r.kind === "commitment") ?? [];
+  const meets = d?.rows.filter((r) => r.kind === "meeting") ?? [];
   const mail = d?.emails ?? [];
-  const empty = d && !tasks.length && !rems.length && !owed.length && !mail.length;
+  const empty = d && !tasks.length && !rems.length && !owed.length && !mail.length && !meets.length;
   const areaBtn = (item: { id: string; title: string; sender?: string | null }, label = "Area") => (
     <button className="btn tiny ghost quiet" onClick={() => setPick(item)} aria-label={`${label}: ${item.title}`}>
       {label}
@@ -86,6 +87,23 @@ export function AreaView({ id, actions, onBack, onOpenArea }: { id: string; acti
             {tasks.map((r) => (
               <li key={r.id} className="dash-row">
                 <input type="checkbox" className="check small" aria-label={`Mark ${r.title} done`} onChange={() => void finish(r)} />
+                <span className="dash-row-main">
+                  <span className="dash-row-title">{r.title}</span>
+                  <span className="dash-row-detail">{r.detail}</span>
+                </span>
+                {areaBtn(r)}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {meets.length > 0 && (
+        <section className="dash-card" aria-label="Meetings">
+          <h2 className="dash-title">Meetings</h2>
+          <p className="dash-sub">From your calendar, the next four weeks.</p>
+          <ul className="dash-list">
+            {meets.map((r) => (
+              <li key={r.id} className="dash-row">
                 <span className="dash-row-main">
                   <span className="dash-row-title">{r.title}</span>
                   <span className="dash-row-detail">{r.detail}</span>

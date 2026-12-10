@@ -69,6 +69,9 @@ export function ActionCard({ info, tick, actions }: { info: Any; tick: number; a
       const r = await run(() => api<{ action: Any }>("POST", `/api/system/actions/${encodeURIComponent(info.id)}/${yes ? "approve" : "reject"}`, yes ? { paramsHash: info.paramsHash } : {}));
       setA(r.action);
       await actions.mutate("GET", "/api/state");
+      // The next thing from the same message (asked for together), now that this one is answered.
+      const next = Array.isArray(info.next) ? (info.next as string[]) : [];
+      if (next.length && r.action?.status !== "waiting") await actions.send(next[0]);
     } catch (e) {
       if ((e as ApiError).code !== "cancelled") setErr((e as Error).message);
       await load();

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { AppState, TaskLinks, OverrunPreview, Plan, PlanBlock, PlanDraft, Profile, Task, Workspace } from "../shared/types.js";
 import { CONTEXT_FIELDS } from "../shared/types.js";
-import { itemAreas } from "./areas.js";
+import { effectiveItemAreas } from "./areas.js";
 import { accountName, listGoogleAccounts } from "./google/accounts.js";
 import { UserFacingError } from "./assistant.js";
 import { config } from "./config.js";
@@ -147,7 +147,7 @@ export function buildState(db: DB, ws: Workspace, headerTz: string | undefined, 
     reminders: activeReminders(db, tz),
     notifications: pushStatus(db, viewer.clientId),
     taskMeta,
-    itemAreas: itemAreas(db),
+    itemAreas: effectiveItemAreas(db),
     taskLinks: taskLinks(db),
     days: computeDays(tasks, facts),
     carryovers: computeCarryovers(db, tasks, facts),

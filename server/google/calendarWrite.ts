@@ -2,12 +2,13 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { clockIso, getSetting, setSetting, type DB } from "../db.js";
 import { UserFacingError } from "../errors.js";
-import { addDays, fromMinutes, localNow, localToUtc, toMinutes, weekdayOf } from "../time.js";
+import { addDays, currentInstant, fromMinutes, localNow, localToUtc, toMinutes, weekdayOf } from "../time.js";
 import { AwaitingProvider, DefiniteFailure, proposeAction, registerActionHandler, type Action } from "../system/actions.js";
 import { logActivity } from "../system/activity.js";
 
 import { accessToken, accountName, googleAccount, markNeedsReconnect, usableAccounts, type GoogleAccount } from "./accounts.js";
 import { eventsBetween, syncGoogleCalendar } from "./calendarSync.js";
+import { rebuildPlanMeetings } from "../planOps.js";
 import { arr, callReadTool, callWriteTool, GoogleError } from "./mcp.js";
 
 /**
@@ -298,8 +299,66 @@ async function finish(db: DB, acc: GoogleAccount, c: CalChange, providerResult: 
   if (c.op !== "create" || check.verified) rememberAccount(db, acc.id);
   // Refresh Nikki's copy so Today, the planner and briefings see the change straight away.
   await syncGoogleCalendar(db, acc.id, c.tz).catch(() => undefined);
+  if (c.op === "create") keepOwnCopy(db, acc, c, eventId);
+  const reminder = await meetingReminder(db, acc, c, eventId).catch(() => null);
   logActivity(db, "user", `calendar.${c.op}`, acc.id, { verified: check.verified }, acc.spaceId);
-  return { eventId, verified: check.verified, link: check.link, ...(check.note ? { note: check.note } : {}) };
+  return { eventId, verified: check.verified, link: check.link, ...(check.note ? { note: check.note } : {}), ...(reminder ? { reminder } : {}) };
+}
+
+/**
+ * A meeting Nikki added is on Nikki's own lists even if reading the calendar back failed (a blocked calendar, Google
+ * slow): Nikki keeps her own copy until the next good read replaces it with Google's.
+ */
+function keepOwnCopy(db: DB, acc: GoogleAccount, c: CalChange, eventId: string | null) {
+  if (c.allDay || !c.start || !c.end) return;
+  const there = db.prepare("SELECT 1 FROM meetings WHERE deleted = 0 AND date = ? AND start = ? AND lower(title) = lower(?)").get(c.date, c.start, c.summary);
+  if (there) return;
+  const id = `gown:${createHash("sha256").update(`${acc.id}|${c.calendarId}|${eventId ?? c.summary}|${c.date}T${c.start}`).digest("hex").slice(0, 24)}`;
+  const stamp = clockIso();
+  db.prepare("INSERT OR REPLACE INTO meetings (id, date, title, start, end, created_at, deleted, source, feed_id) VALUES (?, ?, ?, ?, ?, ?, 0, 'calendar', ?)").run(id, c.date, c.summary, c.start, c.end, stamp, `google:${acc.id}:${c.calendarId}`);
+  if (eventId)
+    db.prepare("INSERT OR REPLACE INTO google_events (meeting_id, account_id, calendar_id, calendar_name, event_id, date, title, html_link, location, all_day, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, ?)").run(id, acc.id, c.calendarId, accountName(acc), eventId, c.date, c.summary, c.location ?? null, stamp);
+  const today = localNow(c.tz).date;
+  if (c.date === today || c.date === addDays(today, 1)) rebuildPlanMeetings(db, c.date, today);
+}
+
+const REMIND_BEFORE = 30;
+/**
+ * A meeting Nikki adds gets a Nikki reminder 30 minutes before it starts (shown under Reminders, in the meeting's area
+ * when its name says one). Moving the meeting here moves the reminder; cancelling it cancels the reminder. Your own
+ * reminders are never touched. Returns the reminder's time ("3:00 PM") when one was set.
+ */
+async function meetingReminder(db: DB, acc: GoogleAccount, c: CalChange, eventId: string | null): Promise<string | null> {
+  const id = eventId ?? c.eventId;
+  if (!id) return null;
+  const key = `meeting_reminder:${acc.id}:${id}`;
+  const existing = getSetting(db, key);
+  const when = (date: string, start: string) => {
+    const m = toMinutes(start) - REMIND_BEFORE;
+    return m >= 0 ? { date, time: fromMinutes(m) } : { date: addDays(date, -1), time: fromMinutes(m + 24 * 60) };
+  };
+  const h12 = (t: string) => {
+    const [h, m] = t.split(":").map(Number);
+    return `${h % 12 || 12}${m ? `:${String(m).padStart(2, "0")}` : ""} ${h < 12 ? "AM" : "PM"}`;
+  };
+  if (c.op === "delete") {
+    if (existing) db.prepare("UPDATE reminders SET status = 'cancelled', done_at = ? WHERE id = ? AND source = 'nikki' AND status IN ('pending','due')").run(clockIso(), existing);
+    return null;
+  }
+  if (c.allDay || !c.start) return null;
+  const w = when(c.date, c.start);
+  const at = localToUtc(w.date, w.time, c.tz);
+  if (at.getTime() <= currentInstant().getTime()) return null; // too late for a heads-up
+  const title = `${c.summary} at ${h12(c.start)}`;
+  if (c.op === "update") {
+    if (!existing) return null;
+    const r = db.prepare("UPDATE reminders SET title = ?, remind_at = ?, status = 'pending', fired_at = NULL WHERE id = ? AND source = 'nikki' AND status IN ('pending','due')").run(title, at.toISOString(), existing);
+    return r.changes ? h12(w.time) : null;
+  }
+  const { createReminder } = await import("../reminders.js");
+  const r = createReminder(db, { title, when: w, source: "nikki" }, c.tz);
+  setSetting(db, key, r.reminder.id);
+  return h12(w.time);
 }
 
 async function execute(db: DB, p: CalChange) {

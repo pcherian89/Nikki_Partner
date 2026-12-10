@@ -1,3 +1,4 @@
+import { AREAS, areaInWords } from "../shared/areas.js";
 import type {
   ChatMessage,
   Plan,
@@ -487,14 +488,34 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
         try {
           let done = a.status === "pending" ? approveAction(db, a.id, calOffer.paramsHash, null) : a;
           if (done.status === "approved") done = await executeAction(db, done.id);
-          const r = (done.result ?? {}) as { verified?: boolean; note?: string; already?: boolean; link?: string | null; approval?: unknown };
-          if (done.status === "succeeded") text = r.already ? "It was already in your Google Calendar, so I didn't add it again." : r.verified ? `Done. ${pastTense(done.title)}. I checked in Google Calendar: ${/^Cancel /.test(done.title) ? "it's gone" : "it's there"}.` : `Sent to Google, but I couldn't confirm it afterwards. ${r.note ?? "Please check Google Calendar."}`;
+          const r = (done.result ?? {}) as { verified?: boolean; note?: string; already?: boolean; link?: string | null; approval?: unknown; reminder?: string };
+          if (done.status === "succeeded") {
+            text = r.already ? "It was already in your Google Calendar, so I didn't add it again." : r.verified ? `Done. ${pastTense(done.title)}. I checked in Google Calendar: ${/^Cancel /.test(done.title) ? "it's gone" : "it's there"}.` : `Sent to Google, but I couldn't confirm it afterwards. ${r.note ?? "Please check Google Calendar."}`;
+            const area = /^Cancel /.test(done.title) ? null : areaInWords(done.title);
+            const extra = [area ? `It's in ${AREAS.find((x) => x.id === area)!.name}.` : "", r.reminder ? `I'll remind you at ${r.reminder}.` : ""].filter(Boolean).join(" ");
+            if (extra) text += ` ${extra}`;
+          }
           else if (done.status === "waiting") {
             text = "Google wants your OK first. Answer Google's question below and it's done.";
             meta = { ...meta, google: { kind: "approval", approval: r.approval, actionId: done.id } };
           } else text = `That didn't work: ${done.error ?? "Google refused"}. Nothing was changed.`;
         } catch (e) {
           text = e instanceof UserFacingError ? `I couldn't do that: ${e.message}` : "I couldn't do that. Nothing was changed.";
+        }
+      }
+      // The next thing from the same message ("…and the SRTSU meeting at 5"), now that this one is answered.
+      const queued = (lastNikki?.meta as { calendarNext?: string[] } | undefined)?.calendarNext ?? [];
+      if (queued.length && meta.google === undefined && !(yes && calOffer.consequential)) {
+        inFlight.add(ws);
+        try {
+          const n = await calendarChangeAnswer(db, queued[0], input.timezone);
+          const rest = [...queued.slice(1), ...(((n.meta as { calendarNext?: string[] }).calendarNext) ?? [])];
+          text = `${text}\n\n${n.text}`;
+          meta = { ...meta, ...n.meta, kind: input.kind, ...(rest.length ? { calendarNext: rest } : {}) };
+        } catch {
+          text = `${text}\n\nYou also asked for “${queued[0].replace(/^Add /, "")}”, but I couldn't get it ready. Ask me again.`;
+        } finally {
+          inFlight.delete(ws);
         }
       }
       addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });

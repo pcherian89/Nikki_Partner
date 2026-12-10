@@ -2,12 +2,13 @@ import { getSetting, setSetting, type DB } from "./db.js";
 import { openCommitments } from "./commitments.js";
 
 /**
- * Your six areas. Every task, reminder, promise and email decision can belong to one of them, or to none yet ("No area
- * yet"). Nothing is guessed from keywords: you set an area with one tap, and Nikki remembers it. A task made from an
+ * Your six areas. Every task, reminder, promise, meeting and email decision can belong to one of them, or to none yet
+ * ("No area yet"). Nothing is guessed: you set an area with one tap and Nikki remembers it, or your own words name it
+ * ("Sutherland KT meeting"; see areaInWords). A task made from an
  * email starts in that email's area, and later email from the same sender starts there too.
  */
-import { AREAS, isArea, type AreaId } from "../shared/areas.js";
-export { AREAS, isArea };
+import { AREAS, areaInWords, isArea, type AreaId } from "../shared/areas.js";
+export { AREAS, areaInWords, isArea };
 export type { AreaId };
 
 const ITEMS = "item_areas";
@@ -22,10 +23,30 @@ const read = (db: DB, key: string): Record<string, string> => {
 
 export const itemAreas = (db: DB) => read(db, ITEMS);
 
+/** Your taps, plus open tasks and reminders whose own title names an area. What Today's area chips filter by. */
+export function effectiveItemAreas(db: DB): Record<string, string> {
+  const map = read(db, ITEMS);
+  const out: Record<string, string> = {};
+  for (const t of db.prepare("SELECT id, title FROM tasks WHERE deleted = 0 AND status = 'open'").all() as { id: string; title: string }[]) {
+    const a = areaInWords(t.title);
+    if (a) out[`task:${t.id}`] = a;
+  }
+  for (const r of db.prepare("SELECT id, title FROM reminders WHERE status IN ('pending','due')").all() as { id: string; title: string }[]) {
+    const a = areaInWords(r.title);
+    if (a) out[`reminder:${r.id}`] = a;
+  }
+  return { ...out, ...map };
+}
+
 /** An item's area: the one you set; for an email, else the one you gave that sender before. */
-export function areaOf(db: DB, id: string, sender?: string | null, map = read(db, ITEMS)): AreaId | null {
+export function areaOf(db: DB, id: string, sender?: string | null, map = read(db, ITEMS), title?: string | null): AreaId | null {
   const own = map[id];
   if (isArea(own)) return own;
+  if (own === "none") return null; // you said "No area"
+  if (!id.startsWith("email:") && title) {
+    const named = areaInWords(title);
+    if (named) return named;
+  }
   if (id.startsWith("email:") && sender) {
     const s = read(db, SENDERS)[sender.toLowerCase()];
     if (isArea(s)) return s;
@@ -36,6 +57,7 @@ export function areaOf(db: DB, id: string, sender?: string | null, map = read(db
 export function setItemArea(db: DB, id: string, area: string | null, sender?: string | null) {
   const map = read(db, ITEMS);
   if (area && isArea(area)) map[id] = area;
+  else if (!id.startsWith("email:") && titleNamesArea(db, id)) map[id] = "none";
   else delete map[id];
   setSetting(db, ITEMS, JSON.stringify(map));
   if (id.startsWith("email:") && sender) {
@@ -44,6 +66,12 @@ export function setItemArea(db: DB, id: string, area: string | null, sender?: st
     else delete s[sender.toLowerCase()];
     setSetting(db, SENDERS, JSON.stringify(s));
   }
+}
+
+function titleNamesArea(db: DB, id: string): boolean {
+  const [kind, key] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
+  const row = kind === "task" ? db.prepare("SELECT title FROM tasks WHERE id = ?").get(key) : kind === "reminder" ? db.prepare("SELECT title FROM reminders WHERE id = ?").get(key) : kind === "meeting" ? db.prepare("SELECT title FROM meetings WHERE id = ?").get(key) : undefined;
+  return !!areaInWords((row as { title?: string } | undefined)?.title);
 }
 
 /** The AI's guess for an email thread (account|thread). Shown as "Suggested: Revivo"; it counts only once you confirm. */
@@ -75,7 +103,7 @@ export interface AreaSummary {
 }
 export interface AreaRow {
   id: string;
-  kind: "task" | "reminder" | "commitment";
+  kind: "task" | "reminder" | "commitment" | "meeting";
   title: string;
   detail: string;
   area: string | null;
@@ -86,17 +114,26 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 
 type TRow = { id: string; title: string; deadline: string | null; planned_date: string | null };
 type RRow = { id: string; title: string; remind_at: string; task_id: string | null };
+type MRow = { id: string; date: string; title: string; start: string; end: string };
+const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+const h12 = (t: string) => {
+  const [h, m] = t.split(":").map(Number);
+  return `${h % 12 || 12}${m ? `:${String(m).padStart(2, "0")}` : ""} ${h < 12 ? "AM" : "PM"}`;
+};
+const dayLabel = (d: string, today: string) => (d === today ? "Today" : d === addDays(today, 1) ? "Tomorrow" : new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }));
 
 function gather(db: DB, tz: string, today: string) {
   const map = read(db, ITEMS);
-  const tasks = (db.prepare("SELECT id, title, deadline, planned_date FROM tasks WHERE deleted = 0 AND status = 'open' AND type = 'action' ORDER BY COALESCE(deadline, planned_date, '9999'), title").all() as TRow[]).map((t) => ({ t, area: areaOf(db, `task:${t.id}`, null, map) }));
+  const tasks = (db.prepare("SELECT id, title, deadline, planned_date FROM tasks WHERE deleted = 0 AND status = 'open' AND type = 'action' ORDER BY COALESCE(deadline, planned_date, '9999'), title").all() as TRow[]).map((t) => ({ t, area: areaOf(db, `task:${t.id}`, null, map, t.title) }));
   const rems = (db.prepare("SELECT id, title, remind_at, task_id FROM reminders WHERE status IN ('pending','due') ORDER BY remind_at").all() as RRow[])
     .filter((r) => localDate(r.remind_at, tz) <= today)
-    .map((r) => ({ r, area: areaOf(db, r.task_id ? `task:${r.task_id}` : `reminder:${r.id}`, null, map) }));
+    .map((r) => ({ r, area: areaOf(db, r.task_id ? `task:${r.task_id}` : `reminder:${r.id}`, null, map, r.task_id ? null : r.title) }));
   const owed = openCommitments(db)
     .filter((c) => c.direction === "theirs")
     .map((c) => ({ c, area: areaOf(db, c.taskId ? `task:${c.taskId}` : `commitment:${c.id}`, null, map) }));
-  return { tasks, rems, owed };
+  // Meetings from today to four weeks ahead, in the area their title names (or the one you tapped).
+  const meetings = (db.prepare("SELECT id, date, title, start, end FROM meetings WHERE deleted = 0 AND date >= ? AND date <= ? ORDER BY date, start").all(today, addDays(today, 28)) as MRow[]).map((m) => ({ m, area: areaOf(db, `meeting:${m.id}`, null, map, m.title) }));
+  return { tasks, rems, owed, meetings };
 }
 
 /** The six areas with their open counts, and how many items have no area yet. `emails` are Home's email decisions. */
@@ -108,7 +145,8 @@ export function areaSummaries(db: DB, tz: string, today: string, emails: { area?
     const reminders = g.rems.filter((x) => x.area === a.id).length;
     const owed = g.owed.filter((x) => x.area === a.id).length;
     const mail = emails.filter((e) => e.area === a.id).length;
-    const parts = [tasks.length ? plural(tasks.length, "task") : "", reminders ? plural(reminders, "reminder") : "", owed ? `${owed} owed to you` : "", mail ? plural(mail, "email") : ""].filter(Boolean);
+    const meetings = g.meetings.filter((x) => x.area === a.id).length;
+    const parts = [tasks.length ? plural(tasks.length, "task") : "", meetings ? plural(meetings, "meeting") : "", reminders ? plural(reminders, "reminder") : "", owed ? `${owed} owed to you` : "", mail ? plural(mail, "email") : ""].filter(Boolean);
     return { id: a.id, name: a.name, short: a.short, tasks: tasks.length, dueToday, reminders, owed, emails: mail, line: parts.join(" · ") || "All clear", alert: dueToday > 0 };
   });
   const none = g.tasks.filter((x) => !x.area).length + g.owed.filter((x) => !x.area).length + emails.filter((e) => !e.area).length;
@@ -129,6 +167,10 @@ export function areaRows(db: DB, tz: string, today: string, area: string): AreaR
   for (const { r, area: a } of g.rems) {
     if (a !== want || r.task_id) continue; // a task's reminder is shown with the task
     rows.push({ id: `reminder:${r.id}`, kind: "reminder", title: r.title, detail: "Reminder", area: a });
+  }
+  for (const { m, area: a } of g.meetings) {
+    if (a !== want || want === null) continue; // meetings with no area aren't listed under "No area yet"
+    rows.push({ id: `meeting:${m.id}`, kind: "meeting", title: m.title, detail: `${dayLabel(m.date, today)}, ${h12(m.start)}–${h12(m.end)}`, area: a });
   }
   for (const { c, area: a } of g.owed) {
     if (a !== want) continue;

@@ -2,9 +2,21 @@ import { createHash } from "node:crypto";
 import IcalExpander from "ical-expander";
 import { clockIso, type DB } from "../db.js";
 import { rebuildPlanMeetings } from "../planOps.js";
-import { addDays, currentInstant, localNow, localToUtc, toMinutes } from "../time.js";
+import {
+  addDays,
+  currentInstant,
+  localNow,
+  localToUtc,
+  toMinutes,
+} from "../time.js";
 import { logActivity } from "../system/activity.js";
-import { accessToken, googleAccount, markNeedsReconnect, usableAccounts, type GoogleAccount } from "./accounts.js";
+import {
+  accessToken,
+  googleAccount,
+  markNeedsReconnect,
+  usableAccounts,
+  type GoogleAccount,
+} from "./accounts.js";
 import { arr, callReadTool, dismissApproval, GoogleError } from "./mcp.js";
 
 /**
@@ -27,7 +39,10 @@ export const UNAVAILABLE_RETRY_MS = 6 * 60 * 60_000;
 export function isUnavailable(e: unknown): boolean {
   if (!(e instanceof GoogleError)) return false;
   if (e.code === "forbidden") return true;
-  return e.code === "server" && /preview|not enabled|not been used|disabled|permission/i.test(e.message);
+  return (
+    e.code === "server" &&
+    /preview|not enabled|not been used|disabled|permission/i.test(e.message)
+  );
 }
 
 export interface CalendarEntry {
@@ -38,25 +53,56 @@ export interface CalendarEntry {
   skippedReason?: string;
 }
 
-const meetingId = (acct: string, cal: string, ev: string, startIso: string) => "cal_" + createHash("sha1").update(`google|${acct}|${cal}|${ev}|${startIso}`).digest("hex").slice(0, 16);
+const meetingId = (acct: string, cal: string, ev: string, startIso: string) =>
+  "cal_" +
+  createHash("sha1")
+    .update(`google|${acct}|${cal}|${ev}|${startIso}`)
+    .digest("hex")
+    .slice(0, 16);
 export const feedIdFor = (acct: string, cal: string) => `google:${acct}:${cal}`;
 
-const call = (db: DB, acc: GoogleAccount, tool: string, args: Record<string, unknown>) =>
-  callReadTool({ db, accountId: acc.id, product: "calendar", tool, args, token: (force) => accessToken(db, acc.id, force) });
+const call = (
+  db: DB,
+  acc: GoogleAccount,
+  tool: string,
+  args: Record<string, unknown>,
+) =>
+  callReadTool({
+    db,
+    accountId: acc.id,
+    product: "calendar",
+    tool,
+    args,
+    token: (force) => accessToken(db, acc.id, force),
+  });
 
 /** Nikki's own subscribed plan feed must never be read back in (it would double every plan block). */
 function skipReason(c: { id: string; summary?: string }): string | undefined {
-  if (/import\.calendar\.google\.com$/.test(c.id) && /nikki/i.test(c.summary ?? "")) return "This is Nikki's own plan feed, so reading it back would show your plans twice.";
+  if (
+    /import\.calendar\.google\.com$/.test(c.id) &&
+    /nikki/i.test(c.summary ?? "")
+  )
+    return "This is Nikki's own plan feed, so reading it back would show your plans twice.";
   return undefined;
 }
 
 /** Refreshes the list of calendars, keeping earlier choices. New accounts start with only the main calendar. */
-export async function refreshCalendarList(db: DB, acc: GoogleAccount): Promise<CalendarEntry[]> {
+export async function refreshCalendarList(
+  db: DB,
+  acc: GoogleAccount,
+): Promise<CalendarEntry[]> {
   const items: { id: string; summary?: string }[] = [];
   let pageToken: string | undefined;
   for (let i = 0; i < 4; i++) {
-    const r = await call(db, acc, "list_calendars", { pageSize: 250, ...(pageToken ? { pageToken } : {}) });
-    items.push(...arr<{ id: string; summary?: string }>(r.calendars ?? r.items).filter((c) => c && typeof c.id === "string"));
+    const r = await call(db, acc, "list_calendars", {
+      pageSize: 250,
+      ...(pageToken ? { pageToken } : {}),
+    });
+    items.push(
+      ...arr<{ id: string; summary?: string }>(r.calendars ?? r.items).filter(
+        (c) => c && typeof c.id === "string",
+      ),
+    );
     pageToken = r.nextPageToken;
     if (!pageToken) break;
   }
@@ -70,17 +116,36 @@ export async function refreshCalendarList(db: DB, acc: GoogleAccount): Promise<C
     const owner = others.find((o) => (o.email ?? "").toLowerCase() === lower);
     if (owner) return owner;
     if (lower === email) return undefined;
-    return others.find((o) => o.createdAt < acc.createdAt && o.calendars.some((x) => x.id === id && x.selected));
+    return others.find(
+      (o) =>
+        o.createdAt < acc.createdAt &&
+        o.calendars.some((x) => x.id === id && x.selected),
+    );
   };
   const next: CalendarEntry[] = items.map((c) => {
     const primary = c.id.toLowerCase() === email;
     const dup = readElsewhere(c.id);
-    const skipped = skipReason(c) ?? (dup ? `Already read through ${dup.email ?? dup.label}, so it isn't shown twice.` : undefined);
+    const skipped =
+      skipReason(c) ??
+      (dup
+        ? `Already read through ${dup.email ?? dup.label}, so it isn't shown twice.`
+        : undefined);
     const prev = before.get(c.id);
-    return { id: c.id, name: (c.summary || c.id).slice(0, 80), primary, selected: !skipped && (prev ? prev.selected : primary), ...(skipped ? { skippedReason: skipped } : {}) };
+    return {
+      id: c.id,
+      name: (c.summary || c.id).slice(0, 80),
+      primary,
+      selected: !skipped && (prev ? prev.selected : primary),
+      ...(skipped ? { skippedReason: skipped } : {}),
+    };
   });
-  next.sort((a, b) => Number(!!b.primary) - Number(!!a.primary) || a.name.localeCompare(b.name));
-  db.prepare("UPDATE connected_accounts SET calendars = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(next), clockIso(), acc.id);
+  next.sort(
+    (a, b) =>
+      Number(!!b.primary) - Number(!!a.primary) || a.name.localeCompare(b.name),
+  );
+  db.prepare(
+    "UPDATE connected_accounts SET calendars = ?, updated_at = ? WHERE id = ?",
+  ).run(JSON.stringify(next), clockIso(), acc.id);
   return next;
 }
 
@@ -111,14 +176,43 @@ function instant(d: Dt | undefined, tz: string): Date | null {
   return m ? localToUtc(m[1], m[2], d.timeZone || tz) : null;
 }
 
-const SKIP_TYPES = new Set(["WORKING_LOCATION", "BIRTHDAY", "workingLocation", "birthday"]);
+const SKIP_TYPES = new Set([
+  "WORKING_LOCATION",
+  "BIRTHDAY",
+  "workingLocation",
+  "birthday",
+]);
 
 /** Turns one Google event into Nikki rows: timed (meeting) or all-day (details only). Recurring masters are expanded. */
-export function convertEvent(ev: GEvent, tz: string, from: Date, to: Date): { kind: "timed"; date: string; start: string; end: string; startIso: string; title: string }[] | { kind: "allday"; date: string; title: string }[] {
+export function convertEvent(
+  ev: GEvent,
+  tz: string,
+  from: Date,
+  to: Date,
+):
+  | {
+      kind: "timed";
+      date: string;
+      start: string;
+      end: string;
+      startIso: string;
+      title: string;
+    }[]
+  | { kind: "allday"; date: string; title: string }[] {
   if (!ev?.id || (ev.status ?? "").toLowerCase() === "cancelled") return [];
   if (ev.eventType && SKIP_TYPES.has(ev.eventType)) return [];
-  if (arr<{ self?: boolean; responseStatus?: string }>(ev.attendees).some((a) => a && a.self && (a.responseStatus ?? "").toLowerCase() === "declined")) return [];
-  if ((ev.transparency ?? "").toLowerCase() === "transparent" || /free/i.test(ev.availability ?? "")) return [];
+  if (
+    arr<{ self?: boolean; responseStatus?: string }>(ev.attendees).some(
+      (a) =>
+        a && a.self && (a.responseStatus ?? "").toLowerCase() === "declined",
+    )
+  )
+    return [];
+  if (
+    (ev.transparency ?? "").toLowerCase() === "transparent" ||
+    /free/i.test(ev.availability ?? "")
+  )
+    return [];
   const title = (ev.summary || "Busy").trim().slice(0, 200);
   if (ev.start?.date && !ev.start.dateTime) {
     // All-day: one entry per day it covers (end date is exclusive), within the window.
@@ -126,7 +220,12 @@ export function convertEvent(ev: GEvent, tz: string, from: Date, to: Date): { ki
     const last = ev.end?.date ? addDays(ev.end.date, -1) : ev.start.date;
     const lo = localNow(tz, from).date;
     const hi = localNow(tz, to).date;
-    for (let d = ev.start.date, i = 0; d <= last && i < 31; d = addDays(d, 1), i++) if (d >= lo && d <= hi) out.push({ kind: "allday", date: d, title });
+    for (
+      let d = ev.start.date, i = 0;
+      d <= last && i < 31;
+      d = addDays(d, 1), i++
+    )
+      if (d >= lo && d <= hi) out.push({ kind: "allday", date: d, title });
     return out;
   }
   const s = instant(ev.start, tz);
@@ -134,28 +233,75 @@ export function convertEvent(ev: GEvent, tz: string, from: Date, to: Date): { ki
   if (!s || !e || !(e > s)) return [];
   let starts: { s: Date; e: Date }[] = [{ s, e }];
   const rec = arr<string>(ev.recurrence).filter((x) => typeof x === "string");
-  if (rec.length && !ev.recurringEventId) starts = expandRecurrence(rec, s, e, from, to);
-  const out: { kind: "timed"; date: string; start: string; end: string; startIso: string; title: string }[] = [];
+  if (rec.length && !ev.recurringEventId)
+    starts = expandRecurrence(rec, s, e, from, to);
+  const out: {
+    kind: "timed";
+    date: string;
+    start: string;
+    end: string;
+    startIso: string;
+    title: string;
+  }[] = [];
   for (const o of starts) {
-    if (o.e.getTime() - o.s.getTime() > 16 * 3_600_000 || o.e < from || o.s > to) continue;
+    if (
+      o.e.getTime() - o.s.getTime() > 16 * 3_600_000 ||
+      o.e < from ||
+      o.s > to
+    )
+      continue;
     const ls = localNow(tz, o.s);
     const le = localNow(tz, o.e);
     const end = le.date === ls.date ? le.time : "23:59";
     if (toMinutes(end) <= toMinutes(ls.time)) continue;
-    out.push({ kind: "timed", date: ls.date, start: ls.time, end, startIso: o.s.toISOString(), title });
+    out.push({
+      kind: "timed",
+      date: ls.date,
+      start: ls.time,
+      end,
+      startIso: o.s.toISOString(),
+      title,
+    });
   }
   return out;
 }
 
 /** If Google returns a repeating event's master instead of its instances, expand it here (times kept in UTC). */
-function expandRecurrence(lines: string[], s: Date, e: Date, from: Date, to: Date): { s: Date; e: Date }[] {
-  const fmt = (d: Date) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+function expandRecurrence(
+  lines: string[],
+  s: Date,
+  e: Date,
+  from: Date,
+  to: Date,
+): { s: Date; e: Date }[] {
+  const fmt = (d: Date) =>
+    d
+      .toISOString()
+      .replace(/[-:]/g, "")
+      .replace(/\.\d{3}/, "");
   const safe = lines.filter((l) => /^(RRULE|EXDATE|RDATE)[:;]/.test(l));
-  const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VEVENT", "UID:x", `DTSTART:${fmt(s)}`, `DTEND:${fmt(e)}`, ...safe, "END:VEVENT", "END:VCALENDAR"].join("\r\n");
+  const ics = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "BEGIN:VEVENT",
+    "UID:x",
+    `DTSTART:${fmt(s)}`,
+    `DTEND:${fmt(e)}`,
+    ...safe,
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
   try {
-    const { events, occurrences } = new IcalExpander({ ics, maxIterations: 500, skipInvalidDates: true }).between(from, to);
+    const { events, occurrences } = new IcalExpander({
+      ics,
+      maxIterations: 500,
+      skipInvalidDates: true,
+    }).between(from, to);
     const len = e.getTime() - s.getTime();
-    const all = [...events.map((x) => x.startDate.toJSDate()), ...occurrences.map((o) => o.startDate.toJSDate())];
+    const all = [
+      ...events.map((x) => x.startDate.toJSDate()),
+      ...occurrences.map((o) => o.startDate.toJSDate()),
+    ];
     return all.map((d) => ({ s: d, e: new Date(d.getTime() + len) }));
   } catch {
     return [{ s, e }];
@@ -174,7 +320,11 @@ export interface SyncResult {
 const inFlight = new Map<string, Promise<SyncResult>>();
 
 /** Copies upcoming events for one account. Safe to call often: concurrent calls share one run. */
-export function syncGoogleCalendar(db: DB, accountId: string, tz: string): Promise<SyncResult> {
+export function syncGoogleCalendar(
+  db: DB,
+  accountId: string,
+  tz: string,
+): Promise<SyncResult> {
   const running = inFlight.get(accountId);
   if (running) return running;
   const p = doSync(db, accountId, tz).finally(() => inFlight.delete(accountId));
@@ -182,10 +332,24 @@ export function syncGoogleCalendar(db: DB, accountId: string, tz: string): Promi
   return p;
 }
 
-async function doSync(db: DB, accountId: string, tz: string): Promise<SyncResult> {
+async function doSync(
+  db: DB,
+  accountId: string,
+  tz: string,
+): Promise<SyncResult> {
   const acc = googleAccount(db, accountId);
-  if (!acc || acc.status !== "connected" || !acc.services.includes("calendar")) return { accountId, ok: false, events: 0, allDay: 0, calendars: 0, error: "Calendar isn't connected for this account." };
-  db.prepare("UPDATE connected_accounts SET sync_status = 'syncing' WHERE id = ?").run(accountId);
+  if (!acc || acc.status !== "connected" || !acc.services.includes("calendar"))
+    return {
+      accountId,
+      ok: false,
+      events: 0,
+      allDay: 0,
+      calendars: 0,
+      error: "Calendar isn't connected for this account.",
+    };
+  db.prepare(
+    "UPDATE connected_accounts SET sync_status = 'syncing' WHERE id = ?",
+  ).run(accountId);
   const now = currentInstant();
   const today = localNow(tz, now).date;
   const fromDate = addDays(today, -1);
@@ -199,78 +363,259 @@ async function doSync(db: DB, accountId: string, tz: string): Promise<SyncResult
     try {
       calendars = await refreshCalendarList(db, acc);
     } catch (e) {
-      if (!(e instanceof GoogleError && e.code === "approval_needed" && acc.calendars.length)) throw e;
+      if (
+        !(
+          e instanceof GoogleError &&
+          e.code === "approval_needed" &&
+          acc.calendars.length
+        )
+      )
+        throw e;
       if (e.approval) dismissApproval(e.approval.id);
       calendars = acc.calendars;
     }
     const chosen = calendars.filter((c) => c.selected);
-    const timed: { mid: string; cal: CalendarEntry; ev: GEvent; date: string; start: string; end: string; title: string }[] = [];
-    const allDay: { mid: string; cal: CalendarEntry; ev: GEvent; date: string; title: string }[] = [];
+    const timed: {
+      mid: string;
+      cal: CalendarEntry;
+      ev: GEvent;
+      date: string;
+      start: string;
+      end: string;
+      title: string;
+    }[] = [];
+    const allDay: {
+      mid: string;
+      cal: CalendarEntry;
+      ev: GEvent;
+      date: string;
+      title: string;
+    }[] = [];
+    // One calendar Google won't let Nikki read (a restricted work calendar, say) must not hide all the others: skip it,
+    // keep Nikki's earlier copy of it, and read the rest. Only when every calendar fails does the whole sync fail.
+    const failed: { cal: CalendarEntry; error: unknown }[] = [];
     for (const cal of chosen) {
-      let pageToken: string | undefined;
-      for (let page = 0; page < 6; page++) {
-        const r = await call(db, acc, "list_events", {
-          calendarId: cal.id,
-          startTime: `${fromDate}T00:00:00`,
-          endTime: `${addDays(today, SYNC_DAYS)}T00:00:00`,
-          timeZone: tz,
-          pageSize: 250,
-          orderBy: "startTime",
-          ...(pageToken ? { pageToken } : {}),
-        });
-        for (const ev of arr<GEvent>(r.events ?? r.items).filter((e) => e && typeof e === "object")) {
-          for (const o of convertEvent(ev, tz, from, to)) {
-            if (o.kind === "timed") timed.push({ mid: meetingId(acc.id, cal.id, ev.id, o.startIso), cal, ev, date: o.date, start: o.start, end: o.end, title: o.title });
-            else allDay.push({ mid: meetingId(acc.id, cal.id, ev.id, `${o.date}`), cal, ev, date: o.date, title: o.title });
+      const before = { timed: timed.length, allDay: allDay.length };
+      try {
+        let pageToken: string | undefined;
+        for (let page = 0; page < 6; page++) {
+          const r = await call(db, acc, "list_events", {
+            calendarId: cal.id,
+            startTime: `${fromDate}T00:00:00`,
+            endTime: `${addDays(today, SYNC_DAYS)}T00:00:00`,
+            timeZone: tz,
+            pageSize: 250,
+            orderBy: "startTime",
+            ...(pageToken ? { pageToken } : {}),
+          });
+          for (const ev of arr<GEvent>(r.events ?? r.items).filter(
+            (e) => e && typeof e === "object",
+          )) {
+            for (const o of convertEvent(ev, tz, from, to)) {
+              if (o.kind === "timed")
+                timed.push({
+                  mid: meetingId(acc.id, cal.id, ev.id, o.startIso),
+                  cal,
+                  ev,
+                  date: o.date,
+                  start: o.start,
+                  end: o.end,
+                  title: o.title,
+                });
+              else
+                allDay.push({
+                  mid: meetingId(acc.id, cal.id, ev.id, `${o.date}`),
+                  cal,
+                  ev,
+                  date: o.date,
+                  title: o.title,
+                });
+            }
           }
+          pageToken = r.nextPageToken;
+          if (!pageToken) break;
         }
-        pageToken = r.nextPageToken;
-        if (!pageToken) break;
+      } catch (e) {
+        if (
+          e instanceof GoogleError &&
+          (e.code === "auth" ||
+            e.code === "approval_needed" ||
+            e.code === "network" ||
+            e.code === "quota" ||
+            e.code === "limit")
+        )
+          throw e;
+        timed.length = before.timed;
+        allDay.length = before.allDay;
+        failed.push({ cal, error: e });
       }
     }
+    if (failed.length && failed.length === chosen.length) throw failed[0].error;
+    const readCals = chosen.filter(
+      (c) => !failed.some((f) => f.cal.id === c.id),
+    );
     const seen = new Set<string>();
     const stamp = clockIso();
     db.transaction(() => {
-      db.prepare("DELETE FROM meetings WHERE feed_id LIKE ? AND date >= ?").run(`google:${acc.id}:%`, fromDate);
-      db.prepare("DELETE FROM google_events WHERE account_id = ? AND (date IS NULL OR date >= ?)").run(acc.id, fromDate);
-      const insM = db.prepare("INSERT OR REPLACE INTO meetings (id, date, title, start, end, created_at, deleted, source, feed_id) VALUES (?, ?, ?, ?, ?, ?, 0, 'calendar', ?)");
+      if (failed.length) {
+        // Replace only the calendars that were read; a skipped calendar keeps its earlier copy.
+        for (const c of readCals) {
+          db.prepare(
+            "DELETE FROM meetings WHERE feed_id = ? AND date >= ?",
+          ).run(feedIdFor(acc.id, c.id), fromDate);
+          db.prepare(
+            "DELETE FROM google_events WHERE account_id = ? AND calendar_id = ? AND (date IS NULL OR date >= ?)",
+          ).run(acc.id, c.id, fromDate);
+        }
+        // Calendars no longer ticked are dropped as before.
+        const keep = new Set(chosen.map((c) => feedIdFor(acc.id, c.id)));
+        for (const r of db
+          .prepare(
+            "SELECT DISTINCT feed_id FROM meetings WHERE feed_id LIKE ? AND date >= ?",
+          )
+          .all(`google:${acc.id}:%`, fromDate) as { feed_id: string }[])
+          if (!keep.has(r.feed_id))
+            db.prepare(
+              "DELETE FROM meetings WHERE feed_id = ? AND date >= ?",
+            ).run(r.feed_id, fromDate);
+        const keepCal = new Set(chosen.map((c) => c.id));
+        for (const r of db
+          .prepare(
+            "SELECT DISTINCT calendar_id FROM google_events WHERE account_id = ?",
+          )
+          .all(acc.id) as { calendar_id: string }[])
+          if (!keepCal.has(r.calendar_id))
+            db.prepare(
+              "DELETE FROM google_events WHERE account_id = ? AND calendar_id = ? AND (date IS NULL OR date >= ?)",
+            ).run(acc.id, r.calendar_id, fromDate);
+      } else {
+        db.prepare(
+          "DELETE FROM meetings WHERE feed_id LIKE ? AND date >= ?",
+        ).run(`google:${acc.id}:%`, fromDate);
+        db.prepare(
+          "DELETE FROM google_events WHERE account_id = ? AND (date IS NULL OR date >= ?)",
+        ).run(acc.id, fromDate);
+      }
+      const insM = db.prepare(
+        "INSERT OR REPLACE INTO meetings (id, date, title, start, end, created_at, deleted, source, feed_id) VALUES (?, ?, ?, ?, ?, ?, 0, 'calendar', ?)",
+      );
       const insG = db.prepare(
         "INSERT OR REPLACE INTO google_events (meeting_id, account_id, calendar_id, calendar_name, event_id, date, title, html_link, location, all_day, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       );
       for (const t of timed) {
         if (seen.has(t.mid)) continue;
         seen.add(t.mid);
-        insM.run(t.mid, t.date, t.title, t.start, t.end, stamp, feedIdFor(acc.id, t.cal.id));
-        insG.run(t.mid, acc.id, t.cal.id, t.cal.name, t.ev.id, t.date, t.title, safeLink(t.ev.htmlLink), t.ev.location?.slice(0, 200) ?? null, 0, stamp);
+        insM.run(
+          t.mid,
+          t.date,
+          t.title,
+          t.start,
+          t.end,
+          stamp,
+          feedIdFor(acc.id, t.cal.id),
+        );
+        insG.run(
+          t.mid,
+          acc.id,
+          t.cal.id,
+          t.cal.name,
+          t.ev.id,
+          t.date,
+          t.title,
+          safeLink(t.ev.htmlLink),
+          t.ev.location?.slice(0, 200) ?? null,
+          0,
+          stamp,
+        );
       }
       for (const a of allDay) {
         if (seen.has(a.mid)) continue;
         seen.add(a.mid);
-        insG.run(a.mid, acc.id, a.cal.id, a.cal.name, a.ev.id, a.date, a.title, safeLink(a.ev.htmlLink), a.ev.location?.slice(0, 200) ?? null, 1, stamp);
+        insG.run(
+          a.mid,
+          acc.id,
+          a.cal.id,
+          a.cal.name,
+          a.ev.id,
+          a.date,
+          a.title,
+          safeLink(a.ev.htmlLink),
+          a.ev.location?.slice(0, 200) ?? null,
+          1,
+          stamp,
+        );
       }
-      db.prepare("UPDATE connected_accounts SET sync_status = 'ok', last_sync_at = ?, last_error = NULL WHERE id = ?").run(stamp, acc.id);
+      const skipped = failed.length
+        ? `Couldn't read ${failed.map((f) => `“${f.cal.name}”`).join(", ")} (Google refused it); your other calendars are up to date.`
+        : null;
+      db.prepare(
+        "UPDATE connected_accounts SET sync_status = 'ok', last_sync_at = ?, last_error = ? WHERE id = ?",
+      ).run(stamp, skipped, acc.id);
     })();
     dropIcalDuplicates(db, fromDate);
-    for (const d of [today, addDays(today, 1)]) rebuildPlanMeetings(db, d, today);
-    return { accountId, ok: true, events: timed.length, allDay: allDay.length, calendars: chosen.length };
+    for (const d of [today, addDays(today, 1)])
+      rebuildPlanMeetings(db, d, today);
+    return {
+      accountId,
+      ok: true,
+      events: timed.length,
+      allDay: allDay.length,
+      calendars: chosen.length,
+    };
   } catch (e) {
     const msg = (e as Error).message;
-    if (e instanceof GoogleError && e.code === "auth") await markNeedsReconnect(db, accountId, msg);
+    if (e instanceof GoogleError && e.code === "auth")
+      await markNeedsReconnect(db, accountId, msg);
     // Google asked for your permission (it can't be answered in the background): the account card shows the question.
-    const needsApproval = e instanceof GoogleError && e.code === "approval_needed";
-    const status = needsApproval ? "approval" : isUnavailable(e) ? "unavailable" : "error";
+    const needsApproval =
+      e instanceof GoogleError && e.code === "approval_needed";
+    const status = needsApproval
+      ? "approval"
+      : isUnavailable(e)
+        ? "unavailable"
+        : "error";
     if (status === "unavailable") {
       // Google Calendar can't be used for this account: drop Nikki's copies so calendar links (iCal) are the only
       // source again and nothing stale or doubled stays on the plan. Your own records are never touched.
-      db.prepare("DELETE FROM meetings WHERE feed_id LIKE ? AND date >= ?").run(`google:${acc.id}:%`, fromDate);
-      db.prepare("DELETE FROM google_events WHERE account_id = ? AND (date IS NULL OR date >= ?)").run(acc.id, fromDate);
+      db.prepare("DELETE FROM meetings WHERE feed_id LIKE ? AND date >= ?").run(
+        `google:${acc.id}:%`,
+        fromDate,
+      );
+      db.prepare(
+        "DELETE FROM google_events WHERE account_id = ? AND (date IS NULL OR date >= ?)",
+      ).run(acc.id, fromDate);
       const { getFeeds, syncFeed } = await import("../calendar.js");
-      for (const f of getFeeds(db)) await syncFeed(db, f.id, tz).catch(() => undefined); // restore any iCal copies
-      for (const d of [today, addDays(today, 1)]) rebuildPlanMeetings(db, d, today);
+      for (const f of getFeeds(db))
+        await syncFeed(db, f.id, tz).catch(() => undefined); // restore any iCal copies
+      for (const d of [today, addDays(today, 1)])
+        rebuildPlanMeetings(db, d, today);
     }
-    db.prepare("UPDATE connected_accounts SET sync_status = ?, last_error = ?, last_sync_at = ? WHERE id = ?").run(status, needsApproval ? "Google wants your permission before Nikki can read this calendar." : msg, needsApproval ? acc.lastSyncAt : clockIso(), accountId);
-    logActivity(db, "system", "google.calendar_sync_failed", accountId, { reason: e instanceof GoogleError ? e.code : "error" }, acc.spaceId);
-    return { accountId, ok: false, events: 0, allDay: 0, calendars: 0, error: msg };
+    db.prepare(
+      "UPDATE connected_accounts SET sync_status = ?, last_error = ?, last_sync_at = ? WHERE id = ?",
+    ).run(
+      status,
+      needsApproval
+        ? "Google wants your permission before Nikki can read this calendar."
+        : msg,
+      needsApproval ? acc.lastSyncAt : clockIso(),
+      accountId,
+    );
+    logActivity(
+      db,
+      "system",
+      "google.calendar_sync_failed",
+      accountId,
+      { reason: e instanceof GoogleError ? e.code : "error" },
+      acc.spaceId,
+    );
+    return {
+      accountId,
+      ok: false,
+      events: 0,
+      allDay: 0,
+      calendars: 0,
+      error: msg,
+    };
   }
 }
 
@@ -279,7 +624,9 @@ function safeLink(u: string | undefined): string | null {
   if (!u) return null;
   try {
     const url = new URL(u);
-    return url.protocol === "https:" && /(^|\.)google\.com$/.test(url.hostname) ? url.toString() : null;
+    return url.protocol === "https:" && /(^|\.)google\.com$/.test(url.hostname)
+      ? url.toString()
+      : null;
   } catch {
     return null;
   }
@@ -289,23 +636,54 @@ const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
 
 /** Removes iCal copies of events that a connected Google calendar already provides. Returns how many were dropped. */
 export function dropIcalDuplicates(db: DB, fromDate: string): number {
-  const google = db.prepare("SELECT date, start, end, title FROM meetings WHERE source = 'calendar' AND feed_id LIKE 'google:%' AND deleted = 0 AND date >= ?").all(fromDate) as { date: string; start: string; end: string; title: string }[];
+  const google = db
+    .prepare(
+      "SELECT date, start, end, title FROM meetings WHERE source = 'calendar' AND feed_id LIKE 'google:%' AND deleted = 0 AND date >= ?",
+    )
+    .all(fromDate) as {
+    date: string;
+    start: string;
+    end: string;
+    title: string;
+  }[];
   if (!google.length) return 0;
-  const keys = new Set(google.map((g) => `${g.date}|${g.start}|${g.end}|${norm(g.title)}`));
-  const ical = db.prepare("SELECT id, date, start, end, title FROM meetings WHERE source = 'calendar' AND (feed_id IS NULL OR feed_id NOT LIKE 'google:%') AND date >= ?").all(fromDate) as { id: string; date: string; start: string; end: string; title: string }[];
+  const keys = new Set(
+    google.map((g) => `${g.date}|${g.start}|${g.end}|${norm(g.title)}`),
+  );
+  const ical = db
+    .prepare(
+      "SELECT id, date, start, end, title FROM meetings WHERE source = 'calendar' AND (feed_id IS NULL OR feed_id NOT LIKE 'google:%') AND date >= ?",
+    )
+    .all(fromDate) as {
+    id: string;
+    date: string;
+    start: string;
+    end: string;
+    title: string;
+  }[];
   const del = db.prepare("DELETE FROM meetings WHERE id = ?");
   let n = 0;
-  for (const m of ical) if (keys.has(`${m.date}|${m.start}|${m.end}|${norm(m.title)}`)) n += del.run(m.id).changes;
+  for (const m of ical)
+    if (keys.has(`${m.date}|${m.start}|${m.end}|${norm(m.title)}`))
+      n += del.run(m.id).changes;
   return n;
 }
 
 /** iCal links that look like the same Google calendar as a connected account (so the app can suggest removing them). */
-export function overlappingFeeds(db: DB, feeds: { id: string; name: string; url: string }[]) {
-  const emails = usableAccounts(db, "calendar").map((a) => (a.email ?? "").toLowerCase()).filter(Boolean);
+export function overlappingFeeds(
+  db: DB,
+  feeds: { id: string; name: string; url: string }[],
+) {
+  const emails = usableAccounts(db, "calendar")
+    .map((a) => (a.email ?? "").toLowerCase())
+    .filter(Boolean);
   return feeds
     .filter((f) => {
       const u = decodeURIComponent(f.url).toLowerCase();
-      return u.includes("calendar.google.com") && emails.some((e) => u.includes(`/${e}/`) || u.includes(e));
+      return (
+        u.includes("calendar.google.com") &&
+        emails.some((e) => u.includes(`/${e}/`) || u.includes(e))
+      );
     })
     .map((f) => ({ id: f.id, name: f.name }));
 }
@@ -316,7 +694,11 @@ export function syncGoogleStale(db: DB, tz: string) {
   for (const a of usableAccounts(db, "calendar")) {
     const last = a.lastSyncAt ? Date.parse(a.lastSyncAt) : 0;
     const tried = lastAuto.get(a.id) ?? 0;
-    if (Date.now() - Math.max(last, tried) < (a.syncStatus === "unavailable" ? UNAVAILABLE_RETRY_MS : STALE_MS)) continue;
+    if (
+      Date.now() - Math.max(last, tried) <
+      (a.syncStatus === "unavailable" ? UNAVAILABLE_RETRY_MS : STALE_MS)
+    )
+      continue;
     lastAuto.set(a.id, Date.now());
     syncGoogleCalendar(db, a.id, tz).catch(() => undefined);
   }
@@ -330,17 +712,45 @@ export function eventsBetween(db: DB, from: string, to: string) {
        FROM meetings m LEFT JOIN google_events g ON g.meeting_id = m.id
        WHERE m.deleted = 0 AND m.date >= ? AND m.date <= ? ORDER BY m.date, m.start`,
     )
-    .all(from, to) as { id: string; date: string; title: string; start: string; end: string; source: string; feedId: string | null; link: string | null; calendarName: string | null; calendarId: string | null; location: string | null; accountId: string | null }[];
+    .all(from, to) as {
+    id: string;
+    date: string;
+    title: string;
+    start: string;
+    end: string;
+    source: string;
+    feedId: string | null;
+    link: string | null;
+    calendarName: string | null;
+    calendarId: string | null;
+    location: string | null;
+    accountId: string | null;
+  }[];
   const allDay = db
-    .prepare("SELECT meeting_id AS id, date, title, html_link AS link, calendar_name AS calendarName, account_id AS accountId FROM google_events WHERE all_day = 1 AND date >= ? AND date <= ? ORDER BY date, title")
-    .all(from, to) as { id: string; date: string; title: string; link: string | null; calendarName: string | null; accountId: string }[];
+    .prepare(
+      "SELECT meeting_id AS id, date, title, html_link AS link, calendar_name AS calendarName, account_id AS accountId FROM google_events WHERE all_day = 1 AND date >= ? AND date <= ? ORDER BY date, title",
+    )
+    .all(from, to) as {
+    id: string;
+    date: string;
+    title: string;
+    link: string | null;
+    calendarName: string | null;
+    accountId: string;
+  }[];
   return { timed: rows, allDay };
 }
 
 export interface EventDetails {
   title: string;
   description: string;
-  attendees: { email: string; name: string; response: string; organizer: boolean; self: boolean }[];
+  attendees: {
+    email: string;
+    name: string;
+    response: string;
+    organizer: boolean;
+    self: boolean;
+  }[];
   location: string | null;
   link: string | null;
 }
@@ -349,21 +759,58 @@ export interface EventDetails {
  * One event's details, read live for meeting preparation (attendees and description are not stored). The
  * description is text written by whoever made the event: callers treat it as data.
  */
-export async function eventDetails(db: DB, meetingId: string): Promise<EventDetails | null> {
-  const g = db.prepare("SELECT account_id, calendar_id, event_id, title, html_link, location FROM google_events WHERE meeting_id = ?").get(meetingId) as { account_id: string; calendar_id: string; event_id: string; title: string; html_link: string | null; location: string | null } | undefined;
+export async function eventDetails(
+  db: DB,
+  meetingId: string,
+): Promise<EventDetails | null> {
+  const g = db
+    .prepare(
+      "SELECT account_id, calendar_id, event_id, title, html_link, location FROM google_events WHERE meeting_id = ?",
+    )
+    .get(meetingId) as
+    | {
+        account_id: string;
+        calendar_id: string;
+        event_id: string;
+        title: string;
+        html_link: string | null;
+        location: string | null;
+      }
+    | undefined;
   if (!g) return null;
   const acc = googleAccount(db, g.account_id);
   if (!acc || acc.status !== "connected") return null;
-  const ev = (await call(db, acc, "get_event", { calendarId: g.calendar_id, eventId: g.event_id })) as Record<string, any>;
+  const ev = (await call(db, acc, "get_event", {
+    calendarId: g.calendar_id,
+    eventId: g.event_id,
+  })) as Record<string, any>;
   const e = ev.event && typeof ev.event === "object" ? ev.event : ev;
-  const clean = (s: unknown, n: number) => String(s ?? "").replace(/<[^>]+>/g, " ").replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, " ").replace(/[ \t]+/g, " ").trim().slice(0, n);
+  const clean = (s: unknown, n: number) =>
+    String(s ?? "")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, " ")
+      .replace(/[ \t]+/g, " ")
+      .trim()
+      .slice(0, n);
   return {
     title: clean(e.summary, 200) || g.title,
     description: clean(e.description, 1500),
     attendees: arr<Record<string, any>>(e.attendees)
-      .filter((a) => a && typeof a === "object" && typeof a.email === "string" && !a.resource)
+      .filter(
+        (a) =>
+          a &&
+          typeof a === "object" &&
+          typeof a.email === "string" &&
+          !a.resource,
+      )
       .slice(0, 25)
-      .map((a) => ({ email: clean(a.email, 160).toLowerCase(), name: clean(a.displayName, 80), response: clean(a.responseStatus, 20), organizer: !!a.organizer, self: !!a.self })),
+      .map((a) => ({
+        email: clean(a.email, 160).toLowerCase(),
+        name: clean(a.displayName, 80),
+        response: clean(a.responseStatus, 20),
+        organizer: !!a.organizer,
+        self: !!a.self,
+      })),
     location: g.location,
     link: g.html_link,
   };
