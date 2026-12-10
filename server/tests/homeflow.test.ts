@@ -167,3 +167,14 @@ test("emails cleared before this change (by message count) follow the same rules
   assert.equal(emailCleared({ item: "email:acc1|x", mode: "handled", sig: "2" }, other, true, new Set([ME])).hidden, false, "their judged new message");
   assert.equal(emailCleared({ item: "email:acc1|x", mode: "handled", sig: "3" }, other, true, new Set([ME])).hidden, true, "unchanged");
 });
+
+test("the automatic email reviews are paused once (not removed); asking resumes them; it never runs twice", async () => {
+  const { addResponsibility, listResponsibilities, pauseInboxReviewsOnce, changeResponsibility } = await import("../handling.js");
+  db().prepare("DELETE FROM settings WHERE key = 'inbox_reviews_paused_v1'").run();
+  const r = addResponsibility(db(), { kind: "inbox_review", title: "Review new email at 7 AM, 1 PM and 6 PM", config: { times: ["07:00", "13:00", "18:00"], days: [0, 1, 2, 3, 4, 5, 6], notify: "important" } as any });
+  pauseInboxReviewsOnce(db());
+  assert.equal(listResponsibilities(db()).find((x: any) => x.id === r.id)?.status, "paused");
+  changeResponsibility(db(), r.id, "resume");
+  pauseInboxReviewsOnce(db());
+  assert.equal(listResponsibilities(db()).find((x: any) => x.id === r.id)?.status, "active", "once only: your later choice stands");
+});

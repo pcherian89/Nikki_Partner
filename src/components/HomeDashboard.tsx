@@ -82,7 +82,8 @@ const Icon = ({ name }: { name: "tasks" | "schedule" | "reminders" | "commitment
 };
 
 
-const SIMPLE = typeof window !== "undefined" && (new URLSearchParams(location.search).get("layout") === "simple" || localStorage.getItem("nikki.homeLayout") === "simple");
+/** Home is where you decide; Today is where you do (10 Dec 2026). The earlier layout stays reachable for comparison only. */
+const SIMPLE = typeof window === "undefined" || localStorage.getItem("nikki.homeLayout") !== "built";
 
 export function HomeDashboard({ state, actions, greeting, ask }: { state: AppState; actions: AppActions; greeting: React.ReactNode; ask: React.ReactNode }) {
   const [d, setD] = useState<Dashboard | null>(null);
