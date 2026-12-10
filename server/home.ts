@@ -80,6 +80,12 @@ export interface Dashboard {
   more: number;
   /** Other things on today's list after the priority (they're on Today). */
   moreToday: number;
+  /** Simpler Home (preview): ONE list ranked by importance, whatever the source, each responsibility once. */
+  focus: HomeItem[];
+  /** Simpler Home (preview): the plain-language briefing sentence after the greeting. */
+  briefing: string;
+  /** Planned for today but not pressing: counted, shown on Today. */
+  plannedOnToday: number;
   /** Emails from the last two days the reviews haven't judged yet (never guessed). */
   unsorted: number;
   notes: string[];
@@ -432,6 +438,20 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
     .map((x, i) => (i === 0 ? cap(x) : x))
     .join(", ");
   const summaryText = [summary ? `${summary}.` : meetingLine ? "Nothing pressing." : "Nothing pressing. Your day is clear.", meetingLine].filter(Boolean).join(" ");
+  // Simpler Home: what genuinely needs you, from any source, ranked together. Plain "planned for today" tasks stay
+  // on Today (counted in the briefing) so the list is never every task.
+  const pressing = prio.filter((i) => i.tag !== "Planned for today" || i.score >= 55);
+  const focus = [...pressing, ...items].sort((a, b) => Number(b.urgent) - Number(a.urgent) || b.score - a.score).slice(0, 12);
+  const plannedOnToday = prio.length - pressing.length;
+  const nf = pressing.length + items.length;
+  const briefing = [
+    nf ? `${nf === 1 ? "One thing needs" : `${nf} things need`} your attention.` : "Nothing needs your attention right now.",
+    meetingLine,
+    plannedOnToday ? `${plannedOnToday === 1 ? "One more task is" : `${plannedOnToday} more tasks are`} planned on Today.` : "",
+    done.length ? `You've finished ${done.length === 1 ? "one thing" : `${done.length} things`} so far.` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
   lastItems = [...prio, ...items];
   const amap = itemAreas(db);
   for (const i of lastItems) {
@@ -456,6 +476,9 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
       done,
       more: Math.max(0, items.length - shown.length),
       moreToday: Math.max(0, prio.length - 1),
+      focus,
+      briefing,
+      plannedOnToday,
       unsorted,
       notes,
       gmail,

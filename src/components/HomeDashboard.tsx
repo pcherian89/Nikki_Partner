@@ -33,7 +33,7 @@ type Item = {
 };
 type AreaSum = { id: string; name: string; short: string; tasks: number; dueToday: number; reminders: number; owed: number; emails: number; line: string; alert: boolean };
 type Tile = { count: number; line: string; alert: boolean };
-type Dashboard = { summary: string; next: Item | null; tiles: { tasks: Tile; schedule: Tile; reminders: Tile; commitments: Tile }; attention: Item[]; areas: AreaSum[]; noArea: number; done?: { kind: "task" | "reminder" | "commitment"; title: string; at: string }[]; more: number; moreToday: number; unsorted: number; notes: string[]; gmail: number };
+type Dashboard = { summary: string; next: Item | null; tiles: { tasks: Tile; schedule: Tile; reminders: Tile; commitments: Tile }; attention: Item[]; areas: AreaSum[]; noArea: number; done?: { kind: "task" | "reminder" | "commitment"; title: string; at: string }[]; more: number; moreToday: number; focus: Item[]; briefing: string; plannedOnToday: number; unsorted: number; notes: string[]; gmail: number };
 
 /** Where each item comes from, said first, so you always know what it is: a task, an email, your calendar… */
 const SOURCE: Record<Item["kind"], string> = { task: "Task", email: "Email", commitment: "Task", meeting: "Calendar", reminder: "Reminder", drafts: "Email draft", approvals: "Approval" };
@@ -81,6 +81,8 @@ const Icon = ({ name }: { name: "tasks" | "schedule" | "reminders" | "commitment
   );
 };
 
+
+const SIMPLE = typeof window !== "undefined" && (new URLSearchParams(location.search).get("layout") === "simple" || localStorage.getItem("nikki.homeLayout") === "simple");
 
 export function HomeDashboard({ state, actions, greeting, ask }: { state: AppState; actions: AppActions; greeting: React.ReactNode; ask: React.ReactNode }) {
   const [d, setD] = useState<Dashboard | null>(null);
@@ -261,7 +263,140 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
     </div>
   );
 
+  function pickerSheets() {
+    return (
+      <>
+      {picking && (
+        <MoveSheet
+          title={picking.it.title}
+          choices={picking.mode === "task" ? ["today", "tomorrow", "next_week", "pick", "someday"] : ["tomorrow", "next_week", "pick"]}
+          minDate={picking.mode === "task" ? state.today : state.tomorrow.date}
+          note={picking.mode === "task" ? "Which day will you do it? It goes on your tasks, and the email leaves Home. Nothing changes in Gmail." : "When should it come back to Home? It comes back sooner if a new email arrives in that conversation."}
+          onClose={() => setPicking(null)}
+          onPick={(c, date) => {
+            const p = picking;
+            setPicking(null);
+            void act(p.it, p.mode, c === "someday" ? null : pickDay(c, date) ?? null);
+          }}
+        />
+      )}
+      {more && (
+        <ActionSheet
+          title={more.title.slice(0, 60)}
+          note="Nothing changes in Gmail."
+          onClose={() => setMore(null)}
+          items={[
+            { label: "Show it again later…", run: () => void act(more, "later") },
+            { label: `Area: ${more.area ? d?.areas.find((x) => x.id === more.area)?.name ?? "set" : "not set"}…`, run: () => setPickArea(more) },
+            { label: "Not important (stop showing this sender on Home)", run: () => void act(more, "not_important") },
+          ]}
+        />
+      )}
+      {pickArea && d && (
+        <ActionSheet
+          title={`Which area is this? ${pickArea.title.slice(0, 50)}`}
+          note="Nikki remembers: new email from the same sender starts in this area. Nothing changes in Gmail."
+          onClose={() => setPickArea(null)}
+          items={[
+            ...d.areas.map((a) => ({
+              label: a.name,
+              run: () => {
+                const it = pickArea;
+                void api("POST", "/api/areas/assign", { id: it.id, area: a.id, sender: it.sender ?? null }).then(() => load());
+              },
+            })),
+            { label: "No area", run: () => void api("POST", "/api/areas/assign", { id: pickArea.id, area: null, sender: pickArea.sender ?? null }).then(() => load()) },
+          ]}
+        />
+      )}
+      {moving && (
+        <MoveSheet
+          title={moving.title}
+          choices={moving.kind === "task" ? ["today", "tomorrow", "next_week", "pick", "someday"] : ["today", "tomorrow", "next_week", "pick"]}
+          minDate={state.today}
+          note={moveNote(moving)}
+          onClose={() => setMoving(null)}
+          onPick={(c, date) => void doMove(moving, c, date)}
+        />
+      )}
+      </>
+    );
+  }
+
+  // The simpler Home (preview): a briefing, one list of what genuinely needs you, and what Nikki did.
+  function simpleHome() {
+    const focus = d?.focus ?? [];
+    const shown = showAllAttention ? focus : focus.slice(0, 5);
+    const first = shown[0];
+    return (
+      <div className="dash simple">
+        <div className="dash-greeting">
+          {greeting}
+          <p className="dash-summary brief" role="status">
+            {!d ? (failed ? "Here's where things stand." : "Looking at your day…") : d.briefing}
+          </p>
+          <div className="brief-links">
+            <button className="chip-link" onClick={() => actions.setView("today")}>
+              Today<span>{d ? ` · ${d.tiles.tasks.count} tasks · ${d.tiles.schedule.count} meetings` : ""}</span>
+            </button>
+            <button className="chip-link" onClick={() => actions.setView("everything")}>
+              Everything
+            </button>
+          </div>
+        </div>
+
+        {d && d.areas && (
+          <nav className="world-strip" aria-label="Your areas">
+            <span className="world-strip-label">Your areas</span>
+            {d.areas.map((a) => (
+              <button key={a.id} data-area={a.id} className={`world-chip ${a.alert ? "alert" : ""}`} onClick={() => setAreaView(a.id)} aria-label={`${a.name}: ${a.line}`}>
+                <AreaIcon id={a.id} size={18} />
+                <span>{a.short}</span>
+                {a.tasks + a.emails + a.owed > 0 && <em>{a.tasks + a.emails + a.owed}</em>}
+              </button>
+            ))}
+          </nav>
+        )}
+
+        <section className="dash-card focus" aria-label="Needs your attention">
+          <div className="dash-card-head">
+            <span>
+              <h2 className="dash-title">Needs your attention</h2>
+              <p className="dash-sub">{!d ? "Checking…" : focus.length ? "Most important first. Each thing appears once." : "Nothing needs you right now. Nikki will put anything important here."}</p>
+            </span>
+          </div>
+          {d && focus.length > 0 && (
+            <ul className="dash-list">
+              {shown.map((it) => (
+                <li key={it.id} className={`dash-row ${it === first ? "first" : ""} ${it.urgent ? "urgent" : ""} ${leaving.has(it.id) ? "leaving" : ""}`}>
+                  <button className="dash-row-main" onClick={() => open(it)}>
+                    <span className={`dash-tag k-${it.kind} ${it.urgent ? "urgent" : ""}`}>{it === first ? `First · ${tagLine(it)}` : tagLine(it)}</span>
+                    <span className="dash-row-title">{it.title}</span>
+                    {it.detail && <span className="dash-row-detail">{it.detail}</span>}
+                  </button>
+                  {buttons(it, it === first)}
+                </li>
+              ))}
+            </ul>
+          )}
+          {focus.length > 5 && (
+            <button className="btn tiny quiet" onClick={() => setShowAllAttention((v) => !v)}>
+              {showAllAttention ? "Show fewer" : `Show ${focus.length - 5} more`}
+            </button>
+          )}
+        </section>
+
+        {state.connected?.gmail && <AwayCard actions={actions} compact unsorted={d?.unsorted ?? 0} />}
+
+        {ask}
+
+        {pickerSheets()}
+      </div>
+    );
+  }
+
   if (areaView) return <AreaView id={areaView} actions={actions} onBack={() => { setAreaView(null); void load(); }} />;
+  if (SIMPLE) return simpleHome();
   const next = d?.next;
   const attention = d?.attention ?? [];
   const shownAttention = showAllAttention ? attention : attention.slice(0, 5);
@@ -407,59 +542,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
         </section>
       )}
 
-      {picking && (
-        <MoveSheet
-          title={picking.it.title}
-          choices={picking.mode === "task" ? ["today", "tomorrow", "next_week", "pick", "someday"] : ["tomorrow", "next_week", "pick"]}
-          minDate={picking.mode === "task" ? state.today : state.tomorrow.date}
-          note={picking.mode === "task" ? "Which day will you do it? It goes on your tasks, and the email leaves Home. Nothing changes in Gmail." : "When should it come back to Home? It comes back sooner if a new email arrives in that conversation."}
-          onClose={() => setPicking(null)}
-          onPick={(c, date) => {
-            const p = picking;
-            setPicking(null);
-            void act(p.it, p.mode, c === "someday" ? null : pickDay(c, date) ?? null);
-          }}
-        />
-      )}
-      {more && (
-        <ActionSheet
-          title={more.title.slice(0, 60)}
-          note="Nothing changes in Gmail."
-          onClose={() => setMore(null)}
-          items={[
-            { label: "Show it again later…", run: () => void act(more, "later") },
-            { label: `Area: ${more.area ? d?.areas.find((x) => x.id === more.area)?.name ?? "set" : "not set"}…`, run: () => setPickArea(more) },
-            { label: "Not important (stop showing this sender on Home)", run: () => void act(more, "not_important") },
-          ]}
-        />
-      )}
-      {pickArea && d && (
-        <ActionSheet
-          title={`Which area is this? ${pickArea.title.slice(0, 50)}`}
-          note="Nikki remembers: new email from the same sender starts in this area. Nothing changes in Gmail."
-          onClose={() => setPickArea(null)}
-          items={[
-            ...d.areas.map((a) => ({
-              label: a.name,
-              run: () => {
-                const it = pickArea;
-                void api("POST", "/api/areas/assign", { id: it.id, area: a.id, sender: it.sender ?? null }).then(() => load());
-              },
-            })),
-            { label: "No area", run: () => void api("POST", "/api/areas/assign", { id: pickArea.id, area: null, sender: pickArea.sender ?? null }).then(() => load()) },
-          ]}
-        />
-      )}
-      {moving && (
-        <MoveSheet
-          title={moving.title}
-          choices={moving.kind === "task" ? ["today", "tomorrow", "next_week", "pick", "someday"] : ["today", "tomorrow", "next_week", "pick"]}
-          minDate={state.today}
-          note={moveNote(moving)}
-          onClose={() => setMoving(null)}
-          onPick={(c, date) => void doMove(moving, c, date)}
-        />
-      )}
+      {pickerSheets()}
     </div>
   );
 }

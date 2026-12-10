@@ -4873,3 +4873,31 @@ body.area-open .nikki-figure { display: none; }
 .done-line { display: flex; flex-direction: column; gap: 8px; padding: 4px 6px; }
 .done-toggle { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 4px; border: 0; background: none; color: var(--text); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
 .done-toggle .done-check { color: var(--accent-ink); }
+
+/* Simpler Home (preview): briefing, one list, what Nikki did. The first item carries the lime. */
+.dash.simple .dash-summary.brief { font-size: 17px; line-height: 1.5; color: var(--text); max-width: 640px; }
+.brief-links { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.chip-link { min-height: 40px; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--accent-line); background: var(--surface); color: var(--text); font: inherit; font-size: 14px; font-weight: 650; cursor: pointer; }
+.chip-link span { font-weight: 500; color: var(--text-2); }
+.chip-link:hover { background: var(--accent-soft); }
+.dash.simple .dash-row.first { margin: 0 -10px; padding: 16px 14px; border-radius: 18px; border: 1px solid var(--accent-line); background: radial-gradient(420px 160px at 100% 0%, var(--accent-soft), transparent 70%), var(--surface-2); }
+.dash.simple .dash-row.first .dash-row-title { font-size: 18px; font-weight: 650; }
+:root[data-theme="light"] .dash.simple .dash-row.first { background: radial-gradient(460px 180px at 100% 0%, rgba(163, 230, 53, 0.45), transparent 70%), linear-gradient(135deg, #f1fbd9, #fbfef5 70%); }
+.world-strip { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 6px; scrollbar-width: none; }
+.world-strip::-webkit-scrollbar { display: none; }
+.world-chip { --hue: 163, 230, 53; flex: 0 0 auto; display: inline-flex; align-items: center; gap: 7px; min-height: 44px; padding: 8px 13px; border-radius: 999px; border: 1px solid rgba(var(--hue), 0.35); background: rgba(var(--hue), 0.08); color: var(--text); font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer; }
+.world-chip svg { color: rgb(var(--hue)); }
+:root[data-theme="light"] .world-chip svg { color: #1f2a12; }
+.world-chip em { font-style: normal; font-size: 12px; font-weight: 700; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; display: inline-grid; place-items: center; background: rgb(var(--hue)); color: #10200a; }
+.world-chip[data-area="sutherland"] { --hue: 96, 165, 250; }
+.world-chip[data-area="srtsu"] { --hue: 244, 114, 182; }
+.world-chip[data-area="avagama"] { --hue: 251, 191, 36; }
+.world-chip[data-area="fitness"] { --hue: 52, 211, 153; }
+.world-chip[data-area="personal"] { --hue: 167, 139, 250; }
+.world-strip-label { flex: 0 0 auto; align-self: center; font-size: 12px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-2); padding: 0 4px; }
+@media (max-width: 640px) {
+  .world-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: visible; }
+  .world-strip-label { grid-column: 1 / -1; padding: 0 2px; }
+  .world-chip { justify-content: center; padding: 8px 6px; font-size: 13px; min-width: 0; }
+  .world-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
