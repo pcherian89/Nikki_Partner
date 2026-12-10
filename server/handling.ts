@@ -793,7 +793,18 @@ export async function runHandling(db: DB): Promise<void> {
   }
 }
 
+/**
+ * Pothen's decision (10 Dec 2026): the automatic email reviews read mostly junk, so they are paused once. Paused, not
+ * removed: "resume my email reviews" turns them back on. "Check my emails" still reviews on request.
+ */
+export function pauseInboxReviewsOnce(db: DB): void {
+  if (getSetting(db, "inbox_reviews_paused_v1")) return;
+  for (const r of listResponsibilities(db)) if (r.kind === "inbox_review" && r.status === "active") changeResponsibility(db, r.id, "pause");
+  setSetting(db, "inbox_reviews_paused_v1", clockIso());
+}
+
 export function registerHandling(db: DB) {
+  pauseInboxReviewsOnce(db);
   registerJobHandler("handling.tick", (d) => runHandling(d));
   upsertJob(db, { id: "system.handling", kind: "handling.tick", name: "What Nikki is handling", schedule: { type: "interval", minutes: 5 }, system: true, catchUp: "skip", maxAttempts: 1 });
 }

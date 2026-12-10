@@ -153,7 +153,7 @@ test("a promise with no date is never out of sight: after a few days Home asks f
   db().prepare("UPDATE commitments SET created_at = ? WHERE id = ?").run("2026-11-26T00:00:00Z", c.id);
   d = await homeDashboard(db(), TZ, { fresh: true });
   const it = [d.next, ...d.attention].find((i) => i?.id === `commitment:${c.id}`);
-  assert.equal(it?.tag, "No date yet");
+  assert.equal(it?.tag, "Promise needs a date");
   assert.deepEqual(it?.actions, ["move", "later"]);
 });
 

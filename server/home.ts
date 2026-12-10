@@ -1,4 +1,4 @@
-import { clockIso, createTask, deleteTask, getSetting, setSetting, getTask, type DB } from "./db.js";
+import { clockIso, createTask, deleteTask, getSetting, newId, setSetting, getTask, type DB } from "./db.js";
 import { UserFacingError } from "./errors.js";
 import { addDays, localNow } from "./time.js";
 import { eventsBetween } from "./google/calendarSync.js";
@@ -15,15 +15,22 @@ import { cancelForDeletedTask } from "./reminders.js";
 import { promisesAsTasksOnce } from "./handling.js";
 import { setTaskFields } from "./commands.js";
 import type { EmailSummary } from "./google/gmail.js";
+import { ownEmails } from "./google/triage.js";
 
 /**
- * Home: one calm summary of the whole app. How the day looks (four tiles: Tasks, Schedule, Reminders, Commitments),
- * the one thing to do next, and what needs you across tasks, commitments and email, each shown once.
+ * Home: one calm summary of the whole app.
  *
- * - No AI is spent here: email uses the judgement already stored by the inbox reviews (and the plain rules).
- * - An email that already became a task or commitment is shown as that task or commitment, not twice.
- * - What you clear stays cleared: "handled" (you dealt with it), "hidden" (off Home; the task or commitment stays)
- *   and "not important". It only comes back when it changes (a new message in the conversation, a new date).
+ * - Your next priority: ONE thing from what you've already decided to do (tasks, reminders, your promises). Never a
+ *   raw email: an email that needs doing becomes a task (by the inbox review, or your "Add to tasks"), and the task
+ *   can then be your priority. Low-priority tasks never fill the card; with nothing pressing it stays calm.
+ * - Your day: four tiles (Tasks, Schedule, Reminders, Owed to you), counted from the same records as Today.
+ * - Needs your attention: the single list of incoming things and open decisions: important emails that are not
+ *   already a task, drafts, approvals, what others owe you that's late, promises with no date, calendar clashes.
+ * - No AI is spent here: email uses the judgement already stored by the inbox reviews and email sorting.
+ * - Lifecycle: "handled" (you dealt with it), "hidden" (off Home; the task stays), "later" (back on the day you
+ *   picked), "not important" (that sender stays off Home). A handled email comes back only when SOMEONE ELSE writes
+ *   again and the AI judged that new message as needing you: your own reply never brings it back, and a new message
+ *   nobody has judged yet (or a plain "thanks", judged routine) doesn't either.
  * - Nothing outside Nikki is changed: Gmail is never marked, moved or archived.
  */
 
@@ -71,6 +78,14 @@ export interface Dashboard {
   /** What you finished today: tasks, reminders and promises (newest first). */
   done: { kind: "task" | "reminder" | "commitment"; title: string; at: string }[];
   more: number;
+  /** Other things on today's list after the priority (they're on Today). */
+  moreToday: number;
+  /** Simpler Home (preview): ONE list ranked by importance, whatever the source, each responsibility once. */
+  focus: HomeItem[];
+  /** Simpler Home (preview): the plain-language briefing sentence after the greeting. */
+  briefing: string;
+  /** Planned for today but not pressing: counted, shown on Today. */
+  plannedOnToday: number;
   /** Emails from the last two days the reviews haven't judged yet (never guessed). */
   unsorted: number;
   notes: string[];
@@ -109,6 +124,30 @@ function stillCleared(map: Map<string, ClearedRow>, id: string, sig: string, ema
   return email ? Number(sig) <= Number(r.sig) : r.sig === sig;
 }
 
+/** What a conversation looked like when you cleared it: its newest message's time and sender. */
+export const emailSig = (t: Pick<EmailSummary, "date" | "senderEmail">) => `${t.date ?? ""}|${(t.senderEmail ?? "").toLowerCase()}`;
+
+/**
+ * Is this cleared email still off Home? "hidden" stays off; "reopened" means it's back because of a meaningful new
+ * message. Rules: unchanged → off. Newer message from you (your reply, a draft) → off. Newer message from someone else
+ * → back only once the AI has judged that new message as needing you; until then, and for a "thanks" judged routine
+ * (which never reaches this list), it stays off.
+ */
+export function emailCleared(r: ClearedRow | undefined, t: EmailSummary, judgedByAi: boolean, own: Set<string>): { hidden: boolean; reopened: boolean } {
+  if (!r) return { hidden: false, reopened: false };
+  if (r.mode === "not_important" || r.mode === "task") return { hidden: true, reopened: false };
+  if (r.mode.startsWith("later:") && clearToday && r.mode.slice(6) <= clearToday) return { hidden: false, reopened: false };
+  let newer: boolean;
+  if (r.sig.includes("|")) {
+    const was = Date.parse(r.sig.slice(0, r.sig.indexOf("|"))) || 0;
+    newer = (Date.parse(t.date ?? "") || 0) > was;
+  } else newer = t.messageCount > Number(r.sig || 0); // cleared before message times were kept
+  if (!newer) return { hidden: true, reopened: false };
+  const from = (t.senderEmail ?? "").toLowerCase();
+  if (from && (own.has(from) || from === (t.accountEmail ?? "").toLowerCase())) return { hidden: true, reopened: false };
+  return judgedByAi ? { hidden: false, reopened: true } : { hidden: true, reopened: false };
+}
+
 export function clearFromHome(db: DB, id: string, mode: string, sig: string, label: string) {
   db.prepare("INSERT OR REPLACE INTO home_cleared (item, mode, sig, label, created_at) VALUES (?, ?, ?, ?, ?)").run(id, mode, sig, label.slice(0, 200), clockIso());
 }
@@ -138,7 +177,15 @@ export async function homeDashboard(db: DB, tz: string, o: { fresh?: boolean } =
   return (await buildDashboard(db, tz)).value;
 }
 
+/** Tests only: stand-in email facts (the same shape the stored judgement gives), so journeys can be checked end to end. */
+let mailForTests: null | ((today: string) => Promise<Awaited<ReturnType<typeof emailFacts>>>) = null;
+export function setMailForTests(f: typeof mailForTests) {
+  mailForTests = f;
+  mailCache = null;
+}
+
 async function mail(db: DB, today: string) {
+  if (mailForTests) return mailForTests(today);
   if (mailCache && Date.now() - mailCache.at < 3 * 60_000) return mailCache.value;
   const value = await emailFacts(db, today, undefined, false);
   mailCache = { at: Date.now(), value };
@@ -156,12 +203,14 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
   const today = now.date;
   clearToday = today;
   const off = cleared(db);
-  const items: HomeItem[] = [];
   const notes: string[] = [];
 
-  // Tasks: what's on today (planned or due), overdue, and decisions.
+  // ---------- your priorities: what you've already decided to do ----------
+  // Tasks, your own promises and reminders. Ranked; the top one is "Your next priority", the rest are on Today.
+  const prio: HomeItem[] = [];
   type TRow = { id: string; title: string; deadline: string | null; deadline_time: string | null; planned_date: string | null; priority: string; notes: string };
   const open = db.prepare("SELECT id, title, deadline, deadline_time, planned_date, priority, notes FROM tasks WHERE deleted = 0 AND status = 'open' AND type = 'action'").all() as TRow[];
+  const openIds = new Set(open.map((t) => t.id));
   const forToday = open.filter((t) => (t.planned_date && t.planned_date <= today) || (t.deadline && t.deadline <= today));
   const overdue = open.filter((t) => t.deadline && t.deadline < today);
   const dueToday = open.filter((t) => t.deadline === today);
@@ -169,50 +218,66 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
   const fromEmail = new Map(
     (db.prepare("SELECT task_id, account_id, thread_id, link FROM inbox_findings WHERE task_id IS NOT NULL AND status != 'dismissed'").all() as { task_id: string; account_id: string; thread_id: string; link: string | null }[]).map((r) => [r.task_id, r]),
   );
-  // A task's reminder is shown on the task itself (one responsibility).
+  // A task's reminder is shown on the task itself (one responsibility), never as a second item.
+  type RRow = { id: string; title: string; remind_at: string; status: string; task_id: string | null };
+  const rems = db.prepare("SELECT id, title, remind_at, status, task_id FROM reminders WHERE status IN ('pending','due') ORDER BY remind_at").all() as RRow[];
+  const fmtT = (iso: string) => new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(iso)).toUpperCase().replace(" ", " ");
+  const dayOf = (iso: string) => new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date(iso));
+  const timeOf = (iso: string) => new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso));
   const taskRem = new Map<string, string>();
-  for (const r of db.prepare("SELECT task_id, remind_at FROM reminders WHERE task_id IS NOT NULL AND status IN ('pending','due') ORDER BY remind_at").all() as { task_id: string; remind_at: string }[]) {
+  const remNow = new Set<string>();
+  for (const r of rems) {
+    if (!r.task_id) continue;
+    if (r.status === "due") remNow.add(r.task_id);
     if (taskRem.has(r.task_id)) continue;
-    const d = new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date(r.remind_at));
-    const tm = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(r.remind_at)).toUpperCase();
-    taskRem.set(r.task_id, `Reminder ${d === today ? "" : `${dayWord(d, today)}, `}${tm}`);
+    const d = dayOf(r.remind_at);
+    taskRem.set(r.task_id, `Reminder ${d === today ? "" : `${dayWord(d, today)}, `}${fmtT(r.remind_at)}`);
   }
   for (const t of open) {
     const isOverdue = !!t.deadline && t.deadline < today;
     const isDue = t.deadline === today;
+    const ringing = remNow.has(t.id);
     const decision = /^decide:/i.test(t.title) && t.planned_date !== null && t.planned_date <= today;
     const planned = !!t.planned_date && t.planned_date <= today;
-    if (!isOverdue && !isDue && !decision && !(planned && t.priority === "high")) continue;
+    // A low-priority task never fills the card on its own: only a date, a reminder or a decision brings it here.
+    if (!isOverdue && !isDue && !ringing && !decision && !(planned && t.priority !== "low")) continue;
     const id = `task:${t.id}`;
     if (stillCleared(off, id, taskSig(t))) continue;
     const mail = fromEmail.get(t.id);
-    items.push({
+    prio.push({
       id,
       kind: "task",
-      tag: isOverdue ? "Overdue" : isDue ? "Due today" : decision ? "Decision" : "High priority",
+      tag: isOverdue ? "Overdue" : ringing ? "Reminder now" : isDue ? "Due today" : decision ? "Decision" : "Planned for today",
       title: t.title,
-      detail: [isOverdue ? `Was due ${dayWord(t.deadline!, today)}` : isDue && t.deadline_time ? `Due by ${h12(t.deadline_time)}` : "", taskRem.get(t.id) ?? "", mail ? "From email" : ""].filter(Boolean).join(" · "),
+      detail: [isOverdue ? `Was due ${dayWord(t.deadline!, today)}` : isDue && t.deadline_time ? `Due by ${h12(t.deadline_time)}` : t.deadline && !isDue ? `Due ${dayWord(t.deadline, today)}` : "", taskRem.get(t.id) ?? "", mail ? "From email" : ""].filter(Boolean).join(" · "),
       urgent: isOverdue,
       actions: ["done", "move"],
       target: { type: "task", id: t.id },
       link: mail?.link ?? null,
-      score: isOverdue ? 90 : isDue ? 70 : decision ? 55 : 45,
+      score: (isOverdue ? 90 : ringing ? 85 : isDue ? 70 : decision ? 60 : t.priority === "high" ? 55 : 40) + (t.priority === "high" ? 3 : 0),
       dates: { planned: t.planned_date, deadline: t.deadline },
       sig: taskSig(t),
     });
   }
+  // A reminder of its own (not a task's) whose time has come; a task's reminder rings on the task above.
+  for (const r of rems.filter((r) => r.status === "due" && !(r.task_id && openIds.has(r.task_id)))) {
+    const id = `reminder:${r.id}`;
+    if (stillCleared(off, id, r.remind_at)) continue;
+    prio.push({ id, kind: "reminder", tag: "Reminder now", title: r.title, detail: `Was ${fmtT(r.remind_at)}`, urgent: false, actions: ["done", "move"], target: { type: "reminders" }, score: 68, dates: { at: dayOf(r.remind_at), time: timeOf(r.remind_at) }, sig: r.remind_at });
+  }
 
-  // Commitments both ways: overdue or due today need you; the rest are counted on their tile.
+  // ---------- needs your attention: incoming things and open decisions ----------
+  const items: HomeItem[] = [];
   const commits = openCommitments(db);
   for (const c of commits) {
-    // A promise with no date, a few days old: ask for a date so it doesn't drift.
+    // A promise with no date, a few days old: a decision for you (when is it due?).
     if (!c.due && c.createdAt <= new Date(Date.parse(clockIso()) - 3 * 864e5).toISOString()) {
       const id = `commitment:${c.id}`;
       if (stillCleared(off, id, "")) continue;
       items.push({
         id,
         kind: "commitment",
-        tag: "No date yet",
+        tag: c.direction === "mine" ? "Promise needs a date" : "Owed to you · no date",
         title: c.direction === "mine" ? (c.taskId ? open.find((t) => t.id === c.taskId)?.title : null) ?? cap(`${clip(c.what, 80)} for ${c.who || "someone"}`) : `${c.who || "Someone"}: ${clip(c.what, 80)}`,
         detail: c.direction === "mine" ? `You promised this to ${c.who || "someone"} with no date. When is it due?` : "When do you expect it?",
         urgent: false,
@@ -226,11 +291,11 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
       continue;
     }
     if (!c.due || c.due > today) continue;
-    if (c.taskId && open.some((t) => t.id === c.taskId)) continue; // your promise is already its task
+    if (c.taskId && openIds.has(c.taskId)) continue; // your promise is its task, ranked above
     const id = `commitment:${c.id}`;
     if (stillCleared(off, id, c.due ?? "")) continue;
     const late = c.due < today;
-    items.push({
+    const item: HomeItem = {
       id,
       kind: "commitment",
       tag: c.direction === "mine" ? (late ? "Overdue" : "Due today") : late ? "Late" : "Expected today",
@@ -240,50 +305,61 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
       actions: c.direction === "mine" ? ["done", "move"] : ["received", "move"],
       target: { type: "commitment", id: c.id },
       link: c.link,
-      score: c.direction === "mine" ? (late ? 85 : 65) : late ? 50 : 35,
+      score: c.direction === "mine" ? (late ? 88 : 65) : late ? 50 : 35,
       dates: { due: c.due, direction: c.direction },
       sig: c.due ?? "",
-    });
+    };
+    // Your own promise is something you decided to do: a priority. What others owe you needs your attention.
+    (c.direction === "mine" ? prio : items).push(item);
   }
 
-  // Email, judged once by the reviews (or the plain rules): never guessed here.
-  const gmail = usableAccounts(db, "gmail").length;
+  // Email, judged once by the reviews and email sorting (stored; never guessed here, no AI spent).
+  const gmail = mailForTests ? 1 : usableAccounts(db, "gmail").length;
   let unsorted = 0;
   if (gmail) {
+    // Conversations that already are a task or a promise: the task stands for the email, so it isn't shown twice.
+    // A new development in them reaches you through the inbox review (a changed date, a new request).
     const linked = new Set(
       (db.prepare("SELECT f.account_id || '|' || f.thread_id AS k FROM inbox_findings f LEFT JOIN tasks t ON t.id = f.task_id LEFT JOIN commitments c ON c.id = f.commitment_id WHERE f.status != 'dismissed' AND ((f.task_id IS NOT NULL AND t.deleted = 0) OR (f.commitment_id IS NOT NULL AND c.status = 'open'))").all() as { k: string }[]).map((r) => r.k),
     );
+    const own = ownEmails(db);
     try {
       const e = await mail(db, today);
       notes.push(...e.notes);
       unsorted = e.counts.unsorted;
-      const add = (list: { t: EmailSummary; tr: { urgent: boolean; reason: string; byAi: boolean } }[], tag: string, base: number, actions: HomeAction[], why: string) => {
+      const add = (list: { t: EmailSummary; tr: { urgent: boolean; reason: string; byAi: boolean; unsorted?: boolean } }[], tag: string, base: number, why: string) => {
         for (const { t, tr } of list) {
+          // Not judged yet: never guessed onto Home (it's counted, and the next review sorts it).
+          if (tr.unsorted) {
+            unsorted++;
+            continue;
+          }
           const key = `${t.accountId}|${t.threadId}`;
-          if (linked.has(key)) continue; // already a task or commitment: shown as that
+          if (linked.has(key)) continue;
           const id = `email:${key}`;
-          if (stillCleared(off, id, String(t.messageCount), true)) continue;
+          const st = emailCleared(off.get(id), t, tr.byAi, own);
+          if (st.hidden) continue;
           const who = senderName(t.sender, t.senderEmail);
           const what = tr.byAi && tr.reason ? tr.reason : t.subject && t.subject !== "(no subject)" ? t.subject : "(no subject)";
           items.push({
             id,
             kind: "email",
-            tag,
+            tag: st.reopened ? "New message" : tag,
             title: `${who}: ${clip(what.charAt(0).toUpperCase() + what.slice(1), 110)}`,
-            detail: [tr.byAi ? `Why: ${why}` : "Not reviewed yet, so I haven't judged it", e.multi && t.accountEmail ? t.accountEmail : ""].filter(Boolean).join(" · "),
+            detail: [tr.byAi ? `Why: ${why}` : `Why: ${tr.reason}`, e.multi && t.accountEmail ? t.accountEmail : ""].filter(Boolean).join(" · "),
             urgent: tr.urgent,
-            actions,
+            actions: ["task", "handled", "later", "not_important"],
             target: { type: "email", accountId: t.accountId, threadId: t.threadId },
             link: t.link,
             score: (tr.urgent ? 30 : 0) + base,
-            sig: String(t.messageCount),
+            sig: emailSig(t),
             sender: t.senderEmail,
           });
         }
       };
-      add(e.needs, "Needs reply", 62, ["task", "handled", "later", "not_important"], "it looks like it needs your reply");
-      add(e.todo, "Needs action", 60, ["task", "handled", "later", "not_important"], "it asks you to do something");
-      add(e.important, "Important", 40, ["task", "handled", "later", "not_important"], "it looks important");
+      add(e.needs, "Needs reply", 62, "it looks like it needs your reply");
+      add(e.todo, "Needs action", 60, "it asks you to do something");
+      add(e.important, "Important", 40, "it looks important");
     } catch (err) {
       notes.push(`Couldn't check email just now (${(err as Error).message.slice(0, 80)}).`);
     }
@@ -291,21 +367,9 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
 
   // Waiting on you inside Nikki.
   const drafts = listDrafts(db).filter((d) => d.status === "draft").length;
-  if (drafts && !stillCleared(off, "drafts", String(drafts))) items.push({ id: "drafts", kind: "drafts", tag: "Not sent", title: `${plural(drafts, "email draft")} not sent yet`, detail: "", urgent: false, actions: ["open", "later"], target: { type: "drafts" }, score: 20, sig: String(drafts) });
+  if (drafts && !stillCleared(off, "drafts", String(drafts))) items.push({ id: "drafts", kind: "drafts", tag: "Not sent", title: `${plural(drafts, "email draft")} not sent yet`, detail: "Waiting for you to review and send.", urgent: false, actions: ["open", "later"], target: { type: "drafts" }, score: 20, sig: String(drafts) });
   const approvals = (db.prepare("SELECT COUNT(*) AS n FROM actions WHERE status = 'pending'").get() as { n: number }).n;
   if (approvals && !stillCleared(off, "approvals", String(approvals))) items.push({ id: "approvals", kind: "approvals", tag: "Needs your yes", title: `${plural(approvals, "action")} waiting for your approval`, detail: "", urgent: false, actions: ["open"], target: { type: "approvals" }, score: 58 });
-
-  // Reminders whose time has come and you haven't dealt with.
-  type RRow = { id: string; title: string; remind_at: string; status: string; task_id: string | null };
-  const rems = db.prepare("SELECT id, title, remind_at, status, task_id FROM reminders WHERE status IN ('pending','due') ORDER BY remind_at").all() as RRow[];
-  const fmtT = (iso: string) => new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(iso)).toUpperCase().replace(" ", " ");
-  const dayOf = (iso: string) => new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date(iso));
-  const timeOf = (iso: string) => new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso));
-  for (const r of rems.filter((r) => r.status === "due")) {
-    const id = `reminder:${r.id}`;
-    if (stillCleared(off, id, r.remind_at)) continue;
-    items.push({ id, kind: "reminder", tag: "Due now", title: r.title, detail: `Was ${fmtT(r.remind_at)}`, urgent: false, actions: ["done", "move"], target: { type: "reminders" }, score: 68, dates: { at: dayOf(r.remind_at), time: timeOf(r.remind_at) }, sig: r.remind_at });
-  }
 
   // The schedule.
   const { timed, allDay } = eventsBetween(db, today, today);
@@ -318,26 +382,10 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
     items.push({ id: `clash:${clash.id}`, kind: "meeting", tag: "Clash", title: `${clash.title} and ${other.title} overlap`, detail: `At ${h12(other.start > clash.start ? other.start : clash.start)}`, urgent: true, actions: ["open"], target: { type: "today" }, link: clash.link, score: 80 });
   }
 
-  // ---------- Next up: what matters most right now ----------
-  items.sort((a, b) => b.score - a.score);
-  const soon = left.find((m) => mins(m.start) - nowMin <= 45);
-  let next: HomeItem | null = null;
-  if (soon) {
-    const inProgress = soon.start <= now.time;
-    next = { id: `meeting:${soon.id}`, kind: "meeting", tag: inProgress ? "Now" : "Next meeting", title: soon.title, detail: `${inProgress ? "Until" : `In ${mins(soon.start) - nowMin} min,`} ${h12(inProgress ? soon.end : soon.start)}${soon.location ? ` · ${soon.location}` : ""}`, urgent: false, actions: ["prepare", "open"], target: { type: "today" }, link: soon.link, score: 100 };
-  }
-  if (!next || (items[0] && items[0].urgent && items[0].score >= 85)) {
-    if (items[0]) next = items.shift()!;
-  }
-  if (!next && left[0]) {
-    const m = left[0];
-    next = { id: `meeting:${m.id}`, kind: "meeting", tag: "Next meeting", title: m.title, detail: `${h12(m.start)}–${h12(m.end)}${m.location ? ` · ${m.location}` : ""}`, urgent: false, actions: ["prepare", "open"], target: { type: "today" }, link: m.link, score: 30 };
-  }
-  if (!next) {
-    // Never brings back a task you took off Home.
-    const t = forToday.find((t) => !items.some((i) => i.id === `task:${t.id}`) && !stillCleared(off, `task:${t.id}`, taskSig(t)));
-    if (t) next = { id: `task:${t.id}`, kind: "task", tag: "On today's list", title: t.title, detail: [t.deadline ? `Due ${dayWord(t.deadline, today)}` : "", taskRem.get(t.id) ?? ""].filter(Boolean).join(" · "), urgent: false, actions: ["done", "move"], target: { type: "task", id: t.id }, score: 25, dates: { planned: t.planned_date, deadline: t.deadline } };
-  }
+  // ---------- your next priority ----------
+  prio.sort((a, b) => b.score - a.score);
+  items.sort((a, b) => Number(b.urgent) - Number(a.urgent) || b.score - a.score);
+  const next = prio[0] ?? null;
 
   // ---------- the tiles ----------
   const tasksLine = forToday.length
@@ -350,10 +398,8 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
   const dueRems = rems.filter((r) => r.status === "due").length;
   const nextRem = rems.find((r) => r.status === "pending");
   const remLine = dueRems ? `${dueRems} due now` : nextRem ? `${remToday.length ? "" : "None today · "}Next: ${dayOf(nextRem.remind_at) === today ? "" : `${dayWord(dayOf(nextRem.remind_at), today)}, `}${fmtT(nextRem.remind_at)}` : "None set";
-  const mine = commits.filter((c) => c.direction === "mine");
-  const theirs = commits.filter((c) => c.direction === "theirs");
-  const lateC = commits.filter((c) => c.due && c.due < today);
   // "Owed to you": what other people owe you. Your own promises are tasks (for someone), counted under Tasks.
+  const theirs = commits.filter((c) => c.direction === "theirs");
   const lateTheirs = theirs.filter((c) => c.due && c.due < today);
   const nextTheirs = theirs.filter((c) => c.due && c.due >= today).sort((a, b) => a.due!.localeCompare(b.due!))[0];
   const comLine = !theirs.length ? "Nothing owed to you" : lateTheirs.length ? `${lateTheirs.length} late` : nextTheirs ? `Next: ${clip(nextTheirs.who || nextTheirs.what, 22)}, ${dayWord(nextTheirs.due!, today)}` : `${theirs.length} with no date`;
@@ -374,25 +420,54 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
     .sort((a, b) => b.at.localeCompare(a.at));
 
   const doneTasks = done.filter((d) => d.kind === "task").length;
-  const attention = items.filter((i) => i.id !== next?.id);
-  const shown = attention.slice(0, 5);
-  const needs = attention.length + (next && next.kind !== "meeting" ? 1 : 0);
-  const summary = needs
-    ? `${needs === 1 ? "One thing needs" : `${needs} things need`} you${left[0] ? `, and your next meeting is at ${h12(left[0].start)}` : ""}.`
+  const shown = items.slice(0, 12);
+  const soon = left.find((m) => mins(m.start) - nowMin <= 45);
+  const meetingLine = soon
+    ? soon.start <= now.time
+      ? `${soon.title} is on now, until ${h12(soon.end)}.`
+      : `${soon.title} starts in ${mins(soon.start) - nowMin} min.`
     : left[0]
-      ? `Nothing urgent. Your next meeting is at ${h12(left[0].start)}.`
-      : "Nothing urgent. Your day is clear.";
-  lastItems = [...(next ? [next] : []), ...attention];
+      ? `Your next meeting is at ${h12(left[0].start)}.`
+      : "";
+  const asks = items.length;
+  const summary = [
+    next ? (prio.length === 1 ? "One thing to do next" : `${prio.length} things on today's list`) : "",
+    asks ? `${asks === 1 ? "one thing needs" : `${asks} things need`} your attention` : "",
+  ]
+    .filter(Boolean)
+    .map((x, i) => (i === 0 ? cap(x) : x))
+    .join(", ");
+  const summaryText = [summary ? `${summary}.` : meetingLine ? "Nothing pressing." : "Nothing pressing. Your day is clear.", meetingLine].filter(Boolean).join(" ");
+  // Simpler Home: Home is where you DECIDE; Today is where you DO. The list holds only what hasn't been decided yet
+  // (incoming email, drafts, approvals, open promises, clashes). Tasks and reminders are counted in the briefing and
+  // live on Today, so nothing is shown twice.
+  const focus = items.slice(0, 12);
+  const plannedOnToday = forToday.length;
+  const nf = items.length;
+  const ringing = rems.filter((r) => r.status === "due").length;
+  const briefing = [
+    forToday.length
+      ? `You have ${plural(forToday.length, "task")} today${overdue.length ? `, ${overdue.length} overdue` : ""}${ringing ? `, and ${plural(ringing, "reminder")} ringing` : ""}.`
+      : overdue.length
+        ? `${plural(overdue.length, "task")} overdue.`
+        : "No tasks planned for today.",
+    meetingLine,
+    nf ? `${nf === 1 ? "One thing below needs" : `${nf} things below need`} your decision.` : "Nothing is waiting for a decision.",
+    done.length ? `You've finished ${done.length === 1 ? "one thing" : `${done.length} things`} today.` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  lastItems = [...prio, ...items];
   const amap = itemAreas(db);
   for (const i of lastItems) {
     i.area = areaOf(db, i.id, i.sender, amap);
     if (!i.area && i.kind === "email") i.suggestedArea = suggestedArea(db, i.id);
   }
-  const sums = areaSummaries(db, tz, today, lastItems.filter((i) => i.kind === "email"));
+  const sums = areaSummaries(db, tz, today, items.filter((i) => i.kind === "email"));
   return {
     items: lastItems,
     value: {
-      summary,
+      summary: summaryText,
       next,
       tiles: {
         tasks: { count: forToday.length, line: [forToday.length || !doneTasks ? tasksLine : "All done for today", doneTasks ? `${doneTasks} done` : ""].filter(Boolean).join(" · "), alert: overdue.length > 0 },
@@ -404,7 +479,11 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
       areas: sums.areas,
       noArea: sums.none,
       done,
-      more: Math.max(0, attention.length - shown.length),
+      more: Math.max(0, items.length - shown.length),
+      moreToday: Math.max(0, prio.length - 1),
+      focus,
+      briefing,
+      plannedOnToday,
       unsorted,
       notes,
       gmail,
@@ -434,7 +513,7 @@ export function actOnHome(db: DB, tz: string, item: Pick<HomeItem, "id"> & Parti
       return t ? taskSig(t) : "";
     }
     if (kind === "commitment") return getCommitment(db, ref)?.due ?? "";
-    if (kind === "email") return "999";
+    if (kind === "email") return `${clockIso()}|`; // everything up to now counts as seen
     if (kind === "reminder") return (db.prepare("SELECT remind_at FROM reminders WHERE id = ?").get(ref) as { remind_at: string } | undefined)?.remind_at ?? "";
     if (kind === "drafts") return String(listDrafts(db).filter((d) => d.status === "draft").length);
     return "";
@@ -457,6 +536,14 @@ export function actOnHome(db: DB, tz: string, item: Pick<HomeItem, "id"> & Parti
     const fromArea = areaOf(db, id, item.sender);
     if (fromArea) setItemArea(db, `task:${t.id}`, fromArea);
     alignTaskReminders(db, tz, t.id);
+    // Linked like the tasks the inbox review makes: the email page, Today and Home all know this task is that email.
+    const tg = item.target as { accountId?: string; threadId?: string } | undefined;
+    if (tg?.accountId && tg.threadId) {
+      const at = clockIso();
+      db.prepare(
+        "INSERT INTO inbox_findings (id, account_id, thread_id, kind, what, who, due, due_firm, confidence, why, evidence, subject, sender, sender_email, link, fingerprint, important, status, task_id, commitment_id, change_note, created_at, updated_at) VALUES (?, ?, ?, 'action', ?, '', NULL, 0, 'high', 'You added it to your tasks from Home', '', ?, ?, ?, ?, ?, 0, 'kept', ?, NULL, NULL, ?, ?)",
+      ).run(newId("f"), tg.accountId, tg.threadId, title, clip(label, 200), clip(label.split(":")[0] ?? "", 120), item.sender ?? null, item.link ?? null, `home:${t.id}`, t.id, at, at);
+    }
     clearFromHome(db, id, "task", sigNow(), label);
     return { text: `Added to your tasks${date ? ` for ${dayText(date)}` : " (no day yet)"}: ${clip(title, 60)}. Nothing changed in Gmail.`, undo: { kind: "remove_task", id: `${t.id}|${id}` } };
   }
