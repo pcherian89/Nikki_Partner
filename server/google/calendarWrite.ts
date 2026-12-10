@@ -213,9 +213,10 @@ export function proposeCalendarChange(db: DB, c: CalChange): { action: Action; t
   const clash = c.op === "delete" ? [] : clashes(db, c);
   const bucket = Math.floor(Date.now() / (10 * 60_000));
   let key = "cal:" + createHash("sha256").update(JSON.stringify({ ...c, tz: undefined })).digest("hex").slice(0, 32) + `:${bucket}`;
-  // The same change asked again after a "No" (or a failure) is a new request, not the old closed one.
+  // The same change asked again after a "No", a failure or a success is a new request, not the old closed one (after a
+  // success, Google is checked first, so nothing is added twice).
   const prior = db.prepare("SELECT status FROM actions WHERE idempotency_key = ?").get(key) as { status: string } | undefined;
-  if (prior && ["rejected", "failed", "expired", "cancelled"].includes(prior.status)) key += `:${Date.now()}`;
+  if (prior && ["rejected", "failed", "expired", "cancelled", "succeeded"].includes(prior.status)) key += `:${Date.now()}`;
   const action = proposeAction(db, {
     kind: c.attendees.length ? "google.calendar_invite" : "google.calendar_change",
     title: text.replace(/\.$/, ""),
@@ -368,7 +369,10 @@ async function execute(db: DB, p: CalChange) {
   // Never twice: if the same event is already there (a repeat, or an earlier try that did work), it isn't added again.
   if (p.op === "create") {
     const existing = await findInGoogle(db, acc, p).catch(() => null);
-    if (existing) return { eventId: existing.id ?? null, verified: true, already: true, link: null };
+    if (existing) {
+      keepOwnCopy(db, acc, p, existing.id ?? null); // asked again because Nikki's lists didn't show it: they do now
+      return { eventId: existing.id ?? null, verified: true, already: true, link: null };
+    }
   }
   const { tool, args } = toArgs(p);
   let r: Record<string, any>;
