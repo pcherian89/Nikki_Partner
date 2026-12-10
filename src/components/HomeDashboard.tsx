@@ -33,7 +33,7 @@ type Item = {
 };
 type AreaSum = { id: string; name: string; short: string; tasks: number; dueToday: number; reminders: number; owed: number; emails: number; line: string; alert: boolean };
 type Tile = { count: number; line: string; alert: boolean };
-type Dashboard = { summary: string; next: Item | null; tiles: { tasks: Tile; schedule: Tile; reminders: Tile; commitments: Tile }; attention: Item[]; areas: AreaSum[]; noArea: number; done?: { kind: "task" | "reminder" | "commitment"; title: string; at: string }[]; more: number; unsorted: number; notes: string[]; gmail: number };
+type Dashboard = { summary: string; next: Item | null; tiles: { tasks: Tile; schedule: Tile; reminders: Tile; commitments: Tile }; attention: Item[]; areas: AreaSum[]; noArea: number; done?: { kind: "task" | "reminder" | "commitment"; title: string; at: string }[]; more: number; moreToday: number; unsorted: number; notes: string[]; gmail: number };
 
 /** Where each item comes from, said first, so you always know what it is: a task, an email, your calendar… */
 const SOURCE: Record<Item["kind"], string> = { task: "Task", email: "Email", commitment: "Task", meeting: "Calendar", reminder: "Reminder", drafts: "Email draft", approvals: "Approval" };
@@ -81,7 +81,6 @@ const Icon = ({ name }: { name: "tasks" | "schedule" | "reminders" | "commitment
   );
 };
 
-const plural = (n: number, one: string) => `${n} ${n === 1 ? one : one.replace("task or promise", "tasks or promises")}`;
 
 export function HomeDashboard({ state, actions, greeting, ask }: { state: AppState; actions: AppActions; greeting: React.ReactNode; ask: React.ReactNode }) {
   const [d, setD] = useState<Dashboard | null>(null);
@@ -90,8 +89,10 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
   const [moving, setMoving] = useState<Item | null>(null);
   const [showAllDone, setShowAllDone] = useState(false);
   const [doneOpen, setDoneOpen] = useState(false);
+  const [showAllAttention, setShowAllAttention] = useState(false);
   const [areaView, setAreaView] = useState<string | null>(null);
   const [pickArea, setPickArea] = useState<Item | null>(null);
+  const [more, setMore] = useState<Item | null>(null);
   const [picking, setPicking] = useState<{ it: Item; mode: "task" | "later" } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -221,13 +222,11 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
   };
 
   const label = (it: Item, a: Action) => (a === "move" && it.kind === "commitment" && !(it.dates as { due?: string | null } | undefined)?.due ? "Add a date" : LABEL[a]);
+  // An email shows its two main choices; Later, Not important and its area sit under "More".
+  const MAIN_EMAIL: Action[] = ["task", "handled"];
+  const shownActions = (it: Item) => (it.kind === "email" ? it.actions.filter((a) => MAIN_EMAIL.includes(a)) : it.actions);
   const buttons = (it: Item, primary: boolean) => (
     <div className="dash-actions">
-      {it.kind === "email" && (
-        <button className="btn tiny ghost quiet" onClick={(e) => { e.stopPropagation(); setPickArea(it); }} aria-label={`Area: ${it.title}`}>
-          {it.area ? d?.areas.find((x) => x.id === it.area)?.short ?? "Area" : "Area"}
-        </button>
-      )}
       {it.kind === "email" && !it.area && it.suggestedArea && (
         <button
           className="btn tiny ghost suggest"
@@ -240,7 +239,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
           Suggested: {d?.areas.find((x) => x.id === it.suggestedArea)?.short} ✓
         </button>
       )}
-      {it.actions.map((a, i) => (
+      {shownActions(it).map((a, i) => (
         <button
           key={a}
           className={`btn tiny ${i === 0 && primary ? "primary" : "ghost"} ${a === "hide" || a === "not_important" ? "quiet" : ""}`}
@@ -254,14 +253,19 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
           {label(it, a)}
         </button>
       ))}
+      {it.kind === "email" && (
+        <button className="btn tiny ghost quiet" onClick={(e) => { e.stopPropagation(); setMore(it); }} aria-label={`More choices: ${it.title}`}>
+          More
+        </button>
+      )}
     </div>
   );
 
   if (areaView) return <AreaView id={areaView} actions={actions} onBack={() => { setAreaView(null); void load(); }} />;
   const next = d?.next;
-  // Home holds what needs a decision from you. Tasks and what others owe you already live on Today.
-  const onToday = (d?.attention ?? []).filter((i) => i.kind === "task" || i.kind === "commitment");
-  const attention = (d?.attention ?? []).filter((i) => i.kind !== "task" && i.kind !== "commitment");
+  const attention = d?.attention ?? [];
+  const shownAttention = showAllAttention ? attention : attention.slice(0, 5);
+  const fromEmail = next?.link && next.kind === "task";
   return (
     <div className="dash">
       <div className="dash-greeting">
@@ -271,6 +275,41 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
         </p>
       </div>
 
+      {/* Your next priority: the one thing from what you've already decided to do. The strongest card on Home. */}
+      {d && next && (
+        <section className={`dash-next ${next.urgent ? "urgent" : ""} ${leaving.has(next.id) ? "leaving" : ""}`} aria-label="Your next priority">
+          <p className="dash-next-eyebrow">
+            <Icon name="next" /> Your next priority · {tagLine(next)}
+          </p>
+          <button className="dash-next-title" onClick={() => open(next)}>
+            {next.title}
+          </button>
+          {next.detail && <p className="dash-next-detail">{next.detail}</p>}
+          <div className="dash-next-foot">
+            {buttons(next, true)}
+            {fromEmail && (
+              <a className="btn tiny ghost" href={next.link!} target="_blank" rel="noreferrer">
+                Open email
+              </a>
+            )}
+          </div>
+          {d.moreToday > 0 && (
+            <button className="dash-today-link" onClick={() => actions.setView("today")}>
+              {d.moreToday === 1 ? "1 more thing" : `${d.moreToday} more things`} on today's list. See Today →
+            </button>
+          )}
+        </section>
+      )}
+      {d && !next && (
+        <section className="dash-next calm" aria-label="Your next priority">
+          <p className="dash-next-eyebrow">
+            <Icon name="next" /> Your next priority
+          </p>
+          <p className="dash-next-title as-text">Nothing pressing right now.</p>
+          <p className="dash-next-detail">Nothing is overdue, due today or ringing. {d.tiles.schedule.count ? d.tiles.schedule.line + "." : "Your calendar is clear."}</p>
+        </section>
+      )}
+
       <div className="dash-tiles" role="group" aria-label="Your day">
         {tile("tasks", "Tasks", ["for today", "for today"])}
         {tile("schedule", "Schedule", ["meeting left", "meetings left"])}
@@ -278,18 +317,38 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
         {tile("commitments", "Owed to you", ["open", "open"])}
       </div>
 
-      {next && (
-        <section className={`dash-next ${next.urgent ? "urgent" : ""} ${leaving.has(next.id) ? "leaving" : ""}`} aria-label="Next up">
-          <p className="dash-next-eyebrow">
-            <Icon name="next" /> Do this next · {tagLine(next)}
-          </p>
-          <button className="dash-next-title" onClick={() => open(next)}>
-            {next.title}
+      {/* Needs your attention: the one list of incoming things and open decisions. Tasks are never repeated here. */}
+      <section className="dash-card attention" aria-label="Needs your attention">
+        <div className="dash-card-head">
+          <span className="dash-icon">
+            <Icon name="attention" />
+          </span>
+          <span>
+            <h2 className="dash-title">Needs your attention</h2>
+            <p className="dash-sub">{!d ? "Checking…" : attention.length ? "Important emails, drafts, approvals and decisions that are waiting on you." : "Nothing is waiting on you. Nikki will add anything important here."}</p>
+          </span>
+        </div>
+        {d && attention.length > 0 && (
+          <ul className="dash-list">
+            {shownAttention.map((it) => (
+              <li key={it.id} className={`dash-row ${it.urgent ? "urgent" : ""} ${leaving.has(it.id) ? "leaving" : ""}`}>
+                <button className="dash-row-main" onClick={() => open(it)}>
+                  <span className={`dash-tag k-${it.kind} ${it.urgent ? "urgent" : ""}`}>{tagLine(it)}</span>
+                  <span className="dash-row-title">{it.title}</span>
+                  {it.detail && <span className="dash-row-detail">{it.detail}</span>}
+                </button>
+                {buttons(it, false)}
+              </li>
+            ))}
+          </ul>
+        )}
+        {attention.length > 5 && (
+          <button className="btn tiny quiet" onClick={() => setShowAllAttention((v) => !v)}>
+            {showAllAttention ? "Show fewer" : `Show ${attention.length - 5} more`}
           </button>
-          {next.detail && <p className="dash-next-detail">{next.detail}</p>}
-          {buttons(next, true)}
-        </section>
-      )}
+        )}
+        {d && d.notes.length > 0 && <p className="tiny muted dash-foot">{d.notes.join(" ")}</p>}
+      </section>
 
       {d && d.areas && (
         <section className="dash-card world" aria-label="Your world">
@@ -319,81 +378,34 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
         </section>
       )}
 
-
-      <section className="dash-card attention" aria-label="Needs your decision">
-        <div className="dash-card-head">
-          <span className="dash-icon">
-            <Icon name="attention" />
-          </span>
-          <span>
-            <h2 className="dash-title">Needs your decision</h2>
-            <p className="dash-sub">{!d ? "Checking…" : attention.length ? "Emails, drafts and approvals that wait for a yes, no or later from you. Most urgent first." : "Nothing is waiting for a decision from you."}</p>
-          </span>
-        </div>
-        {d && attention.length > 0 && (
-          <ul className="dash-list">
-            {attention.map((it) => (
-              <li key={it.id} className={`dash-row ${it.urgent ? "urgent" : ""} ${leaving.has(it.id) ? "leaving" : ""}`}>
-                <button className="dash-row-main" onClick={() => open(it)}>
-                  <span className={`dash-tag k-${it.kind} ${it.urgent ? "urgent" : ""}`}>{tagLine(it)}</span>
-                  <span className="dash-row-title">{it.title}</span>
-                  {it.detail && <span className="dash-row-detail">{it.detail}</span>}
-                </button>
-                {buttons(it, false)}
-              </li>
-            ))}
-          </ul>
-        )}
-        {state.connected?.gmail && <AwayCard actions={actions} embedded />}
-        {d && onToday.length > 0 && (
-          <button className="dash-today-link" onClick={() => actions.setView("today")}>
-            {plural(onToday.length, "task or promise")} also {onToday.length === 1 ? "needs" : "need"} you. See them on Today →
-          </button>
-        )}
-        {d && (d.more > 0 || d.unsorted > 0 || d.notes.length > 0) && (
-          <p className="tiny muted dash-foot">
-            {d.more > 0 && <>{d.more} more in your full briefing. </>}
-            {d.unsorted > 0 && <>{d.unsorted === 1 ? "1 recent email hasn't" : `${d.unsorted} recent emails haven't`} been reviewed yet, so I haven't judged {d.unsorted === 1 ? "it" : "them"}. </>}
-            {d.notes.join(" ")}
-          </p>
-        )}
-      </section>
+      {state.connected?.gmail && <AwayCard actions={actions} compact unsorted={d?.unsorted ?? 0} />}
 
       {ask}
 
       {d && (d.done?.length ?? 0) > 0 && (
-        <section className="dash-card done-today" aria-label="Done today">
-          <div className="dash-card-head">
-            <span className="dash-icon">
-              <Icon name="tasks" />
-            </span>
-            <span>
-              <h2 className="dash-title">Done today</h2>
-              <p className="dash-sub">{d.done!.length === 1 ? "1 thing" : `${d.done!.length} things`} you finished today: tasks, reminders and things you received.</p>
-            </span>
-          </div>
-          <button className="btn tiny quiet" aria-expanded={doneOpen} onClick={() => setDoneOpen((v) => !v)}>
-            {doneOpen ? "Hide" : "Show what you finished"}
+        <section className="done-line" aria-label="Done today">
+          <button className="done-toggle" aria-expanded={doneOpen} onClick={() => setDoneOpen((v) => !v)}>
+            <span className="done-check" aria-hidden>✓</span> {d.done!.length === 1 ? "1 thing" : `${d.done!.length} things`} done today
+            <span className="muted"> · {doneOpen ? "Hide" : "Show"}</span>
           </button>
           {doneOpen && (
-          <ul className="done-list">
-            {(showAllDone ? d.done! : d.done!.slice(0, 4)).map((x, i) => (
-              <li key={i}>
-                <span className="done-check" aria-hidden>✓</span>
-                <span className="done-title">{x.title}</span>
-                <span className="done-kind">{x.kind === "task" ? "Task" : x.kind === "reminder" ? "Reminder" : "Received"} · {new Date(x.at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}</span>
-              </li>
-            ))}
-          </ul>
+            <ul className="done-list">
+              {(showAllDone ? d.done! : d.done!.slice(0, 6)).map((x, i) => (
+                <li key={i}>
+                  <span className="done-check" aria-hidden>✓</span>
+                  <span className="done-title">{x.title}</span>
+                  <span className="done-kind">{x.kind === "task" ? "Task" : x.kind === "reminder" ? "Reminder" : "Received"} · {new Date(x.at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}</span>
+                </li>
+              ))}
+            </ul>
           )}
-          {doneOpen && d.done!.length > 4 && (
+          {doneOpen && d.done!.length > 6 && (
             <button className="btn tiny quiet" onClick={() => setShowAllDone((v) => !v)}>
               {showAllDone ? "Show less" : `Show all ${d.done!.length}`}
             </button>
           )}
         </section>
       )}
-
 
       {picking && (
         <MoveSheet
@@ -407,6 +419,18 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
             setPicking(null);
             void act(p.it, p.mode, c === "someday" ? null : pickDay(c, date) ?? null);
           }}
+        />
+      )}
+      {more && (
+        <ActionSheet
+          title={more.title.slice(0, 60)}
+          note="Nothing changes in Gmail."
+          onClose={() => setMore(null)}
+          items={[
+            { label: "Show it again later…", run: () => void act(more, "later") },
+            { label: `Area: ${more.area ? d?.areas.find((x) => x.id === more.area)?.name ?? "set" : "not set"}…`, run: () => setPickArea(more) },
+            { label: "Not important (stop showing this sender on Home)", run: () => void act(more, "not_important") },
+          ]}
         />
       )}
       {pickArea && d && (

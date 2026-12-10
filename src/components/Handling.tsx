@@ -161,8 +161,9 @@ const FINDING_LABEL: Record<string, string> = { request: "Request", action: "To 
  * What Nikki organised from your email since you last looked, each item with its source, and one tap to keep it,
  * finish it, dismiss it or say it isn't important. Dismissed items never come back from the same email.
  */
-export function AwayCard({ actions, embedded = false }: { actions: AppActions; embedded?: boolean }) {
+export function AwayCard({ actions, embedded = false, compact = false, unsorted = 0 }: { actions: AppActions; embedded?: boolean; compact?: boolean; unsorted?: number }) {
   const [s, setS] = useState<Any | null>(null);
+  const [openUp, setOpenUp] = useState(false);
   const [busy, setBusy] = useState(false);
   const [offer, setOffer] = useState<{ sender: string } | null>(null);
   const [all, setAll] = useState(false);
@@ -187,6 +188,90 @@ export function AwayCard({ actions, embedded = false }: { actions: AppActions; e
   const fresh = s.findings.filter((f: Any) => f.status === "new");
   const st = s.status;
   const Wrap = (embedded ? "div" : "section") as "div";
+  if (compact) {
+    // Home: one line about what Nikki did, opening the full list (keep, done, move, undo, dismiss) on a tap.
+    const n = fresh.length;
+    const line = n
+      ? `Nikki organised ${n === 1 ? "one thing" : `${n} things`} from your email.`
+      : st?.state === "never"
+        ? "Nikki hasn't reviewed your email yet."
+        : "Nothing new from your email needed organising.";
+    return (
+      <section className={`dash-card activity ${openUp ? "open" : ""}`} aria-label="Nikki's activity">
+        <div className="activity-row">
+          <span className="dash-icon" aria-hidden>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.4L12 15l-1.8-4.6L5.5 9l4.7-1.4z" /><path d="M18 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" /></svg>
+          </span>
+          <span className="activity-text">
+            <b>Nikki's activity</b>
+            <span>
+              {line}
+              {unsorted > 0 && ` ${unsorted === 1 ? "1 new email isn't" : `${unsorted} new emails aren't`} reviewed yet.`}
+            </span>
+            {st && st.state !== "never" && <span className="tiny muted">{st.line}</span>}
+          </span>
+          <button className="btn tiny ghost" aria-expanded={openUp} onClick={() => setOpenUp((v) => !v)}>
+            {openUp ? "Close" : n ? `Review ${n}` : "Details"}
+          </button>
+        </div>
+        {openUp && (
+          <div className="activity-body">
+            {s.last && <p className="small muted">{s.last.summary}</p>}
+            {n > 0 && (
+              <ul className="plain-list away-list">
+                {fresh.map((f: Any) => (
+                  <li key={f.id} className={`away-item ${f.important ? "important" : ""}`}>
+                    <p>
+                      <span className="tag subtle">{FINDING_LABEL[f.kind] ?? "Update"}</span> {f.headline}
+                      {f.changeNote && <span className="muted small"> · {f.changeNote}</span>}
+                    </p>
+                    {f.placed && <p className="small placed">{f.placed}</p>}
+                    <p className="tiny muted">
+                      {f.link ? (
+                        <a href={f.link} target="_blank" rel="noreferrer">
+                          “{f.subject}”
+                        </a>
+                      ) : (
+                        `“${f.subject}”`
+                      )}{" "}
+                      · {f.sender}
+                      {f.confidence !== "high" ? ` · ${f.confidence === "low" ? "not sure, please check" : "fairly sure"}` : ""}
+                    </p>
+                    <div className="row gap wrap">
+                      <button className="btn tiny ghost" onClick={() => act(f.id, "keep")} aria-label={`Keep: ${f.headline}`}>Keep</button>
+                      {(f.taskId || f.commitmentId) && (
+                        <button className="btn tiny ghost" onClick={() => act(f.id, "done")} aria-label={`Done: ${f.headline}`}>Done</button>
+                      )}
+                      {f.taskId && (
+                        <button className="btn tiny ghost" onClick={() => { requestEdit(f.taskId); actions.setView("everything"); }} aria-label={`Move or change: ${f.headline}`}>Move or change</button>
+                      )}
+                      {f.undoable && (
+                        <button className="btn tiny ghost" onClick={() => act(f.id, "undo")} aria-label={`Undo: ${f.headline}`}>Undo</button>
+                      )}
+                      <button className="btn tiny ghost" onClick={() => act(f.id, "dismiss")} aria-label={`Dismiss: ${f.headline}`}>Dismiss</button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="row gap wrap">
+              {st && !st.scheduled && st.state !== "none" && (
+                <button className="btn tiny ghost" onClick={() => { actions.openChat(); actions.send("review my emails at 7, 1 and 6"); }}>
+                  Turn on reviews at 7 AM, 1 PM and 6 PM
+                </button>
+              )}
+              {s.filtered > 0 && (
+                <button className="btn tiny ghost" onClick={() => { actions.openChat(); actions.send("show me what you filtered out"); }}>
+                  {s.filtered} set aside (promotions and newsletters)
+                </button>
+              )}
+            </div>
+            <p className="tiny muted">Nothing in Gmail is changed.</p>
+          </div>
+        )}
+      </section>
+    );
+  }
   return (
     <Wrap className={embedded ? "away-embed" : "dash-card away"} aria-label="While you were away">
       <div className="dash-card-head">

@@ -1,4 +1,6 @@
 import { useRef, useState } from "react";
+import { api } from "../api";
+import { refreshHome } from "./Handling";
 import type { AppState } from "../../shared/types";
 import type { AppActions } from "../App";
 import { fmtDate, fmtRange, fmtTime, toMin } from "../util";
@@ -42,6 +44,21 @@ export function Welcome({ state, actions, sendError }: { state: AppState; action
     actions.toast({ text: "Preparing your briefing in the chat…" });
     void actions.send("brief me");
   };
+  const [checking, setChecking] = useState(false);
+  // Reads new email now (same as a scheduled review) and refreshes Home with what Nikki organised.
+  const checkEmail = async () => {
+    setChecking(true);
+    try {
+      const r = await api<{ result: string }>("POST", "/api/inbox/review-now");
+      refreshHome();
+      actions.toast({ text: r.result });
+      void actions.mutate("GET", "/api/state");
+    } catch (e) {
+      actions.toast({ text: (e as Error).message, tone: "error" });
+    } finally {
+      setChecking(false);
+    }
+  };
   const askBox = (
     <div className={`welcome-input card ${returning ? "ask-card" : ""}`}>
       <label htmlFor="dump" className={returning ? "eyebrow" : "sr-only"}>
@@ -74,6 +91,11 @@ export function Welcome({ state, actions, sendError }: { state: AppState; action
           {returning && !liveOff && (
             <button className="btn tiny ghost" onClick={() => submit("Plan my day")}>
               Plan my day
+            </button>
+          )}
+          {returning && !demo && state.connected?.gmail && (
+            <button className="btn tiny ghost" onClick={checkEmail} disabled={checking}>
+              {checking ? "Checking…" : "Check emails now"}
             </button>
           )}
         </div>
