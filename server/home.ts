@@ -438,17 +438,22 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
     .map((x, i) => (i === 0 ? cap(x) : x))
     .join(", ");
   const summaryText = [summary ? `${summary}.` : meetingLine ? "Nothing pressing." : "Nothing pressing. Your day is clear.", meetingLine].filter(Boolean).join(" ");
-  // Simpler Home: what genuinely needs you, from any source, ranked together. Plain "planned for today" tasks stay
-  // on Today (counted in the briefing) so the list is never every task.
-  const pressing = prio.filter((i) => i.tag !== "Planned for today" || i.score >= 55);
-  const focus = [...pressing, ...items].sort((a, b) => Number(b.urgent) - Number(a.urgent) || b.score - a.score).slice(0, 12);
-  const plannedOnToday = prio.length - pressing.length;
-  const nf = pressing.length + items.length;
+  // Simpler Home: Home is where you DECIDE; Today is where you DO. The list holds only what hasn't been decided yet
+  // (incoming email, drafts, approvals, open promises, clashes). Tasks and reminders are counted in the briefing and
+  // live on Today, so nothing is shown twice.
+  const focus = items.slice(0, 12);
+  const plannedOnToday = forToday.length;
+  const nf = items.length;
+  const ringing = rems.filter((r) => r.status === "due").length;
   const briefing = [
-    nf ? `${nf === 1 ? "One thing needs" : `${nf} things need`} your attention.` : "Nothing needs your attention right now.",
+    forToday.length
+      ? `You have ${plural(forToday.length, "task")} today${overdue.length ? `, ${overdue.length} overdue` : ""}${ringing ? `, and ${plural(ringing, "reminder")} ringing` : ""}.`
+      : overdue.length
+        ? `${plural(overdue.length, "task")} overdue.`
+        : "No tasks planned for today.",
     meetingLine,
-    plannedOnToday ? `${plannedOnToday === 1 ? "One more task is" : `${plannedOnToday} more tasks are`} planned on Today.` : "",
-    done.length ? `You've finished ${done.length === 1 ? "one thing" : `${done.length} things`} so far.` : "",
+    nf ? `${nf === 1 ? "One thing below needs" : `${nf} things below need`} your decision.` : "Nothing is waiting for a decision.",
+    done.length ? `You've finished ${done.length === 1 ? "one thing" : `${done.length} things`} today.` : "",
   ]
     .filter(Boolean)
     .join(" ");

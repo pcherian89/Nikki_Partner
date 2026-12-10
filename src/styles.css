@@ -4901,3 +4901,6 @@ body.area-open .nikki-figure { display: none; }
   .world-chip { justify-content: center; padding: 8px 6px; font-size: 13px; min-width: 0; }
   .world-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
+.chip-link.primary { background: var(--accent); border-color: var(--accent); color: #10200a; }
+.chip-link.primary span { color: rgba(16, 32, 10, 0.75); }
+.chip-link.primary:hover { filter: brightness(1.05); background: var(--accent); }

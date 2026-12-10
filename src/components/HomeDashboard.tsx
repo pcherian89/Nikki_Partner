@@ -327,7 +327,6 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
   function simpleHome() {
     const focus = d?.focus ?? [];
     const shown = showAllAttention ? focus : focus.slice(0, 5);
-    const first = shown[0];
     return (
       <div className="dash simple">
         <div className="dash-greeting">
@@ -336,8 +335,8 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
             {!d ? (failed ? "Here's where things stand." : "Looking at your day…") : d.briefing}
           </p>
           <div className="brief-links">
-            <button className="chip-link" onClick={() => actions.setView("today")}>
-              Today<span>{d ? ` · ${d.tiles.tasks.count} tasks · ${d.tiles.schedule.count} meetings` : ""}</span>
+            <button className="chip-link primary" onClick={() => actions.setView("today")}>
+              Open Today<span>{d ? ` · ${d.tiles.tasks.count} ${d.tiles.tasks.count === 1 ? "task" : "tasks"} · ${d.tiles.schedule.count} ${d.tiles.schedule.count === 1 ? "meeting" : "meetings"}` : ""}</span>
             </button>
             <button className="chip-link" onClick={() => actions.setView("everything")}>
               Everything
@@ -358,23 +357,23 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
           </nav>
         )}
 
-        <section className="dash-card focus" aria-label="Needs your attention">
+        <section className="dash-card focus" aria-label="Needs your decision">
           <div className="dash-card-head">
             <span>
-              <h2 className="dash-title">Needs your attention</h2>
-              <p className="dash-sub">{!d ? "Checking…" : focus.length ? "Most important first. Each thing appears once." : "Nothing needs you right now. Nikki will put anything important here."}</p>
+              <h2 className="dash-title">Needs your decision</h2>
+              <p className="dash-sub">{!d ? "Checking…" : focus.length ? "New things that aren't decided yet, most important first. Make it a task, handle it, or let it go. Once decided, it moves to Today." : "Nothing is waiting for a decision. Nikki will put anything new and important here."}</p>
             </span>
           </div>
           {d && focus.length > 0 && (
             <ul className="dash-list">
               {shown.map((it) => (
-                <li key={it.id} className={`dash-row ${it === first ? "first" : ""} ${it.urgent ? "urgent" : ""} ${leaving.has(it.id) ? "leaving" : ""}`}>
+                <li key={it.id} className={`dash-row ${it.urgent ? "urgent" : ""} ${leaving.has(it.id) ? "leaving" : ""}`}>
                   <button className="dash-row-main" onClick={() => open(it)}>
-                    <span className={`dash-tag k-${it.kind} ${it.urgent ? "urgent" : ""}`}>{it === first ? `First · ${tagLine(it)}` : tagLine(it)}</span>
+                    <span className={`dash-tag k-${it.kind} ${it.urgent ? "urgent" : ""}`}>{tagLine(it)}</span>
                     <span className="dash-row-title">{it.title}</span>
                     {it.detail && <span className="dash-row-detail">{it.detail}</span>}
                   </button>
-                  {buttons(it, it === first)}
+                  {buttons(it, false)}
                 </li>
               ))}
             </ul>
