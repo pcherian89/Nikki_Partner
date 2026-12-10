@@ -7,7 +7,7 @@ import { AwaitingProvider, DefiniteFailure, proposeAction, registerActionHandler
 import { logActivity } from "../system/activity.js";
 
 import { accessToken, accountName, googleAccount, markNeedsReconnect, usableAccounts, type GoogleAccount } from "./accounts.js";
-import { eventsBetween, syncGoogleCalendar } from "./calendarSync.js";
+import { eventsBetween, isRestricted, syncGoogleCalendar } from "./calendarSync.js";
 import { rebuildPlanMeetings } from "../planOps.js";
 import { arr, callReadTool, callWriteTool, GoogleError } from "./mcp.js";
 
@@ -306,6 +306,24 @@ async function finish(db: DB, acc: GoogleAccount, c: CalChange, providerResult: 
   return { eventId, verified: check.verified, link: check.link, ...(check.note ? { note: check.note } : {}), ...(reminder ? { reminder } : {}) };
 }
 
+/** An event Nikki already added (and didn't later move or cancel) with this name and time, from her own records. */
+function addedBefore(db: DB, accountId: string, c: CalChange): { id: string } | null {
+  const rows = db.prepare("SELECT params, result FROM actions WHERE kind IN ('google.calendar_change','google.calendar_invite') AND status = 'succeeded' ORDER BY created_at").all() as { params: string; result: string | null }[];
+  const latest = new Map<string, Record<string, any> | null>();
+  for (const r of rows) {
+    try {
+      const p = JSON.parse(r.params);
+      const res = r.result ? JSON.parse(r.result) : {};
+      const ev = p.op === "create" ? res.eventId : p.eventId;
+      if (p.accountId === accountId && ev) latest.set(ev, p.op === "delete" ? null : p);
+    } catch {
+      /* skip */
+    }
+  }
+  for (const [ev, p] of latest) if (p && p.date === c.date && p.start === c.start && String(p.summary).toLowerCase() === c.summary.toLowerCase()) return { id: ev };
+  return null;
+}
+
 /**
  * A meeting Nikki added is on Nikki's own lists even if reading the calendar back failed (a blocked calendar, Google
  * slow): Nikki keeps her own copy until the next good read replaces it with Google's.
@@ -368,7 +386,8 @@ async function execute(db: DB, p: CalChange) {
   if (!acc.services.includes("calendar_edit")) throw new DefiniteFailure(`Nikki isn't allowed to change ${accountName(acc)}'s calendar, so nothing was changed.`);
   // Never twice: if the same event is already there (a repeat, or an earlier try that did work), it isn't added again.
   if (p.op === "create") {
-    const existing = await findInGoogle(db, acc, p).catch(() => null);
+    // If Google won't show that time (something restricted there), Nikki's own record of adding it decides.
+    const existing = await findInGoogle(db, acc, p).catch((e) => (isRestricted(e) ? addedBefore(db, acc.id, p) : null));
     if (existing) {
       keepOwnCopy(db, acc, p, existing.id ?? null); // asked again because Nikki's lists didn't show it: they do now
       return { eventId: existing.id ?? null, verified: true, already: true, link: null };
