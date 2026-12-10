@@ -4904,3 +4904,22 @@ body.area-open .nikki-figure { display: none; }
 .chip-link.primary { background: var(--accent); border-color: var(--accent); color: #10200a; }
 .chip-link.primary span { color: rgba(16, 32, 10, 0.75); }
 .chip-link.primary:hover { filter: brightness(1.05); background: var(--accent); }
+
+/* Area page: carries the area's own colour and icon from Home (10 Dec). */
+.area-view { --hue: 204, 255, 0; }
+.area-view[data-area="sutherland"] { --hue: 96, 165, 250; }
+.area-view[data-area="srtsu"] { --hue: 244, 114, 182; }
+.area-view[data-area="revivo"] { --hue: 163, 230, 53; }
+.area-view[data-area="avagama"] { --hue: 251, 191, 36; }
+.area-view[data-area="fitness"] { --hue: 52, 211, 153; }
+.area-view[data-area="personal"] { --hue: 167, 139, 250; }
+.area-view[data-area="none"] { --hue: 160, 160, 160; }
+.area-view .area-head { position: relative; padding: 18px 20px 20px; border-radius: 22px; border: 1px solid rgba(var(--hue), 0.35); background: radial-gradient(120% 140% at 0% 0%, rgba(var(--hue), 0.18), rgba(var(--hue), 0.04) 60%, transparent); }
+.area-view .area-title { display: flex; align-items: center; gap: 14px; margin-top: 12px; }
+.area-view .area-title h1 { color: rgb(var(--hue)); margin: 0; }
+.area-view .area-title p { margin: 2px 0 0; }
+.area-view .area-badge { flex: none; display: grid; place-items: center; width: 52px; height: 52px; border-radius: 16px; color: rgb(var(--hue)); background: rgba(var(--hue), 0.14); border: 1px solid rgba(var(--hue), 0.4); }
+.area-view .dash-card { border-left: 3px solid rgba(var(--hue), 0.55); }
+.area-view .dash-title { color: rgb(var(--hue)); }
+:root[data-theme="light"] .area-view .area-title h1, :root[data-theme="light"] .area-view .dash-title { color: inherit; }
+:root[data-theme="light"] .area-view .area-badge { filter: brightness(0.75); }
