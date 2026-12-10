@@ -143,7 +143,7 @@ export function Today({ state, actions, busy }: { state: AppState; actions: AppA
       </div>
       {day !== "week" && <AreaChips state={state} />}
       {day === "today" ? (
-        <TodayBody state={state} actions={actions} busy={busy} onWeek={() => setDay("week")} />
+        <TodayBody state={state} actions={actions} busy={busy} />
       ) : day === "tomorrow" ? (
         <TomorrowBody state={state} actions={actions} busy={busy} />
       ) : (
@@ -186,7 +186,7 @@ export function ProgressRing({ done, total, size = 44 }: { done: number; total: 
   );
 }
 
-function TodayBody({ state, actions, busy, onWeek }: { state: AppState; actions: AppActions; busy: boolean; onWeek: () => void }) {
+function TodayBody({ state, actions, busy }: { state: AppState; actions: AppActions; busy: boolean }) {
   const [mode, setMode] = useState<Mode>("list");
   const timers = useTimerControls(state, actions);
   const [replanOpen, setReplanOpen] = useState(false);
@@ -320,7 +320,6 @@ function TodayBody({ state, actions, busy, onWeek }: { state: AppState; actions:
       <Meetings state={state} actions={actions} date={state.today} meetings={state.meetings} label="today" />
       <RemindersCard state={state} actions={actions} date={state.today} />
       {state.workspace !== "demo" && <CommitmentsCard actions={actions} tasks={state.tasks} day={{ date: state.today, isToday: true, word: "today" }} />}
-      <LaterThisWeek state={state} onWeek={onWeek} />
       <EarlierToday state={state} actions={actions} />
       <Completed state={state} plan={plan} onToggle={complete} actions={actions} />
     </>
@@ -756,33 +755,6 @@ function NewDayReview({ state, actions }: { state: AppState; actions: AppActions
         <button className="btn ghost" onClick={() => submit(true)}>Skip</button>
       </div>
     </div>
-  );
-}
-
-/**
- * Every section on Today shows today only. What comes later this week is counted once, here, and shown in full on
- * the Week tab (tasks, meetings, reminders and what you're waiting for, day by day).
- */
-function LaterThisWeek({ state, onWeek }: { state: AppState; onWeek: () => void }) {
-  const from = state.tomorrow.date;
-  const to = addDays(state.today, 6);
-  const inRange = (d: string | null | undefined) => !!d && d >= from && d <= to;
-  const tasks = state.tasks.filter((t) => t.status !== "done" && t.type === "action" && (inRange(t.plannedDate) || (!t.plannedDate && inRange(t.deadline)))).length;
-  const meetings = state.tomorrow.meetings.length + state.upcoming.filter((m) => m.date > from && m.date <= to).length;
-  const reminders = state.reminders.filter((r) => r.status === "pending" && inRange(r.localDate)).length;
-  const parts = [tasks ? `${tasks} task${tasks === 1 ? "" : "s"}` : "", meetings ? `${meetings} meeting${meetings === 1 ? "" : "s"} or event${meetings === 1 ? "" : "s"}` : "", reminders ? `${reminders} reminder${reminders === 1 ? "" : "s"}` : ""].filter(Boolean);
-  return (
-    <section className="card later-week" aria-label="Later this week">
-      <div className="row between center-y gap wrap">
-        <span>
-          <h3 className="h3">Later this week</h3>
-          <p className="section-sub">{parts.length ? `${parts.join(", ")} after today.` : "Nothing else planned in the next 6 days."} The sections above show today only.</p>
-        </span>
-        <button className="btn small ghost" onClick={onWeek}>
-          See the week
-        </button>
-      </div>
-    </section>
   );
 }
 

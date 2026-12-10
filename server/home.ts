@@ -460,7 +460,7 @@ async function buildDashboard(db: DB, tz: string): Promise<{ value: Dashboard; i
   lastItems = [...prio, ...items];
   const amap = itemAreas(db);
   for (const i of lastItems) {
-    i.area = areaOf(db, i.id, i.sender, amap);
+    i.area = areaOf(db, i.id, i.sender, amap, i.title);
     if (!i.area && i.kind === "email") i.suggestedArea = suggestedArea(db, i.id);
   }
   const sums = areaSummaries(db, tz, today, items.filter((i) => i.kind === "email"));

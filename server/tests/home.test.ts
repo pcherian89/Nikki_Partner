@@ -239,7 +239,7 @@ test("About me is read by email reviews as background only, and is empty-safe", 
 
 test("areas: you set an area with one tap; counts follow it; a task made from an email starts in that email's area", async () => {
   const { setItemArea, AREAS } = await import("../areas.js");
-  const a = createTask(db(), { title: "Revivo: finish pricing page", type: "action", status: "open", plannedDate: null } as never);
+  const a = createTask(db(), { title: "Finish pricing page", type: "action", status: "open", plannedDate: null } as never);
   const b = createTask(db(), { title: "Pay HDFC card bill", type: "action", status: "open", plannedDate: null } as never);
   assert.equal(AREAS.length, 6);
   let d = await homeDashboard(db(), TZ);

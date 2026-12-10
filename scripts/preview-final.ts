@@ -159,11 +159,12 @@ setProvider({
       if (/latest proposal/.test(msg)) return out({ category: "search", action: "documents", docWords: "State Council proposal", docType: "doc", question: "", docPick: 0 });
       if (/update on/.test(msg)) return out({ category: "information", action: "project_update", subject: "State Council" });
       if (/^\s*did you/i.test(t.split("\n").pop() ?? t) || /Message:\s*did you/i.test(t)) return out({ category: "action_status", action: "status", subject: "dinner" });
-      if (/add|move|cancel|find an hour|lunch/i.test(t)) return out({ category: "action_request", action: "calendar_add" });
+      if (/add|move|cancel|find an hour|lunch|sutherland kt/i.test(t)) return out({ category: "action_request", action: "calendar_add" });
     }
     if (req.workflow === "calendar_change") {
       const t = String(req.messages.at(-1).content).split("Request:").pop()!;
       const base = { op: "unclear", event: 0, summary: "", date: "", start: "", end: "", minutes: 0, allDay: false, repeat: "", location: "", guests: [], account: "", windowStart: "", windowEnd: "", question: "" };
+      if (/sutherland kt/i.test(t)) return out({ ...base, op: "create", summary: "Sutherland KT meeting", date: "2026-12-07", start: "15:30", minutes: 60, also: [{ summary: "SRTSU meeting", date: "2026-12-01", start: "", end: "" }] });
       if (/dinner/i.test(t)) return out({ ...base, op: "create", summary: "Dinner", date: "2026-12-02", start: "19:00", minutes: 120 });
       if (/find an hour/i.test(t)) return out({ ...base, op: "find_time", summary: "Revivo work", date: "2026-12-02", minutes: 60, windowStart: "09:00", windowEnd: "18:00" });
       if (/lunch/i.test(t)) return out({ ...base, op: "create", summary: "Lunch with Asha", date: "2026-12-04", start: "13:00", minutes: 60, guests: ["asha@venue.example"] });

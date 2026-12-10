@@ -275,6 +275,49 @@ test("'add dinner tomorrow at 7 pm': one card, nothing changes until yes; then a
   assert.match(calendarChangeStatus(db(), "dinner")!, /^Yes\. Added “Dinner” to Google Calendar .*, and I checked it in Google Calendar\./);
 });
 
+test("Pothen's two-in-one message: Monday's timed meeting gets a card; today's meeting with no fixed time becomes a task; area and a 30-minute reminder follow", async () => {
+  const { areaRows } = await import("../areas.js");
+  calendarReading = { op: "create", summary: "Sutherland KT meeting", date: "2026-12-07", start: "15:30", minutes: 60, also: [{ summary: "SRTSU meeting", date: "2026-12-01", start: "", end: "" }] };
+  await api("POST", "/api/messages", { text: "Sutherland KT meeting on Monday at 3:30 pm , SRTSU meeting today but time is not fixed" });
+  let m = last();
+  assert.match(m.text, /^Add “Sutherland KT meeting” to Google Calendar/);
+  assert.match(m.text, /I've added “SRTSU meeting \(time not fixed yet\)” to your tasks for today, under LiveInSports \/ SRTSU\./);
+  assert.match(m.text, /Shall I go ahead\?$/, "the question stays last");
+  const task = db().prepare("SELECT id, planned_date FROM tasks WHERE title = 'SRTSU meeting (time not fixed yet)'").get() as { id: string; planned_date: string };
+  assert.equal(task.planned_date, "2026-12-01");
+  assert.ok(areaRows(db(), TZ, "2026-12-01", "srtsu").some((r) => r.id === `task:${task.id}`), "in SRTSU by its own name");
+  await api("POST", "/api/messages", { text: "Yes, add it" });
+  m = last();
+  assert.match(m.text, /^Done\. Added “Sutherland KT meeting” .*it.s there\. It's in Sutherland\. I'll remind you at 3 PM\.$/);
+  const rem = db().prepare("SELECT remind_at, source FROM reminders WHERE title = 'Sutherland KT meeting at 3:30 PM'").get() as { remind_at: string; source: string };
+  assert.equal(rem.remind_at, "2026-12-07T09:30:00.000Z", "30 minutes before, India time");
+  assert.equal(rem.source, "nikki");
+  // The meeting is on Nikki's lists straight away, and under Sutherland.
+  assert.ok(areaRows(db(), TZ, "2026-12-01", "sutherland").some((r) => r.kind === "meeting" && r.title === "Sutherland KT meeting" && /3:30 PM/.test(r.detail)));
+  const st = (await api("GET", "/api/state")).json.state;
+  assert.equal(st.itemAreas[`task:${task.id}`], "srtsu", "Today's area chips see it too");
+  // Saying it again doesn't make a second task.
+  calendarReading = { op: "none", also: [{ summary: "SRTSU meeting", date: "2026-12-01", start: "", end: "" }] };
+  await api("POST", "/api/messages", { text: "SRTSU meeting today, time not fixed" });
+  assert.match(last().text, /^I've added “SRTSU meeting \(time not fixed yet\)”/);
+  assert.equal((db().prepare("SELECT COUNT(*) n FROM tasks WHERE title = 'SRTSU meeting (time not fixed yet)'").get() as { n: number }).n, 1);
+});
+
+test("two timed meetings in one message: the second is offered right after you answer the first", async () => {
+  calendarReading = { op: "create", summary: "Revivo call", date: "2026-12-03", start: "10:00", minutes: 30, also: [{ summary: "Avagama site visit", date: "2026-12-04", start: "11:00", end: "" }] };
+  const rr = await api("POST", "/api/messages", { text: "add a Revivo call on Thursday at 10am and an Avagama site visit on Friday at 11am" });
+  assert.equal(rr.status, 200, JSON.stringify(rr.json));
+  let m = last();
+  assert.match(m.text, /Next I'll add “Avagama site visit” \(Friday 4, 11 AM\)\./);
+  calendarReading = { op: "create", summary: "Avagama site visit", date: "2026-12-04", start: "11:00", minutes: 60 };
+  await api("POST", "/api/messages", { text: "no" });
+  m = last();
+  assert.match(m.text, /^OK, I've left your calendar as it is\.\n\nAdd “Avagama site visit” to Google Calendar/);
+  assert.ok(m.meta.calendarAction, "a card for the second one");
+  await api("POST", "/api/messages", { text: "yes" });
+  assert.match(last().text, /^Done\. Added “Avagama site visit”.*It's in Avagama\. I'll remind you at 10:30 AM\./);
+});
+
 test("'move that meeting to Friday' keeps its time and length; 'No' leaves the calendar alone", async () => {
   const before = google.writes.length;
   calendarReading = { op: "update", event: 0, summary: "", date: "2026-12-04" };
