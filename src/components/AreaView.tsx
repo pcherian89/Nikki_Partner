@@ -64,7 +64,16 @@ export function AreaView({ id, actions, onBack, onOpenArea }: { id: string; acti
   const meets = d?.rows.filter((r) => r.kind === "meeting") ?? [];
   const mail = d?.emails ?? [];
   const empty = d && !tasks.length && !rems.length && !owed.length && !mail.length && !meets.length;
-  const areaBtn = (item: { id: string; title: string; sender?: string | null }, label = "Area") => (
+  // Same cards, titles and one-line descriptions as Today, Tomorrow and Everything, so a section looks the same everywhere.
+  const head = (title: string, sub: string) => (
+    <div className="row between center-y">
+      <span>
+        <h3 className="h3">{title}</h3>
+        <p className="section-sub">{sub}</p>
+      </span>
+    </div>
+  );
+  const areaBtn = (item: { id: string; title: string; sender?: string | null }, label = "Change area") => (
     <button className="btn tiny ghost quiet" onClick={() => setPick(item)} aria-label={`${label}: ${item.title}`}>
       {label}
     </button>
@@ -79,16 +88,16 @@ export function AreaView({ id, actions, onBack, onOpenArea }: { id: string; acti
           </span>
           <span>
             <h1 className="h2">{d ? d.name : "…"}</h1>
-            <p className="muted small">{id === "none" ? "Things you haven't put in an area yet. Tap Area on each to sort it." : "Everything open in this area, on any day."}</p>
+            <p className="muted small">{id === "none" ? "Things you haven't put in an area yet. Tap Change area on each to sort it." : "Everything open in this area, on any day."}</p>
           </span>
         </div>
       </div>
       {failed && <p className="muted">Couldn't load this area. Try again in a moment.</p>}
       {empty && id !== "none" && <p className="muted small area-empty">Nothing open in {d!.name} right now. Tell Nikki anything for it, for example “{d!.name.split(" /")[0]} meeting on Monday at 3:30”, and it will show here.</p>}
-      {empty && id === "none" && <section className="dash-card"><p className="muted">Everything has an area. Nice.</p></section>}
+      {empty && id === "none" && <section className="card area-section"><p className="muted">Everything has an area. Nice.</p></section>}
       {d && (id !== "none" || tasks.length > 0) && (
-        <section className="dash-card" aria-label="Tasks">
-          <h2 className="dash-title">Tasks</h2>
+        <section className="card area-section" aria-label="Tasks">
+          {head("Tasks", "Things you need to do")}
           <ul className="dash-list">
             {tasks.map((r) => (
               <li key={r.id} className="dash-row">
@@ -105,9 +114,8 @@ export function AreaView({ id, actions, onBack, onOpenArea }: { id: string; acti
         </section>
       )}
       {d && id !== "none" && (
-        <section className="dash-card" aria-label="Schedule">
-          <h2 className="dash-title">Schedule</h2>
-          <p className="dash-sub">Meetings and events in your calendar for this area.</p>
+        <section className="card area-section" aria-label="Schedule">
+          {head("Schedule", "Meetings, appointments and events")}
           <ul className="dash-list">
             {meets.map((r) => (
               <li key={r.id} className="dash-row">
@@ -123,8 +131,8 @@ export function AreaView({ id, actions, onBack, onOpenArea }: { id: string; acti
         </section>
       )}
       {d && (id !== "none" || rems.length > 0) && (
-        <section className="dash-card" aria-label="Reminders">
-          <h2 className="dash-title">Reminders</h2>
+        <section className="card area-section" aria-label="Reminders">
+          {head("Reminders", "Nikki will notify you at these times")}
           <ul className="dash-list">
             {rems.map((r) => (
               <li key={r.id} className="dash-row">
@@ -140,9 +148,8 @@ export function AreaView({ id, actions, onBack, onOpenArea }: { id: string; acti
         </section>
       )}
       {d && (id !== "none" || owed.length > 0) && (
-        <section className="dash-card" aria-label="Owed to you">
-          <h2 className="dash-title">Owed to you</h2>
-          <p className="dash-sub">What other people promised you.</p>
+        <section className="card area-section" aria-label="Owed to you">
+          {head("Owed to you", "What other people owe you")}
           <ul className="dash-list">
             {owed.map((r) => (
               <li key={r.id} className="dash-row">
@@ -161,8 +168,8 @@ export function AreaView({ id, actions, onBack, onOpenArea }: { id: string; acti
         </section>
       )}
       {mail.length > 0 && (
-        <section className="dash-card" aria-label="Emails that need a decision">
-          <h2 className="dash-title">Emails that need a decision</h2>
+        <section className="card area-section" aria-label="Emails that need a decision">
+          {head("Emails", "Emails that need a decision from you")}
           <ul className="dash-list">
             {mail.map((m) => (
               <li key={m.id} className="dash-row">

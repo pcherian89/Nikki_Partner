@@ -1,5 +1,6 @@
 import { getSetting, setSetting, type DB } from "./db.js";
 import { openCommitments } from "./commitments.js";
+import { currentInstant } from "./time.js";
 
 /**
  * Your six areas. Every task, reminder, promise, meeting and email decision can belong to one of them, or to none yet
@@ -34,6 +35,10 @@ export function effectiveItemAreas(db: DB): Record<string, string> {
   for (const r of db.prepare("SELECT id, title FROM reminders WHERE status IN ('pending','due')").all() as { id: string; title: string }[]) {
     const a = areaInWords(r.title);
     if (a) out[`reminder:${r.id}`] = a;
+  }
+  for (const m of db.prepare("SELECT id, title FROM meetings WHERE deleted = 0 AND date >= date('now', '-1 day')").all() as { id: string; title: string }[]) {
+    const a = areaInWords(m.title);
+    if (a) out[`meeting:${m.id}`] = a;
   }
   return { ...out, ...map };
 }
@@ -125,8 +130,10 @@ const dayLabel = (d: string, today: string) => (d === today ? "Today" : d === ad
 function gather(db: DB, tz: string, today: string) {
   const map = read(db, ITEMS);
   const tasks = (db.prepare("SELECT id, title, deadline, planned_date FROM tasks WHERE deleted = 0 AND status = 'open' AND type = 'action' ORDER BY COALESCE(deadline, planned_date, '9999'), title").all() as TRow[]).map((t) => ({ t, area: areaOf(db, `task:${t.id}`, null, map, t.title) }));
+  // A task's reminder is in its task's area (however the task got it); any other reminder in its own.
+  const taskArea = new Map(tasks.map((x) => [x.t.id, x.area]));
   const rems = (db.prepare("SELECT id, title, remind_at, task_id FROM reminders WHERE status IN ('pending','due') ORDER BY remind_at").all() as RRow[])
-    .map((r) => ({ r, area: areaOf(db, r.task_id ? `task:${r.task_id}` : `reminder:${r.id}`, null, map, r.task_id ? null : r.title) }));
+    .map((r) => ({ r, area: r.task_id && taskArea.has(r.task_id) ? taskArea.get(r.task_id)! : areaOf(db, r.task_id ? `task:${r.task_id}` : `reminder:${r.id}`, null, map, r.title) }));
   const owed = openCommitments(db)
     .filter((c) => c.direction === "theirs")
     .map((c) => ({ c, area: areaOf(db, c.taskId ? `task:${c.taskId}` : `commitment:${c.id}`, null, map) }));
@@ -152,7 +159,7 @@ export function areaSummaries(db: DB, tz: string, today: string, emails: { area?
   return { areas, none };
 }
 
-const dayText = (d: string, today: string) => (d === today ? "today" : d < today ? `was ${d}` : d);
+const dayText = (d: string, today: string) => (d === today ? "today" : d < today ? `was ${dayLabel(d, today)}` : d === addDays(today, 1) ? "tomorrow" : dayLabel(d, today));
 
 /** Everything open for one area (or for "none": what has no area yet). Emails are added by the caller (they live on Home). */
 export function areaRows(db: DB, tz: string, today: string, area: string): AreaRow[] {
@@ -164,7 +171,7 @@ export function areaRows(db: DB, tz: string, today: string, area: string): AreaR
     rows.push({ id: `task:${t.id}`, kind: "task", title: t.title, detail: t.deadline ? `Due ${dayText(t.deadline, today)}` : t.planned_date ? `Planned ${dayText(t.planned_date, today)}` : "No day yet", area: a });
   }
   for (const { r, area: a } of g.rems) {
-    if (a !== want || r.task_id) continue; // a task's reminder is shown with the task
+    if (a !== want) continue; // a task's reminder shows here too, as it does on Today
     const when = new Date(r.remind_at);
     const d = localDate(r.remind_at, tz);
     const time = new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" }).format(when);
@@ -179,4 +186,28 @@ export function areaRows(db: DB, tz: string, today: string, area: string): AreaR
     rows.push({ id: `commitment:${c.id}`, kind: "commitment", title: `${c.who || "Someone"}: ${c.what}`, detail: c.due ? `Owed ${dayText(c.due, today)}` : "No date", area: a });
   }
   return rows;
+}
+
+/**
+ * Once (11 Dec): tasks added in chat before Nikki saved areas for them ("… this is for Sutherland. Save it as a task")
+ * get the area that message named. Only when the message named exactly one area and made exactly one open task, and
+ * the task has no area yet.
+ */
+export function backfillChatTaskAreas(db: DB) {
+  if (getSetting(db, "chat_task_areas_v1")) return;
+  setSetting(db, "chat_task_areas_v1", "1");
+  const map = read(db, ITEMS);
+  const since = new Date(currentInstant().getTime() - 14 * 864e5).toISOString();
+  const msgs = db.prepare("SELECT text, created_at FROM messages WHERE role = 'user' AND created_at >= ? ORDER BY seq").all(since) as { text: string; created_at: string }[];
+  let changed = false;
+  for (let i = 0; i < msgs.length; i++) {
+    const area = areaInWords(msgs[i].text);
+    if (!area) continue;
+    const until = msgs[i + 1]?.created_at ?? new Date(Date.parse(msgs[i].created_at) + 5 * 60_000).toISOString();
+    const made = db.prepare("SELECT id, title FROM tasks WHERE deleted = 0 AND status = 'open' AND created_at >= ? AND created_at <= ?").all(msgs[i].created_at, until) as { id: string; title: string }[];
+    if (made.length !== 1 || map[`task:${made[0].id}`] || areaInWords(made[0].title)) continue;
+    map[`task:${made[0].id}`] = area;
+    changed = true;
+  }
+  if (changed) setSetting(db, ITEMS, JSON.stringify(map));
 }

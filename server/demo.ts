@@ -225,6 +225,7 @@ export function demoRespond(input: DemoInput): DemoResult {
       priority: "normal" as const,
       optional: false,
       project: null,
+      area: "",
       duplicate_of: null,
     }));
   if (

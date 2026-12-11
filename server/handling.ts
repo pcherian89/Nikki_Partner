@@ -16,6 +16,7 @@ import { ask } from "./google/understand.js";
 import { shownEmails } from "./google/chat.js";
 import { REVIEW_ESTIMATE_USD, reviewInbox, reviewSummary, type Finding } from "./inbox.js";
 import { renameOldFixTimeTasks } from "./fixTime.js";
+import { backfillChatTaskAreas } from "./areas.js";
 
 /**
  * What Nikki is handling for you (Release 2). One assistant, a few kinds of ongoing work, each set up in
@@ -807,6 +808,7 @@ export function pauseInboxReviewsOnce(db: DB): void {
 export function registerHandling(db: DB) {
   pauseInboxReviewsOnce(db);
   renameOldFixTimeTasks(db);
+  backfillChatTaskAreas(db);
   registerJobHandler("handling.tick", (d) => runHandling(d));
   upsertJob(db, { id: "system.handling", kind: "handling.tick", name: "What Nikki is handling", schedule: { type: "interval", minutes: 5 }, system: true, catchUp: "skip", maxAttempts: 1 });
 }

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { AreaTag } from "./AreaTag";
 import type { AppState, Meeting, Task } from "../../shared/types";
 import type { AppActions } from "../App";
 import { calTag } from "../calTag";
@@ -116,7 +117,7 @@ export function Week({ state, actions, onOpenDay, busy }: { state: AppState; act
                     <span className="agenda-dot" aria-hidden />
                     <span>
                       <span className="muted small">{fmtRange(m.start, m.end)} · </span>
-                      {m.title}
+                      {m.title} <AreaTag ids={[`meeting:${m.id}`]} map={state.itemAreas} />
                     </span>
                     {m.source === "calendar" ? (
                       <span className="tag subtle cal-tag">{calTag(m)}</span>
@@ -132,7 +133,7 @@ export function Week({ state, actions, onOpenDay, busy }: { state: AppState; act
                     <span aria-hidden>🔔</span>
                     <span>
                       <span className="muted small">{fmtTime(r.localTime)} · </span>
-                      {r.title}
+                      {r.title} <AreaTag ids={[`reminder:${r.id}`, ...(r.taskId ? [`task:${r.taskId}`] : [])]} map={state.itemAreas} />
                       {r.status === "due" && <span className="tag warn">Due</span>}
                     </span>
                   </div>
@@ -150,7 +151,7 @@ export function Week({ state, actions, onOpenDay, busy }: { state: AppState; act
                   <div key={`due-${t.id}`} className="week-item deadline">
                     <span className="agenda-dot" aria-hidden />
                     <span>
-                      {t.title} <span className="tag warn">{t.deadline! < state.today ? "Overdue" : "Due"}</span>
+                      {t.title} <AreaTag ids={[`task:${t.id}`]} map={state.itemAreas} /> <span className="tag warn">{t.deadline! < state.today ? "Overdue" : "Due"}</span>
                     </span>
                   </div>
                 ))}
@@ -158,7 +159,7 @@ export function Week({ state, actions, onOpenDay, busy }: { state: AppState; act
                   <div key={t.id} className="week-item task">
                     <input type="checkbox" className="check small" checked={t.status === "done"} onChange={(e) => complete(t, e.target.checked)} aria-label={`Mark ${t.title} done`} />
                     <span>
-                      {t.title}
+                      {t.title} <AreaTag ids={[`task:${t.id}`]} map={state.itemAreas} />
                       {t.priority === "high" && <span className="tag">High</span>}
                       {t.plannedDate && t.plannedDate < state.today && <span className="tag subtle">from {fmtDate(t.plannedDate, false)}</span>}
                       {t.estimateMinutes ? <span className="muted small"> · {fmtDuration(t.estimateMinutes)}</span> : null}
@@ -182,7 +183,7 @@ export function Week({ state, actions, onOpenDay, busy }: { state: AppState; act
             {unscheduled.map((t) => (
               <li key={t.id} className="unscheduled-row">
                 <span>
-                  {t.title}
+                  {t.title} <AreaTag ids={[`task:${t.id}`]} map={state.itemAreas} />
                   {t.deadline && <span className="tag warn">Due {fmtDate(t.deadline, false)}</span>}
                 </span>
                 <select className="small-select" value="" onChange={(e) => e.target.value && setPlanned(t, e.target.value)} aria-label={`Plan ${t.title} for a day`}>

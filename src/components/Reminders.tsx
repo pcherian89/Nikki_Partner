@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { AreaTag } from "./AreaTag";
 import { useAreaFilter } from "../areaFilter";
 import type { AppState, Reminder, Task } from "../../shared/types";
 import { api, ApiError } from "../api";
@@ -130,7 +131,7 @@ export function RemindersCard({ state, actions, date }: { state: AppState; actio
     <li key={r.id} className={`reminder-row ${r.status}`}>
       <span className="reminder-text">
         <span className="muted small">{r.status === "due" ? `Was ${fmtTime(r.localTime)}` : whenLabel(r, state)} · </span>
-        <strong>{r.title}</strong>
+        <strong>{r.title}</strong> <AreaTag ids={[`reminder:${r.id}`, ...(r.taskId ? [`task:${r.taskId}`] : [])]} map={state.itemAreas} />
         {r.status === "due" && <span className="tag warn">Due</span>}
         {r.source === "nikki" && <span className="tag subtle nikki-set">Set by Nikki</span>}
         <span className="muted small block">{reminderContext(r, state)}</span>

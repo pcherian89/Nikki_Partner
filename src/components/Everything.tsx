@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { AreaTag } from "./AreaTag";
 import type { AppState, Task, TaskPriority, TaskStatus } from "../../shared/types";
 import type { AppActions } from "../App";
 import { fmtDate, fmtDuration, fmtRange } from "../util";
@@ -166,7 +167,7 @@ export function Everything({ state, actions }: { state: AppState; actions: AppAc
                     <li key={m.id} className="reminder-row">
                       <span className="reminder-text">
                         <span className="muted small">{m.date === state.today ? "Today" : m.date === state.tomorrow.date ? "Tomorrow" : fmtDate(m.date)} · {fmtRange(m.start, m.end)} · </span>
-                        <strong>{m.title}</strong>
+                        <strong>{m.title}</strong> <AreaTag ids={[`meeting:${m.id}`]} map={state.itemAreas} />
                       </span>
                     </li>
                   ))}
@@ -187,7 +188,7 @@ export function Everything({ state, actions }: { state: AppState; actions: AppAc
               <li key={r.id} className={`reminder-row ${r.status}`}>
                 <span className="reminder-text">
                   <span className="muted small">{whenLabel(r, state)} · </span>
-                  <strong>{r.title}</strong>
+                  <strong>{r.title}</strong> <AreaTag ids={[`reminder:${r.id}`, ...(r.taskId ? [`task:${r.taskId}`] : [])]} map={state.itemAreas} />
                   {r.status === "due" && <span className="tag warn">Due</span>}
                 </span>
                 <span className="row gap">
@@ -309,7 +310,9 @@ function TaskRow({ task, state, actions, onToggle }: { task: Task; state: AppSta
           <span className={`type-dot ${task.type}`} aria-hidden />
         )}
         <div className="task-text">
-          <span className="slot-title">{task.title}</span>
+          <span className="slot-title">
+            {task.title} <AreaTag ids={[`task:${task.id}`]} map={state.itemAreas} />
+          </span>
           <span className="task-meta">
             {task.project && <span className="tag subtle">{task.project}</span>}
             {task.estimateMinutes ? <span className="muted small">{fmtDuration(task.estimateMinutes)}</span> : null}

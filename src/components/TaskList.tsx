@@ -9,6 +9,8 @@ import { ActionSheet, MoveSheet, type SheetAction } from "./MoveSheet";
 import { StepList, useTimerMinutes } from "./TaskTools";
 import { useMoveTask } from "./Today";
 import { ReminderSheet } from "./Reminders";
+import { AreaTag } from "./AreaTag";
+import { AREAS } from "../../shared/areas";
 
 const WORK = new Set(["focus", "task"]);
 
@@ -274,7 +276,7 @@ export function TaskRow({
   isToday: boolean;
 }) {
   const [menu, setMenu] = useState(false);
-  const [sheet, setSheet] = useState<null | "priority" | "deadline" | "time" | "move" | "remind" | "schedule">(null);
+  const [sheet, setSheet] = useState<null | "priority" | "deadline" | "time" | "move" | "remind" | "schedule" | "area">(null);
   const minutes = useTimerMinutes(task);
   const running = !!task.timerStartedAt;
   const move = useMoveTask(state, actions, onToggle);
@@ -300,6 +302,7 @@ export function TaskRow({
     { label: task.deadline ? "Change deadline…" : "Set a deadline…", run: () => setSheet("deadline") },
     { label: "Remind me…", run: () => setSheet("remind") },
     { label: "Move…", run: () => setSheet("move") },
+    { label: "Area…", run: () => setSheet("area") },
     ...(running ? [{ label: "Finish", run: () => timers.finish(task) }] : []),
     { label: "Break it down", run: () => actions.openHelper(task.id, "breakdown") },
     { label: "Help me start", run: () => actions.openHelper(task.id, "assist") },
@@ -317,7 +320,9 @@ export function TaskRow({
       <div className="task-main">
         <input type="checkbox" className="check" checked={task.status === "done"} onChange={(e) => onToggle(task, e.target.checked)} aria-label={`Mark ${task.title} done`} />
         <div className="task-text">
-          <span className="slot-title">{task.title}</span>
+          <span className="slot-title">
+            {task.title} <AreaTag ids={[`task:${task.id}`]} map={state.itemAreas} />
+          </span>
           <TaskMetaChips task={task} state={state} plan={plan} />
           {task.status === "open" && !blocksOf(plan, task.id).length && (
             <button className="link small add-time-link" onClick={() => setSheet("schedule")}>
@@ -345,6 +350,16 @@ export function TaskRow({
             label: `${p[0].toUpperCase()}${p.slice(1)}${task.priority === p ? " ✓" : ""}`,
             run: () => actions.mutate("PATCH", `/api/tasks/${task.id}`, { priority: p }),
           }))}
+        />
+      )}
+      {sheet === "area" && (
+        <ActionSheet
+          title={`Which area is this? ${task.title.slice(0, 50)}`}
+          onClose={() => setSheet(null)}
+          items={[
+            ...AREAS.map((a) => ({ label: `${a.name}${state.itemAreas?.[`task:${task.id}`] === a.id ? " ✓" : ""}`, run: () => void actions.mutate("POST", "/api/areas/assign", { id: `task:${task.id}`, area: a.id }).then(() => actions.mutate("GET", "/api/state")) })),
+            { label: "No area", run: () => void actions.mutate("POST", "/api/areas/assign", { id: `task:${task.id}`, area: null }).then(() => actions.mutate("GET", "/api/state")) },
+          ]}
         />
       )}
       {sheet === "deadline" && <DeadlineSheet task={task} state={state} actions={actions} onClose={() => setSheet(null)} />}
@@ -531,6 +546,18 @@ export function moveNote(task: Task): string {
   return d ? `Moves the day you'll work on it. The deadline (${d}) stays the same.` : "Moves the day you'll work on it.";
 }
 
+/** The open tasks a day's list shows: the ones put on that day, plus (today) any deadline that's overdue or due today. */
+export function dayListTasks(state: AppState, date: string): Task[] {
+  const day = state.days.find((d) => d.date === date);
+  const byId = new Map(state.tasks.map((t) => [t.id, t]));
+  const listed = (day?.openIds ?? []).map((id) => byId.get(id)).filter(Boolean) as Task[];
+  if (date !== state.today) return listed;
+  const overdue = state.tasks.filter(
+    (t) => t.type === "action" && t.status === "open" && (state.taskMeta[t.id]?.deadlineStatus === "overdue" || t.deadline === state.today) && !listed.some((x) => x.id === t.id),
+  );
+  return [...listed, ...overdue];
+}
+
 export function DayTasks({
   state,
   actions,
@@ -549,17 +576,8 @@ export function DayTasks({
   empty: string;
 }) {
   const isToday = date === state.today;
-  const day = state.days.find((d) => d.date === date);
-  const byId = useMemo(() => new Map(state.tasks.map((t) => [t.id, t])), [state.tasks]);
-  const listed = (day?.openIds ?? []).map((id) => byId.get(id)).filter(Boolean) as Task[];
-  // An overdue deadline, or one due today, is on today's list until the user decides about it.
-  const overdue = isToday
-    ? state.tasks.filter(
-        (t) => t.type === "action" && t.status === "open" && (state.taskMeta[t.id]?.deadlineStatus === "overdue" || t.deadline === state.today) && !listed.some((x) => x.id === t.id),
-      )
-    : [];
   const focus = useAreaFilter();
-  const tasks = sortTasks([...listed, ...overdue], state.taskMeta, plan).filter((t) => focus.show([`task:${t.id}`]));
+  const tasks = sortTasks(dayListTasks(state, date), state.taskMeta, plan).filter((t) => focus.show([`task:${t.id}`]));
   // Due in the coming week but not on today's list: shown so a deadline is never out of sight.
   const weekEnd = new Date(Date.parse(`${state.today}T00:00:00Z`) + 7 * 864e5).toISOString().slice(0, 10);
   const dueSoon = isToday
@@ -603,11 +621,16 @@ export function DayTasks({
 /** One muted line: counts, estimated work (unknowns separate) and free time. */
 export function WorkloadLine({ state, date }: { state: AppState; date: string }) {
   const d = state.days.find((x) => x.date === date);
+  const focus = useAreaFilter();
   if (!d || !d.openIds.length) return null;
-  const parts = [`${d.openIds.length} task${d.openIds.length === 1 ? "" : "s"}`];
+  // Focused on an area: the day's totals (estimates, free time) are for every area, so they'd mislead here.
+  if (focus.area) return null;
+  // The count is in the card's header ("3 open"); this line only adds time.
+  const parts: string[] = [];
   if (d.remainingMinutes) parts.push(`${fmtDuration(d.remainingMinutes)} estimated${d.unknownEstimates ? ` (${d.unknownEstimates} without estimate)` : ""}`);
   else if (d.unknownEstimates) parts.push(`${d.unknownEstimates} without estimate`);
   if (d.availableMinutes) parts.push(`${fmtDuration(d.availableMinutes)} available`);
+  if (!parts.length) return null;
   return <p className="muted small workload">{parts.join(" · ")}</p>;
 }
 
