@@ -14,6 +14,8 @@ import { ActionRequest } from "./commands.js";
 // instead of null unions; the server converts those to null after parsing.
 const str = { type: "string" };
 const int = { type: "integer" };
+/** One of the user's six areas, or "" for none (shared/areas.ts). */
+const AREA = { type: "string", enum: ["", "sutherland", "srtsu", "revivo", "avagama", "fitness", "personal"] };
 const refWhy = { type: "object", additionalProperties: false, required: ["task_ref", "why"], properties: { task_ref: str, why: str } };
 
 export const RESPONSE_JSON_SCHEMA = {
@@ -42,7 +44,7 @@ export const RESPONSE_JSON_SCHEMA = {
           priority: { type: "string", enum: ["high", "normal", "low"] },
           optional: { type: "boolean" },
           project: str,
-          area: { type: "string", enum: ["", "sutherland", "srtsu", "revivo", "avagama", "fitness", "personal"] },
+          area: AREA,
           duplicate_of: str,
         },
       },
@@ -72,8 +74,11 @@ export const RESPONSE_JSON_SCHEMA = {
         additionalProperties: false,
         required: ["type", "task_id", "minutes", "from", "to", "date", "time", "priority", "flag"],
         properties: {
-          type: { type: "string", enum: ["start", "pause", "finish", "report_time", "set_priority", "set_optional", "set_deadline", "move_day", "reopen", "create_reminder", "edit_reminder", "complete_reminder", "cancel_reminder", "snooze_reminder", "home_clear"] },
+          type: { type: "string", enum: ["start", "pause", "finish", "report_time", "set_priority", "set_optional", "set_deadline", "move_day", "reopen", "create_reminder", "edit_reminder", "complete_reminder", "cancel_reminder", "snooze_reminder", "home_clear", "set_area", "pause_project", "resume_project", "complete_project", "archive_project", "complete_milestone", "reopen_milestone", "link_task"] },
           task_id: str,
+          project_id: str,
+          milestone_id: str,
+          area: AREA,
           home_item: str,
           mode: { type: "string", enum: ["handled", "hide", "not_important", "later", ""] },
           reminder_id: str,
@@ -96,8 +101,8 @@ export const RESPONSE_JSON_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["date", "title", "start", "end"],
-        properties: { date: str, title: str, start: str, end: str },
+        required: ["date", "title", "start", "end", "area"],
+        properties: { date: str, title: str, start: str, end: str, area: AREA },
       },
     },
     memory_updates: {
@@ -251,7 +256,7 @@ export const ModelResponse = z.object({
     }),
   ),
   actions: z.array(ActionRequest).optional().default([]),
-  meetings: z.array(z.object({ date: optStr.optional().default(null), title: z.string().min(1), start: z.string(), end: z.string() })),
+  meetings: z.array(z.object({ date: optStr.optional().default(null), title: z.string().min(1), start: z.string(), end: z.string(), area: z.string().optional().default("") })),
   context_updates: z.array(
     z.object({
       action: z.enum(["add", "remove", "set"]).optional().default("add"),

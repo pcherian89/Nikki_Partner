@@ -24,6 +24,7 @@ export function useAreaFilter() {
   const a = useSyncExternalStore(subscribe, () => area);
   return {
     area: a,
-    show: (ids: string[]) => !a || (a === "none" ? !ids.some((id) => map[id]) : ids.some((id) => map[id] === a)),
+    // "none" in the map means you chose No area for that item.
+    show: (ids: string[]) => !a || (a === "none" ? !ids.some((id) => map[id] && map[id] !== "none") : ids.some((id) => map[id] === a)),
   };
 }

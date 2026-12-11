@@ -16,6 +16,7 @@ import { ask } from "./google/understand.js";
 import { shownEmails } from "./google/chat.js";
 import { REVIEW_ESTIMATE_USD, reviewInbox, reviewSummary, type Finding } from "./inbox.js";
 import { renameOldFixTimeTasks } from "./fixTime.js";
+import { AREAS, areaInWords, isArea, setItemArea } from "./areas.js";
 import { backfillChatTaskAreas } from "./areas.js";
 
 /**
@@ -186,7 +187,7 @@ const LIST = /\bwhat (?:are|is) (?:you|nikki) (?:handling|watching|tracking|keep
 
 export type Proposal =
   | { type: "responsibility"; kind: Kind; config: Responsibility["config"]; until: string | null; text: string; replaces?: string }
-  | { type: "commitment"; direction: Direction; what: string; who: string; due: string | null; text: string; remind?: { date: string; time: string } | null }
+  | { type: "commitment"; direction: Direction; what: string; who: string; due: string | null; text: string; remind?: { date: string; time: string } | null; area?: string | null }
   | { type: "rule"; rule: "quiet_day" | "important_now"; day?: number; until: string | null; text: string };
 
 export type HandlingReply =
@@ -337,17 +338,19 @@ With a commitment, if ${name} also asks to be reminded at a time ("remind me Thu
     const existing = findSameCommitment(db, direction, what, person);
     if (existing && (!due || due === existing.due)) return { kind: "done", text: `I'm already tracking that: ${commitmentLine(existing, now.date)}.` };
     const line = commitmentLine({ direction, what, who: person, due } as Commitment, now.date);
+    // The area your words name ("… for Sutherland") is kept with it; never a guess.
+    const area = areaInWords(what) ?? areaInWords(text);
     const rm = /^(\d{4}-\d{2}-\d{2})[ T]([01]\d|2[0-3]):([0-5]\d)$/.exec(str(o.remind, 16));
     const remind = rm && rm[1] >= now.date && (rm[1] > now.date || `${rm[2]}:${rm[3]}` > now.time) ? { date: rm[1], time: `${rm[2]}:${rm[3]}` } : null;
     const remindText = remind ? `remind you ${dayLabel(remind.date, now.date)} at ${h12(remind.time)}` : "";
-    if (existing) return { kind: "propose", proposal: { type: "commitment", direction, what, who: person, due, text: line, remind }, question: `I'm already tracking this, due ${existing.due ? dayLabel(existing.due, now.date) : "with no date"}. Change it to ${dayLabel(due!, now.date)}${remind ? ` and ${remindText}` : ""}?` };
+    if (existing) return { kind: "propose", proposal: { type: "commitment", direction, what, who: person, due, text: line, remind, area }, question: `I'm already tracking this, due ${existing.due ? dayLabel(existing.due, now.date) : "with no date"}. Change it to ${dayLabel(due!, now.date)}${remind ? ` and ${remindText}` : ""}?` };
     // Your promise is one responsibility: a task (on Today and in Everything) with the promise and any reminder attached.
     const how =
       direction === "mine"
         ? ` I'll keep it as one task${due ? ` due ${dayLabel(due, now.date)}` : ""}, with your promise${remind ? ` and a reminder ${dayLabel(remind.date, now.date)} at ${h12(remind.time)}` : ""} attached. Finishing the task closes the promise${remind ? " and the reminder" : ""}; changing its date moves them too.`
-        : ` I'll keep it under “waiting for”${due ? ` and tell you once if it's still open after ${dayLabel(due, now.date)}` : ""}${remind ? `, and ${remindText}` : ""}.`;
-    const noDate = due ? "" : direction === "mine" ? " You didn't say by when: it goes on your tasks with no date, and Home will ask you for one in a few days." : " You didn't say by when: it stays on Today under “Waiting for”, marked “No date”.";
-    return { kind: "propose", proposal: { type: "commitment", direction, what, who: person, due, text: line, remind }, question: `Track this? ${line}.${how}${noDate} Nobody else is contacted.` };
+        : ` I'll keep it under “Owed to you”${due ? ` and tell you once if it's still open after ${dayLabel(due, now.date)}` : ""}${remind ? `, and ${remindText}` : ""}.`;
+    const noDate = due ? "" : direction === "mine" ? " You didn't say by when: it goes on your tasks with no date, and Home will ask you for one in a few days." : " You didn't say by when: it stays on Today under “Owed to you”, marked “No date”.";
+    return { kind: "propose", proposal: { type: "commitment", direction, what, who: person, due, text: line, remind, area }, question: `Track this? ${line}.${how}${noDate} Nobody else is contacted.` };
   }
   if (intent === "quiet_day") {
     if (days.length !== 1) return { kind: "done", text: "Which day should be quiet? For example “no routine notifications on Sundays”." };
@@ -445,6 +448,8 @@ function applyCommitment(db: DB, p: Extract<Proposal, { type: "commitment" }>, t
     if (taskId) reanchorForTask(db, taskId, tz);
   }
   const c = addCommitment(db, { direction: p.direction, what: p.what, who: p.who, due: p.due, source: "chat", taskId });
+  if (p.area && isArea(p.area)) setItemArea(db, taskId ? `task:${taskId}` : `commitment:${c.id}`, p.area);
+  const under = p.area && isArea(p.area) ? ` Under ${AREAS.find((a) => a.id === p.area)!.name}.` : "";
   let reminderNote = "";
   if (p.remind) {
     try {
@@ -455,8 +460,8 @@ function applyCommitment(db: DB, p: Extract<Proposal, { type: "commitment" }>, t
     }
   }
   return p.direction === "mine"
-    ? `Tracking it as one task: ${commitmentLine(c, localNow(tz).date)}.${reminderNote} You'll see it on Today and in your briefings; finishing the task closes everything linked to it.`
-    : `Tracking it: ${commitmentLine(c, localNow(tz).date)}.${reminderNote} You'll see it under “waiting for” on Today and in your briefings.`;
+    ? `Tracking it as one task: ${commitmentLine(c, localNow(tz).date)}.${under}${reminderNote} You'll see it on Today and in your briefings; finishing the task closes everything linked to it.`
+    : `Tracking it: ${commitmentLine(c, localNow(tz).date)}.${under}${reminderNote} You'll see it under “Owed to you” on Today and in your briefings.`;
 }
 
 /** "send the revised proposal" for Ravi → "Send the revised proposal to Ravi"; other promises → "… (for Ravi)". */

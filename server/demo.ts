@@ -232,7 +232,7 @@ export function demoRespond(input: DemoInput): DemoResult {
     meeting &&
     !input.meetings.some((m) => toMinutes(m.start) < toMinutes(meeting.end) && toMinutes(meeting.start) < toMinutes(m.end))
   ) {
-    res.meetings.push({ date: null, ...meeting });
+    res.meetings.push({ date: null, area: "", ...meeting });
   }
 
   const nameMatch = text.match(/\bmy name is ([A-Z][a-z]+)/);

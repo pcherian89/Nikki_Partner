@@ -93,3 +93,56 @@ test("a meeting Nikki added to Google is reported as in Google Calendar, even wh
   const items = findStatus(db(), "Sutherland KT meeting", TZ);
   assert.equal(items.find((i) => i.title === "Sutherland KT meeting")?.state, "in your Google Calendar");
 });
+
+const act = (type: string, over: Record<string, unknown> = {}) => ({ type, task_id: "", minutes: 0, from: "", to: "", date: "", time: "", priority: "", flag: false, ...over });
+
+test("everything the chat AI is told it can do is in the schema it must answer with (no silent 'can't')", async () => {
+  const { RESPONSE_JSON_SCHEMA } = await import("../schema.js");
+  const { ActionRequest } = await import("../commands.js");
+  const props = (RESPONSE_JSON_SCHEMA as any).properties.actions.items.properties;
+  const uiOnly = new Set(["force", "switch_mode"]); // set by the app's own Retry button, never by the AI
+  for (const t of (ActionRequest.shape.type as any).options) assert.ok(props.type.enum.includes(t), `action type ${t} missing from the AI's schema`);
+  for (const k of Object.keys(ActionRequest.shape)) if (!uiOnly.has(k)) assert.ok(k in props, `action field ${k} missing from the AI's schema`);
+  const { SYSTEM_PROMPT } = await import("../prompt.js");
+  for (const t of ["pause_project", "link_task", "set_area", "complete_milestone"]) assert.ok(SYSTEM_PROMPT.includes(t), `${t} not explained to the AI`);
+});
+
+test("'put that under Revivo' moves an existing task; a reminder and a meeting keep the area you named", async () => {
+  fakeReply({ message: "Saved.", captured_items: [cap("Call the printer")] });
+  await chat("Call the printer");
+  const t = db().prepare("SELECT id FROM tasks WHERE title = 'Call the printer'").get() as { id: string };
+  fakeReply({ message: "On it.", actions: [act("set_area", { task_id: t.id, area: "revivo" })] });
+  let r = await chat("put that under Revivo");
+  let st = r.json.state ?? (await state());
+  assert.equal(st.itemAreas[`task:${t.id}`], "revivo");
+  assert.ok(JSON.stringify(st.messages.at(-1).meta).includes("under Revivo"));
+  fakeReply({ message: "On it.", actions: [act("create_reminder", { title: "Call Venkatesh", date: "2026-10-22", time: "10:00", area: "sutherland" })] });
+  r = await chat("remind me tomorrow at 10 to call Venkatesh, it's for Sutherland");
+  const rem = db().prepare("SELECT id FROM reminders WHERE title = 'Call Venkatesh'").get() as { id: string };
+  st = r.json.state ?? (await state());
+  assert.equal(st.itemAreas[`reminder:${rem.id}`], "sutherland");
+  fakeReply({ message: "Saved.", meetings: [{ date: "2026-10-23", title: "Call with Venkatesh", start: "15:00", end: "15:30", area: "sutherland" }] });
+  r = await chat("call with Venkatesh on Friday at 3 for Sutherland");
+  const m = db().prepare("SELECT id FROM meetings WHERE title = 'Call with Venkatesh'").get() as { id: string };
+  const { areaRows } = await import("../areas.js");
+  assert.ok(areaRows(db(), TZ, "2026-10-21", "sutherland").some((x) => x.id === `meeting:${m.id}`), "on the Sutherland page");
+});
+
+test("a meeting added to Google keeps the area you named, by day and title, whatever id Google's copy gets", async () => {
+  const { setMeetingArea, areaRows } = await import("../areas.js");
+  setMeetingArea(db(), "2026-10-26", "Call with Venkatesh", "sutherland");
+  db().prepare("INSERT INTO meetings (id, date, title, start, end, created_at, deleted, source, feed_id) VALUES ('g123', '2026-10-26', 'Call with Venkatesh', '15:00', '15:30', '2026-10-21T08:00:00Z', 0, 'calendar', 'google:a:primary')").run();
+  assert.ok(areaRows(db(), TZ, "2026-10-21", "sutherland").some((x) => x.id === "meeting:g123"));
+});
+
+test("the calendar step files the extra tasks and reminders in the area named", async () => {
+  const { handleAlso } = await import("../google/calendarChat.js");
+  const r = handleAlso(db(), [{ kind: "task", summary: "Prepare the KT slides", date: "2026-10-22", start: "", end: "", area: "sutherland" }, { kind: "reminder", summary: "Print the deck", date: "2026-10-22", start: "09:00", end: "", area: "revivo" }], { today: "2026-10-21", text: "x", hasCard: false, tz: TZ });
+  assert.match(r.note, /Prepare the KT slides.*under Sutherland/);
+  assert.match(r.note, /Print the deck.*under Revivo/);
+  const st = await state();
+  const t = db().prepare("SELECT id FROM tasks WHERE title = 'Prepare the KT slides'").get() as { id: string };
+  const rem = db().prepare("SELECT id FROM reminders WHERE title = 'Print the deck'").get() as { id: string };
+  assert.equal(st.itemAreas[`task:${t.id}`], "sutherland");
+  assert.equal(st.itemAreas[`reminder:${rem.id}`], "revivo");
+});
