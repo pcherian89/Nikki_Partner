@@ -111,7 +111,7 @@ export function Everything({ state, actions }: { state: AppState; actions: AppAc
     <div className="page">
       <div className="page-head">
         <h1 className="h2">Everything</h1>
-        <p className="muted small">Every task, reminder, idea and saved note in one place, plus what you are waiting for from others. Today and Week show only their own days.</p>
+        <p className="muted small">Every task, meeting, reminder, idea and saved note in one place, and what others owe you. Today and Week show only their own days.</p>
       </div>
       <form
         className="card add-row capture"
@@ -320,7 +320,7 @@ function TaskRow({ task, state, actions, onToggle }: { task: Task; state: AppSta
             {task.priority === "low" && <span className="muted small">Low priority</span>}
             {task.optional && <span className="tag subtle">If time allows</span>}
             {task.deadline && <span className="tag warn">{dueLabel(task, state.today)}</span>}
-            {task.plannedDate && task.status !== "done" && <span className="muted small">{task.plannedDate === state.today ? "Today" : task.plannedDate === state.tomorrow.date ? "Tomorrow" : task.plannedDate}</span>}
+            {task.plannedDate && task.status !== "done" && <span className="muted small">{task.plannedDate === state.today ? "Today" : task.plannedDate === state.tomorrow.date ? "Tomorrow" : `Planned ${fmtDate(task.plannedDate, false)}`}</span>}
             {inPlan && <span className="tag">Today</span>}
             {task.status === "blocked" && <span className="tag warn">Blocked</span>}
             {task.status === "waiting" && <span className="tag subtle">Waiting</span>}

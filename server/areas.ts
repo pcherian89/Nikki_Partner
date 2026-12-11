@@ -37,7 +37,8 @@ export function effectiveItemAreas(db: DB): Record<string, string> {
     if (a) out[`reminder:${r.id}`] = a;
   }
   const named = read(db, MEETINGS);
-  for (const m of db.prepare("SELECT id, date, title FROM meetings WHERE deleted = 0 AND date >= date('now', '-1 day')").all() as { id: string; date: string; title: string }[]) {
+  const since = new Date(currentInstant().getTime() - 2 * 864e5).toISOString().slice(0, 10);
+  for (const m of db.prepare("SELECT id, date, title FROM meetings WHERE deleted = 0 AND date >= ?").all(since) as { id: string; date: string; title: string }[]) {
     const a = meetingArea(db, m.date, m.title, named) ?? areaInWords(m.title);
     if (a) out[`meeting:${m.id}`] = a;
   }
@@ -126,7 +127,8 @@ const h12 = (t: string) => {
   const [h, m] = t.split(":").map(Number);
   return `${h % 12 || 12}${m ? `:${String(m).padStart(2, "0")}` : ""} ${h < 12 ? "AM" : "PM"}`;
 };
-const dayLabel = (d: string, today: string) => (d === today ? "Today" : d === addDays(today, 1) ? "Tomorrow" : new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }));
+// Same wording as the rest of the app ("Today", "Tomorrow", "December 3").
+const dayLabel = (d: string, today: string) => (d === today ? "Today" : d === addDays(today, 1) ? "Tomorrow" : new Date(`${d}T00:00:00Z`).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" }));
 
 function gather(db: DB, tz: string, today: string) {
   const map = read(db, ITEMS);
