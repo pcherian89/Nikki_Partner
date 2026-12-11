@@ -1019,7 +1019,7 @@ async function draftEditMessage(db: DB, input: { text: string; kind: ChatMessage
 
 /**
  * What was actually saved, from the records: "Added “Fitness class” on December 11, 14, 16 and 18, 5 PM–6 PM, under
- * Fitness coaching. Nikki reminds you 30 minutes before each." Only says "under" or "reminds" when that is stored.
+ * Coaching. Nikki reminds you 30 minutes before each." Only says "under" or "reminds" when that is stored.
  */
 function meetingsReceipt(db: DB, ms: Meeting[], areas: Map<string, AreaId>): string {
   const day = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });

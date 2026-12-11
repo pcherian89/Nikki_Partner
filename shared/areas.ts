@@ -4,7 +4,7 @@ export const AREAS = [
   { id: "srtsu", name: "LiveInSports / SRTSU", short: "SRTSU" },
   { id: "revivo", name: "Revivo", short: "Revivo" },
   { id: "avagama", name: "Avagama", short: "Avagama" },
-  { id: "fitness", name: "Fitness coaching", short: "Fitness" },
+  { id: "fitness", name: "Coaching", short: "Coaching" },
   { id: "personal", name: "Personal", short: "Personal" },
 ] as const;
 export type AreaId = (typeof AREAS)[number]["id"];
@@ -20,8 +20,8 @@ const NAMED: [AreaId, RegExp][] = [
   ["srtsu", /\b(?:srtsu|live ?in ?sports)\b/i],
   ["revivo", /\brevivo\b/i],
   ["avagama", /\bavagama\b/i],
-  // "Fitness" alone is an ordinary word; a fitness class, session or client is your coaching.
-  ["fitness", /\bfitness (?:class|classes|session|sessions|coaching|client|clients|batch)\b/i],
+  // Coaching = the fitness classes and clients you coach. "Fitness" alone is an ordinary word; your own workouts are Personal.
+  ["fitness", /\b(?:coaching|fitness (?:class|classes|session|sessions|client|clients|batch))\b/i],
 ];
 export function areaInWords(text: string | null | undefined): AreaId | null {
   if (!text) return null;

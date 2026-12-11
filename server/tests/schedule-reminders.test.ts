@@ -71,7 +71,7 @@ test("'every Mon, Wed and Fri, fitness class at 5': all sessions saved under Fit
   assert.deepEqual(rems.map((r) => r.remind_at), ["2026-10-21T15:30:00.000Z", "2026-10-23T15:30:00.000Z"]);
   assert.match(rems[0].title, /Fitness class – Jahnvi Ma'am at 5 PM/);
   const msg = await recall();
-  assert.match(receiptText(msg), /Added “Fitness class – Jahnvi Ma'am” on October 21, 23, 26 and 28, 5 PM–6 PM under Fitness coaching/);
+  assert.match(receiptText(msg), /Added “Fitness class – Jahnvi Ma'am” on October 21, 23, 26 and 28, 5 PM–6 PM under Coaching/);
   // The Home button for Fitness counts this week's sessions.
   const { areaSummaries } = await import("../areas.js");
   assert.equal(areaSummaries(db(), TZ, "2026-10-21", []).areas.find((a) => a.id === "fitness")!.meetingsWeek, 3);
