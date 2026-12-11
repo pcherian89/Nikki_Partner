@@ -126,7 +126,7 @@ function summarise(acc: GoogleAccount, t: Record<string, any>, filteredSet: Set<
     sender: clean(from.name, 120),
     senderEmail: from.email,
     to: arr(last.toRecipients).slice(0, 5).map((r) => clean(r, 120)),
-    date: newest ? new Date(newest).toISOString() : (last.date ?? first.date ?? null),
+    date: newest ? new Date(newest).toISOString() : (last.date ?? first.date ?? (idTime(id) ? new Date(idTime(id)).toISOString() : null)),
     snippet: filteredIds.has(id) ? "" : clean(last.snippet ?? first.snippet, 220),
     unread: labels.has("UNREAD"),
     important: labels.has("IMPORTANT"),
@@ -144,7 +144,18 @@ export function messageTime(m: Record<string, any>): number {
   const d = Date.parse(String(m?.date ?? ""));
   if (Number.isFinite(d) && d > 0) return d;
   const internal = Number(m?.internalDate);
-  return Number.isFinite(internal) && internal > 0 ? internal : 0;
+  return Number.isFinite(internal) && internal > 0 ? internal : idTime(m?.id);
+}
+
+/**
+ * Gmail's search previews often carry no date at all (seen 11 Dec on Pothen's inbox). A Gmail message or thread id
+ * is its time in milliseconds shifted left 20 bits ("1a244ddf3b32db1c" = 5 Dec 2026 06:22 UTC), so the time can be
+ * read from the id. 0 when the id isn't one.
+ */
+export function idTime(id: unknown): number {
+  if (typeof id !== "string" || !/^[0-9a-f]{15,16}$/i.test(id)) return 0;
+  const ms = Number(BigInt(`0x${id}`) >> 20n);
+  return ms > Date.UTC(2004, 0, 1) && ms < Date.now() + 86_400_000 ? ms : 0;
 }
 
 /** The senders a Gmail query asks for: from:asha, from:(central bank), from:"neharika s". Lowercased words. */
@@ -286,17 +297,33 @@ function shapeOf(r: unknown): string {
 }
 
 /** Searches one account's mail with Gmail's own search syntax. Drafts are not included (Google leaves them out). */
-export async function searchEmail(db: DB, opts: { accountId?: string; query: string; limit?: number; fresh?: boolean }): Promise<SearchResult> {
+export async function searchEmail(db: DB, opts: { accountId?: string; query: string; limit?: number; fresh?: boolean; newestFirst?: boolean }): Promise<SearchResult> {
   const acc = pickAccount(db, opts.accountId);
   const query = clean(opts.query, 400).trim() || "in:inbox";
   const limit = Math.max(1, Math.min(50, opts.limit ?? 15));
   const res = await cached(
-    `${acc.id}|s|${query}|${limit}`,
+    `${acc.id}|s|${query}|${limit}|${opts.newestFirst ? "n" : ""}`,
     async () => {
-      const r = await call(db, acc, "search_threads", { query, pageSize: limit });
+      // Gmail returns matches by relevance, not by date. For a list you read newest first, read up to two pages
+      // (with only the latest message of each conversation) and sort them by time here.
+      let r = await call(db, acc, "search_threads", opts.newestFirst ? { query, pageSize: 50, view: "THREAD_VIEW_SUMMARY" } : { query, pageSize: limit });
+      let raw = findThreads(r);
+      if (opts.newestFirst && r.nextPageToken) {
+        const r2 = await call(db, acc, "search_threads", { query, pageSize: 50, view: "THREAD_VIEW_SUMMARY", pageToken: r.nextPageToken }).catch(() => null);
+        if (r2) {
+          raw = [...raw, ...findThreads(r2)];
+          r = { ...r2, filtered: [...arr(r.filtered), ...arr(r2.filtered)], omittedContent: r.omittedContent ?? r2.omittedContent };
+        }
+      }
       const filtered = filteredIds(r.filtered);
-      const raw = findThreads(r);
-      const threads = raw.map((t) => summarise(acc, t, filtered)).filter((t): t is EmailSummary => !!t);
+      let threads = raw.map((t) => summarise(acc, t, filtered)).filter((t): t is EmailSummary => !!t);
+      if (opts.newestFirst) {
+        const seen = new Set<string>();
+        threads = threads
+          .filter((t) => !seen.has(t.threadId) && !!seen.add(t.threadId))
+          .sort((a, b) => Date.parse(b.date ?? "") - Date.parse(a.date ?? "") || 0)
+          .slice(0, limit);
+      }
       const omitted = omittedCounts(r.omittedContent ?? r.omitted);
       const est = Number(r.resultCountEstimate);
       return {
