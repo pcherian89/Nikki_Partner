@@ -36,8 +36,10 @@ export function effectiveItemAreas(db: DB): Record<string, string> {
     const a = areaInWords(r.title);
     if (a) out[`reminder:${r.id}`] = a;
   }
-  for (const m of db.prepare("SELECT id, title FROM meetings WHERE deleted = 0 AND date >= date('now', '-1 day')").all() as { id: string; title: string }[]) {
-    const a = areaInWords(m.title);
+  const named = read(db, MEETINGS);
+  const since = new Date(currentInstant().getTime() - 2 * 864e5).toISOString().slice(0, 10);
+  for (const m of db.prepare("SELECT id, date, title FROM meetings WHERE deleted = 0 AND date >= ?").all(since) as { id: string; date: string; title: string }[]) {
+    const a = meetingArea(db, m.date, m.title, named) ?? areaInWords(m.title);
     if (a) out[`meeting:${m.id}`] = a;
   }
   return { ...out, ...map };
@@ -125,7 +127,8 @@ const h12 = (t: string) => {
   const [h, m] = t.split(":").map(Number);
   return `${h % 12 || 12}${m ? `:${String(m).padStart(2, "0")}` : ""} ${h < 12 ? "AM" : "PM"}`;
 };
-const dayLabel = (d: string, today: string) => (d === today ? "Today" : d === addDays(today, 1) ? "Tomorrow" : new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }));
+// Same wording as the rest of the app ("Today", "Tomorrow", "December 3").
+const dayLabel = (d: string, today: string) => (d === today ? "Today" : d === addDays(today, 1) ? "Tomorrow" : new Date(`${d}T00:00:00Z`).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" }));
 
 function gather(db: DB, tz: string, today: string) {
   const map = read(db, ITEMS);
@@ -137,8 +140,9 @@ function gather(db: DB, tz: string, today: string) {
   const owed = openCommitments(db)
     .filter((c) => c.direction === "theirs")
     .map((c) => ({ c, area: areaOf(db, c.taskId ? `task:${c.taskId}` : `commitment:${c.id}`, null, map) }));
+  const named = read(db, MEETINGS);
   // Meetings from today as far ahead as Nikki copies your calendar (about a month), in the area their title names (or the one you tapped).
-  const meetings = (db.prepare("SELECT id, date, title, start, end FROM meetings WHERE deleted = 0 AND date >= ? AND date <= ? ORDER BY date, start").all(today, addDays(today, 31)) as MRow[]).map((m) => ({ m, area: areaOf(db, `meeting:${m.id}`, null, map, m.title) }));
+  const meetings = (db.prepare("SELECT id, date, title, start, end FROM meetings WHERE deleted = 0 AND date >= ? AND date <= ? ORDER BY date, start").all(today, addDays(today, 31)) as MRow[]).map((m) => ({ m, area: map[`meeting:${m.id}`] === "none" ? null : isArea(map[`meeting:${m.id}`]) ? (map[`meeting:${m.id}`] as AreaId) : meetingArea(db, m.date, m.title, named) ?? areaOf(db, `meeting:${m.id}`, null, map, m.title) }));
   return { tasks, rems, owed, meetings };
 }
 
@@ -210,4 +214,21 @@ export function backfillChatTaskAreas(db: DB) {
     changed = true;
   }
   if (changed) setSetting(db, ITEMS, JSON.stringify(map));
+}
+
+/**
+ * Areas for calendar meetings, kept by day and title ("2026-12-14|call with venkatesh" -> "sutherland"). Google gives a
+ * meeting a new id in Nikki on each read, so the area you named when adding it is kept by what it is, not by id.
+ */
+const MEETINGS = "meeting_areas";
+const meetingKey = (date: string, title: string) => `${date}|${title.trim().toLowerCase().replace(/\s+/g, " ")}`;
+export function setMeetingArea(db: DB, date: string, title: string, area: string | null) {
+  const m = read(db, MEETINGS);
+  if (area && isArea(area)) m[meetingKey(date, title)] = area;
+  else delete m[meetingKey(date, title)];
+  setSetting(db, MEETINGS, JSON.stringify(m));
+}
+export function meetingArea(db: DB, date: string, title: string, map = read(db, MEETINGS)): AreaId | null {
+  const a = map[meetingKey(date, title)];
+  return isArea(a) ? a : null;
 }

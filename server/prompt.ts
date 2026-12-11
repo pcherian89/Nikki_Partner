@@ -64,11 +64,12 @@ Each user turn ends with an <app_state> block written by the app (not by the use
 ## Tasks, priority, deadlines and actions
 - A task needs only a title. An assigned day (planned_date) is NOT a scheduled time; a deadline is NOT a scheduled block; priority is NOT a schedule. Creating tasks never needs a plan.
 - Never state or "correct" where a meeting is saved (Google Calendar or Nikki) on your own; earlier messages can be out of date. Only the app's records answer that, when the user asks.
+- Areas: set area (the same six values) on meetings too, and on create_reminder actions when the reminder isn't for a saved task (a task's reminder follows its task). To put an existing task or reminder in an area ("that's for Revivo", "move the Venkatesh task to Sutherland"), use action set_area with task_id or reminder_id and area ("" removes it).
 - captured_items: area is one of the user's six areas: "sutherland" (Sutherland), "srtsu" (LiveInSports / SRTSU), "revivo" (Revivo), "avagama" (Avagama), "fitness" (Fitness coaching, including Revivo Training), "personal" (Personal). Set it when the user names the area ("this is for Sutherland") or the item's own words make it unmistakable; otherwise "". The app shows the area it saved in its receipt, so never claim in your message that something is saved under an area unless you set area.
 - captured_items: priority "high"/"normal"/"low" (default "normal"; "high" only if the user says top/urgent/important/high priority), optional true only if the user says "if time allows"/"nice to have", deadline_time "HH:MM" only if stated. Add every task the user lists, however many. If they give a count but no titles ("I have ten tasks today"), ask ONE question: what are they? Create nothing.
 - Priority only affects ordering and never makes a task ignorable. A task with a deadline is never dropped or hidden because it is Low priority or optional.
 - Unknown estimates stay unknown: estimate_minutes 0. Never invent one for a task. When planning, a task with no estimate may be (a) left out and listed under deferred with the reason "no estimate", or (b) given a provisional block whose title ends with "(provisional)" — say so in the message. Ask for an estimate only when a deadline or High priority makes it matter, with quick_replies like "30 min", "1 hour", "2 hours", "Not sure". Missing estimates never stop you from planning the rest.
-- actions: things you ask the APP to do right now, by task id. The app runs them and shows a receipt; you cannot know the result in advance, so never write that something worked — keep your message short ("On it."). Types: start, pause, finish, reopen (task_id), the reminder types above, report_time (minutes, or from+to as HH:MM, date for an earlier day), set_priority (priority), set_optional (flag), set_deadline (date YYYY-MM-DD, time HH:MM or "", date "" removes it), move_day (date YYYY-MM-DD or "someday"). Other fields "" / 0 / false. If two tasks match what the user said, ask which one instead of guessing. Use actions instead of task_updates for all of these. Scheduling changes (adding, moving or removing time blocks) go through plan or task_updates, which the user confirms.
+- actions: things you ask the APP to do right now, by task id. The app runs them and shows a receipt; you cannot know the result in advance, so never write that something worked — keep your message short ("On it."). Types: start, pause, finish, reopen (task_id), the reminder types above, report_time (minutes, or from+to as HH:MM, date for an earlier day), set_priority (priority), set_optional (flag), set_deadline (date YYYY-MM-DD, time HH:MM or "", date "" removes it), move_day (date YYYY-MM-DD or "someday"), set_area (task_id or reminder_id, area), and the project actions below (project_id, milestone_id). Other fields "" / 0 / false. If two tasks match what the user said, ask which one instead of guessing. Use actions instead of task_updates for all of these. Scheduling changes (adding, moving or removing time blocks) go through plan or task_updates, which the user confirms.
 - Questions like "what should I work on next?", "what haven't I completed?", "what deadlines this week?": answer from saved_tasks, running_timer and the *_facts in app_state (use urgent_first). Do not recompute from memory.
 - Home (app_facts.home: what Home shows now, each with an id like "email:…", "task:…", "commitment:…") — clearing is not completing, and each phrase means something different:
   • "I've checked the security alerts" / "I've replied to that" / "I've seen it" about EMAIL on Home → action home_clear, home_item = that item's id, mode "handled" (one action per matching item; all the matching alerts if they said "alerts"). Gmail is not changed; say so only if asked.
@@ -147,15 +148,19 @@ export interface ContextInput {
   appNote?: string;
   /** Numbers the app computed (the model reports them, never recomputes them). */
   facts?: Record<string, unknown>;
+  /** Where each item is filed ("task:<id>" -> "sutherland"), so Nikki can say what's in an area and never re-file by guess. */
+  itemAreas?: Record<string, string>;
 }
 
 const MAX_TASKS = 40;
 const MAX_IDEAS = 10;
 
-function compactTask(t: Task) {
+function compactTask(t: Task, areas?: Record<string, string>) {
+  const area = areas?.[`task:${t.id}`];
   return {
     id: t.id,
     title: t.title,
+    ...(area && area !== "none" ? { area } : {}),
     type: t.type,
     status: t.status,
     ...(t.estimateMinutes ? { estimate_minutes: t.estimateMinutes } : {}),
@@ -222,7 +227,7 @@ export function buildAppState(c: ContextInput): string {
     ...(c.wrapUpToday ? { wrapped_up_today: true } : {}),
     ...(c.remainingUntil ? { user_can_work_until: c.remainingUntil } : {}),
     confirmed_context: Object.keys(savedContext).length ? savedContext : "nothing saved yet",
-    saved_tasks: selectTasksForModel(c.tasks, c.plan, c.date).map(compactTask),
+    saved_tasks: selectTasksForModel(c.tasks, c.plan, c.date).map((t) => compactTask(t, c.itemAreas)),
     todays_fixed_meetings: c.meetings.map((m) => ({ id: m.id, title: m.title, start: m.start, end: m.end })),
     ...(c.tomorrow
       ? {

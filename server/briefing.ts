@@ -163,8 +163,8 @@ export async function gatherDay(db: DB, tz: string, date?: string, o: { useAi?: 
   if (commits.length) {
     sections.push({
       id: "commitments",
-      heading: "Commitments",
-      lines: commits.slice(0, 8).map((c) => ({ text: commitmentLine(c, today), source: c.source === "email" ? "Your commitments (from email)" : "Your commitments", ref: { type: "commitment" as const, id: c.id } })),
+      heading: "Promises and owed to you",
+      lines: commits.slice(0, 8).map((c) => ({ text: commitmentLine(c, today), source: `${c.direction === "mine" ? "Your promise" : "Owed to you"}${c.source === "email" ? " (from email)" : ""}`, ref: { type: "commitment" as const, id: c.id } })),
     });
   }
 
@@ -505,7 +505,7 @@ export const forgetHomeCache = () => {
 /** A Home line: what kind it is (in the same words as everywhere else) and exactly what it opens. */
 export type StandItem = {
   text: string;
-  tag: "Needs reply" | "Needs action" | "Important" | "Waiting on others" | "Overdue" | "Due today" | "Next" | "Clash" | "Commitment" | "In Nikki" | "Not sorted yet";
+  tag: "Needs reply" | "Needs action" | "Important" | "Waiting on others" | "Overdue" | "Due today" | "Next" | "Clash" | "Owed to you" | "Promise" | "In Nikki" | "Not sorted yet";
   view: "email" | "today" | "inbox" | "context" | "everything";
   urgent?: boolean;
   target?: LineRef | { type: "email_list" } | { type: "drafts" };
@@ -531,7 +531,7 @@ async function buildStand(db: DB, tz: string) {
   else if (replies.length > 1) out.push({ text: `${replies.length} emails need your reply, starting with ${replies[0].text.replace(/ \(.*$/, "").replace(/^★ /, "")}`, tag: "Needs reply", view: "email", target: { type: "email_list" } });
   for (const l of calm.filter((l) => l.kind === "action").slice(0, 2)) out.push(mail(l, "Needs action"));
   for (const l of calm.filter((l) => l.kind === "important").slice(0, 2)) out.push(mail(l, "Important"));
-  for (const l of by("commitments").filter((l) => !/overdue|due today/.test(l.text)).slice(0, 1)) out.push({ text: l.text, tag: "Commitment", view: "today", target: l.ref });
+  for (const l of by("commitments").filter((l) => !/overdue|due today/.test(l.text)).slice(0, 1)) out.push({ text: l.text, tag: /owes you/i.test(l.text) ? "Owed to you" : "Promise", view: "today", target: l.ref });
   for (const l of by("waiting")) out.push({ text: l.text, tag: "In Nikki", view: /draft/.test(l.text) ? "email" : /approval/.test(l.text) ? "inbox" : "today", target: /draft/.test(l.text) ? { type: "drafts" } : undefined });
   const waitingOn = email.find((l) => l.kind === "waiting");
   if (waitingOn) out.push({ text: waitingOn.text.replace(/^Waiting on others: /, ""), tag: "Waiting on others", view: "email", target: { type: "email_list" } });

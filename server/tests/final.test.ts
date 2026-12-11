@@ -496,7 +496,7 @@ test("someone else's promise stays a 'waiting for' item (no task)", async () => 
   ai.handling = { intent: "commitment_theirs", person: "Neha", what: "the signed MoU", due: "2026-12-05" };
   await send("Neha owes me the signed MoU by Saturday");
   const msg = await send("yes");
-  assert.match(msg.text, /under “waiting for”/);
+  assert.match(msg.text, /under “Owed to you”/);
   assert.ok(!taskNamed(/MoU/));
   ai.handling = {};
 });

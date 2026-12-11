@@ -1,5 +1,5 @@
 import { AREAS, areaInWords, isArea, type AreaId } from "../shared/areas.js";
-import { setItemArea } from "./areas.js";
+import { effectiveItemAreas, meetingArea, setItemArea } from "./areas.js";
 
 const underArea = (a: AreaId | undefined) => (a ? ` under ${AREAS.find((x) => x.id === a)!.name}` : "");
 import type {
@@ -90,7 +90,7 @@ export interface TurnInput {
 
 interface Resolved {
   newTasks: Task[];
-  /** Where each new task belongs: the area the AI set, else one the title or (for a single item) the message names. */
+  /** Where each new task (by id) or meeting (by "meeting:<id>") belongs: the area the AI set, else one the title or (for a single item) the message names. */
   newTaskAreas: Map<string, AreaId>;
   newMeetings: Meeting[];
   draft: PlanDraft | null;
@@ -252,7 +252,7 @@ export function resolveResponse(
     };
     newTasks.push(t);
     refMap.set(c.ref, t.id);
-    const area = isArea(c.area) ? c.area : areaInWords(t.title) ?? (resp.captured_items.length === 1 ? areaInWords(ctx.userText) : null);
+    const area = isArea(c.area) ? c.area : areaInWords(t.title) ?? (resp.captured_items.length === 1 && !resp.meetings.length ? areaInWords(ctx.userText) : null);
     if (area) newTaskAreas.set(t.id, area);
   }
 
@@ -270,7 +270,10 @@ export function resolveResponse(
       notes.push(`Didn't add meeting: ${errs[0]}`);
       continue;
     }
-    newMeetings.push({ id: newId("m"), date, title: m.title, start: m.start, end: m.end });
+    const mid = newId("m");
+    newMeetings.push({ id: mid, date, title: m.title, start: m.start, end: m.end });
+    const ma = isArea(m.area) ? m.area : areaInWords(m.title) ?? (resp.meetings.length === 1 && !resp.captured_items.length ? areaInWords(ctx.userText) : null);
+    if (ma) newTaskAreas.set(`meeting:${mid}`, ma);
   }
 
   const taskChanges: TaskChange[] = [];
@@ -499,7 +502,8 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
           const r = (done.result ?? {}) as { verified?: boolean; note?: string; already?: boolean; link?: string | null; approval?: unknown; reminder?: string };
           if (done.status === "succeeded") {
             text = r.already ? "It was already in your Google Calendar, so I didn't add it again." : r.verified ? `Done. ${pastTense(done.title)}. I checked in Google Calendar: ${/^Cancel /.test(done.title) ? "it's gone" : "it's there"}.` : `Sent to Google, but I couldn't confirm it afterwards. ${r.note ?? "Please check Google Calendar."}`;
-            const area = /^Cancel /.test(done.title) ? null : areaInWords(done.title);
+            const pp = (done.params ?? {}) as { date?: string; summary?: string };
+            const area = /^Cancel /.test(done.title) ? null : (pp.date && pp.summary ? meetingArea(db, pp.date, pp.summary) : null) ?? areaInWords(done.title);
             const extra = [area ? `It's in ${AREAS.find((x) => x.id === area)!.name}.` : "", r.reminder ? `I'll remind you at ${r.reminder}.` : ""].filter(Boolean).join(" ");
             if (extra) text += ` ${extra}`;
           }
@@ -820,6 +824,7 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
         declinedSuggestions: declinedForModel(db),
         facts: modelFacts(db, input.timezone, profile, tasks, input.text, weekly),
         appNote: plannerNote,
+        itemAreas: effectiveItemAreas(db),
       });
       const messages: ProviderMessage[] = boundedHistory(history);
       const last = messages[messages.length - 1];
@@ -896,7 +901,11 @@ function persistTurn(
       const area = resolved.newTaskAreas.get(t.id);
       if (area) setItemArea(db, `task:${t.id}`, area);
     }
-    for (const m of resolved.newMeetings) createMeeting(db, m);
+    for (const m of resolved.newMeetings) {
+      createMeeting(db, m);
+      const area = resolved.newTaskAreas.get(`meeting:${m.id}`);
+      if (area) setItemArea(db, `meeting:${m.id}`, area);
+    }
     // The app runs the requested actions itself; the receipts, not the model's wording, are the record.
     const receipts = runActions(db, resolved.actions, { tz: a.tz, viewer: a.viewer });
     const createdUndo = recordCreated(db, resolved.newTasks.map((t) => t.id));
