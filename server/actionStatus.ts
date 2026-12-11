@@ -17,6 +17,19 @@ const STOP = new Set(
   "the a an to of in on at for my me our your you it this that these those is was be been did do does have has had add added put set saved save calendar calendars reminder reminders task tasks list plan schedule diary nikki please can could would will into from with about and or any yet already invite invitation event events".split(" "),
 );
 
+/** Nikki's records say she added this meeting to Google Calendar (same name, day and start). */
+function addedToGoogle(db: DB, m: { date: string; title: string; start: string }): boolean {
+  const rows = db.prepare("SELECT params FROM actions WHERE kind IN ('google.calendar_change','google.calendar_invite') AND status = 'succeeded'").all() as { params: string }[];
+  return rows.some((r) => {
+    try {
+      const p = JSON.parse(r.params);
+      return p.op !== "delete" && p.date === m.date && p.start === m.start && String(p.summary).toLowerCase() === m.title.toLowerCase();
+    } catch {
+      return false;
+    }
+  });
+}
+
 /** The words worth matching ("dinner invite from Nivedita" -> ["dinner", "nivedita"]). */
 export function keywords(subject: string): string[] {
   return [...new Set(subject.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter((w) => w.length >= 3 && !STOP.has(w)))].slice(0, 6);
@@ -51,7 +64,7 @@ export function findStatus(db: DB, subject: string, tz: string): StatusItem[] {
   // Commitments in Nikki's calendar (made by Nikki) and events read from Google or iCal, in the next 60 days.
   const meetings = db
     .prepare(
-      `SELECT m.id, m.date, m.title, m.start, m.end, m.source, g.account_id AS gAccount
+      `SELECT m.id, m.date, m.title, m.start, m.end, m.source, IFNULL(g.account_id, CASE WHEN m.feed_id LIKE 'google:%' THEN m.feed_id END) AS gAccount
        FROM meetings m LEFT JOIN google_events g ON g.meeting_id = m.id
        WHERE m.deleted = 0 AND m.date >= ? AND m.date <= ? ORDER BY m.date, m.start`,
     )
@@ -59,7 +72,8 @@ export function findStatus(db: DB, subject: string, tz: string): StatusItem[] {
   for (const m of meetings) {
     if (!matches(m.title, words)) continue;
     const when = `${fmtDay(m.date)}, ${fmtTime(m.start)}`;
-    if (m.gAccount) out.push({ kind: "google_event", title: m.title, state: "in your Google Calendar", when });
+    // Nikki's own copy of a meeting she added to Google (kept while Google won't let her read that day) is in Google.
+    if (m.gAccount || addedToGoogle(db, m)) out.push({ kind: "google_event", title: m.title, state: "in your Google Calendar", when });
     else if (m.source === "calendar") out.push({ kind: "ical_event", title: m.title, state: "in a calendar Nikki reads", when });
     else out.push({ kind: "nikki_commitment", title: m.title, state: "saved in Nikki's calendar (not Google Calendar)", when });
   }

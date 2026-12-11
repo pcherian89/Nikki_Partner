@@ -1,4 +1,7 @@
-import { AREAS, areaInWords } from "../shared/areas.js";
+import { AREAS, areaInWords, isArea, type AreaId } from "../shared/areas.js";
+import { setItemArea } from "./areas.js";
+
+const underArea = (a: AreaId | undefined) => (a ? ` under ${AREAS.find((x) => x.id === a)!.name}` : "");
 import type {
   ChatMessage,
   Plan,
@@ -87,6 +90,8 @@ export interface TurnInput {
 
 interface Resolved {
   newTasks: Task[];
+  /** Where each new task belongs: the area the AI set, else one the title or (for a single item) the message names. */
+  newTaskAreas: Map<string, AreaId>;
   newMeetings: Meeting[];
   draft: PlanDraft | null;
   planErrors: string[];
@@ -201,6 +206,7 @@ export function resolveResponse(
   const refMap = new Map<string, string>();
   const byId = new Map(ctx.tasks.map((t) => [t.id, t]));
   const newTasks: Task[] = [];
+  const newTaskAreas = new Map<string, AreaId>();
 
   for (const c of resp.captured_items.slice(0, MAX_CAPTURES)) {
     if (c.duplicate_of && byId.has(c.duplicate_of)) {
@@ -246,6 +252,8 @@ export function resolveResponse(
     };
     newTasks.push(t);
     refMap.set(c.ref, t.id);
+    const area = isArea(c.area) ? c.area : areaInWords(t.title) ?? (resp.captured_items.length === 1 ? areaInWords(ctx.userText) : null);
+    if (area) newTaskAreas.set(t.id, area);
   }
 
   const newMeetings: Meeting[] = [];
@@ -393,7 +401,7 @@ export function resolveResponse(
     }));
   if (memoryUpdates.length) for (const e of validateMemoryUpdates(memoryUpdates, ctx.memoryDb!, ctx.date)) planErrors.push(`Memory: ${e}`);
   const actions = resp.actions.map((a) => ({ ...a, task_id: refMap.get(a.task_id) ?? a.task_id }));
-  return { newTasks, newMeetings, draft, planErrors, taskChanges, contextSuggestions, notes, refMap, actions, projectPlan, memoryUpdates };
+  return { newTasks, newTaskAreas, newMeetings, draft, planErrors, taskChanges, contextSuggestions, notes, refMap, actions, projectPlan, memoryUpdates };
 }
 
 function parseModelJson(text: string): { ok: true; value: ModelResponse } | { ok: false; errors: string[] } {
@@ -883,7 +891,11 @@ function persistTurn(
 ) {
   return db.transaction(() => {
     const { resolved, resp } = a;
-    for (const t of resolved.newTasks) createTask(db, t);
+    for (const t of resolved.newTasks) {
+      createTask(db, t);
+      const area = resolved.newTaskAreas.get(t.id);
+      if (area) setItemArea(db, `task:${t.id}`, area);
+    }
     for (const m of resolved.newMeetings) createMeeting(db, m);
     // The app runs the requested actions itself; the receipts, not the model's wording, are the record.
     const receipts = runActions(db, resolved.actions, { tz: a.tz, viewer: a.viewer });
@@ -891,7 +903,7 @@ function persistTurn(
     if (createdUndo) {
       receipts.unshift({
         ok: true,
-        text: resolved.newTasks.length === 1 ? `Added “${resolved.newTasks[0].title}”.` : `Added ${resolved.newTasks.length} tasks.`,
+        text: resolved.newTasks.length === 1 ? `Added “${resolved.newTasks[0].title}”${underArea(resolved.newTaskAreas.get(resolved.newTasks[0].id))}.` : `Added ${resolved.newTasks.length} tasks.`,
         undoId: createdUndo,
       });
     }

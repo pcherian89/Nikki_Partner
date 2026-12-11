@@ -29,7 +29,7 @@ export const RESPONSE_JSON_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["ref", "kind", "title", "notes", "estimate_minutes", "deadline", "deadline_time", "planned_date", "priority", "optional", "project", "duplicate_of"],
+        required: ["ref", "kind", "title", "notes", "estimate_minutes", "deadline", "deadline_time", "planned_date", "priority", "optional", "project", "area", "duplicate_of"],
         properties: {
           ref: str,
           kind: { type: "string", enum: ["action", "idea", "reference"] },
@@ -42,6 +42,7 @@ export const RESPONSE_JSON_SCHEMA = {
           priority: { type: "string", enum: ["high", "normal", "low"] },
           optional: { type: "boolean" },
           project: str,
+          area: { type: "string", enum: ["", "sutherland", "srtsu", "revivo", "avagama", "fitness", "personal"] },
           duplicate_of: str,
         },
       },
@@ -233,6 +234,7 @@ export const ModelResponse = z.object({
       priority: z.enum(["high", "normal", "low"]).optional().default("normal"),
       optional: z.boolean().optional().default(false),
       project: optStr,
+      area: z.string().optional().default(""),
       duplicate_of: optStr,
     }),
   ),

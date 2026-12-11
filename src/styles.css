@@ -4919,7 +4919,32 @@ body.area-open .nikki-figure { display: none; }
 .area-view .area-title h1 { color: rgb(var(--hue)); margin: 0; }
 .area-view .area-title p { margin: 2px 0 0; }
 .area-view .area-badge { flex: none; display: grid; place-items: center; width: 52px; height: 52px; border-radius: 16px; color: rgb(var(--hue)); background: rgba(var(--hue), 0.14); border: 1px solid rgba(var(--hue), 0.4); }
-.area-view .dash-card { border-left: 3px solid rgba(var(--hue), 0.55); }
-.area-view .dash-title { color: rgb(var(--hue)); }
-:root[data-theme="light"] .area-view .area-title h1, :root[data-theme="light"] .area-view .dash-title { color: inherit; }
+.area-view .area-section { border-left: 3px solid rgba(var(--hue), 0.55); margin-top: 12px; }
+.area-view .area-section .h3::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; background: rgb(var(--hue)); vertical-align: 1px; }
+:root[data-theme="light"] .area-view .area-title h1 { color: inherit; }
 :root[data-theme="light"] .area-view .area-badge { filter: brightness(0.75); }
+
+/* Today's ring says what it counts (11 Dec). */
+.hero-progress {
+  display: grid;
+  justify-items: center;
+  gap: 0;
+}
+.hero-progress-caption {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: -8px;
+  white-space: nowrap;
+}
+
+/* Each area keeps its own colour wherever it appears: chips, tags on items, area pages (11 Dec). */
+[data-area="sutherland"] { --hue: 96, 165, 250; }
+[data-area="srtsu"] { --hue: 244, 114, 182; }
+[data-area="revivo"] { --hue: 163, 230, 53; }
+[data-area="avagama"] { --hue: 251, 191, 36; }
+[data-area="fitness"] { --hue: 52, 211, 153; }
+[data-area="personal"] { --hue: 167, 139, 250; }
+.area-chip[data-area]::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; background: rgb(var(--hue)); vertical-align: 1px; }
+.area-chip[data-area].on { background: rgba(var(--hue), 0.16); border-color: rgba(var(--hue), 0.6); color: rgb(var(--hue)); }
+.area-tag { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 18px; color: rgb(var(--hue)); background: rgba(var(--hue), 0.12); border: 1px solid rgba(var(--hue), 0.35); white-space: nowrap; }
+:root[data-theme="light"] .area-tag, :root[data-theme="light"] .area-chip[data-area].on { filter: brightness(0.7); }

@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
+import { AreaTag } from "./AreaTag";
 import type { AppState, Plan, PlanBlock, Task } from "../../shared/types";
 import { api, ApiError } from "../api";
 import { calTag } from "../calTag";
@@ -574,7 +575,7 @@ function Meetings({
   state,
   actions,
   date,
-  meetings,
+  meetings: all,
   label,
 }: {
   state: AppState;
@@ -583,6 +584,8 @@ function Meetings({
   meetings: AppState["meetings"];
   label: string;
 }) {
+  const focus = useAreaFilter();
+  const meetings = all.filter((m) => focus.show([`meeting:${m.id}`]));
   const [adding, setAdding] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const [form, setForm] = useState({ title: "", start: "", end: "" });
@@ -614,7 +617,7 @@ function Meetings({
         {meetings.map((m) => (
           <li key={m.id} className="row between center-y">
             <span>
-              <strong>{fmtRange(m.start, m.end)}</strong> · {m.title}
+              <strong>{fmtRange(m.start, m.end)}</strong> · {m.title} <AreaTag ids={[`meeting:${m.id}`]} map={state.itemAreas} />
               {m.source === "calendar" && <span className="tag subtle cal-tag">{calTag(m)}</span>}
             </span>
             {m.source !== "calendar" && <span className="row gap">
@@ -643,7 +646,8 @@ function Meetings({
 
 function Completed({ state, plan, onToggle, actions }: { state: AppState; plan: Plan | null; onToggle: (t: Task, d: boolean) => void; actions: AppActions }) {
   const inPlan = new Set(plan?.blocks.map((b) => b.taskId).filter(Boolean));
-  const done = state.tasks.filter((t) => t.status === "done" && (inPlan.has(t.id) || (t.completedAt && isToday(t.completedAt, state.timezone, state.today))));
+  const focus = useAreaFilter();
+  const done = state.tasks.filter((t) => t.status === "done" && (inPlan.has(t.id) || (t.completedAt && isToday(t.completedAt, state.timezone, state.today))) && focus.show([`task:${t.id}`]));
   if (!done.length) return null;
   return (
     <div className="card completed">
@@ -758,12 +762,12 @@ function NewDayReview({ state, actions }: { state: AppState; actions: AppActions
   );
 }
 
-/** Focus Today on one area. Shown once you've put something in an area; "All" is the default. Meetings aren't sorted by area, so they always show. */
+/** Focus Today on one area. Shown once you've put something in an area; "All" is the default. Everything on the page follows it: counts, Next up, tasks, meetings, reminders, owed to you. */
 function AreaChips({ state }: { state: AppState }) {
   const focus = useAreaFilter();
   if (!Object.keys(state.itemAreas ?? {}).length) return null;
   const chip = (id: string | null, label: string) => (
-    <button key={id ?? "all"} className={`area-chip ${focus.area === id ? "on" : ""}`} aria-pressed={focus.area === id} onClick={() => setAreaFilter(id)}>
+    <button key={id ?? "all"} className={`area-chip ${focus.area === id ? "on" : ""}`} data-area={id && id !== "none" ? id : undefined} aria-pressed={focus.area === id} onClick={() => setAreaFilter(id)}>
       {label}
     </button>
   );
@@ -772,7 +776,7 @@ function AreaChips({ state }: { state: AppState }) {
       {chip(null, "All areas")}
       {AREAS.map((a) => chip(a.id, a.short))}
       {chip("none", "No area yet")}
-      {focus.area && <span className="muted tiny area-chips-note">Showing {focus.area === "none" ? "items with no area" : AREAS.find((a) => a.id === focus.area)?.name}. Meetings always show.</span>}
+      {focus.area && <span className="muted tiny area-chips-note">Showing {focus.area === "none" ? "items with no area" : AREAS.find((a) => a.id === focus.area)?.name} only.</span>}
     </div>
   );
 }
