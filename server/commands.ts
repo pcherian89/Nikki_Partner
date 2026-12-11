@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AREAS, isArea, setItemArea } from "./areas.js";
+import { AREAS, isArea, setItemArea, setMeetingArea } from "./areas.js";
 import type { ProjectStatus, Receipt, Task, TaskPriority } from "../shared/types.js";
 import { createTask, currentPlan, DB, getSetting, getTask, listTasks, newId, setSetting, updateTask } from "./db.js";
 import { UserFacingError } from "./errors.js";
@@ -283,11 +283,14 @@ export function runAction(db: DB, a: ActionRequest, ctx: CommandCtx): Receipt {
   if (a.type.endsWith("_project") || a.type.endsWith("_milestone") || a.type === "link_task") return runProjectAction(db, a);
   if (a.type === "set_area") {
     // "Put that under Revivo": a task (by task_id) or a reminder (by reminder_id). "" = no area.
-    const id = a.task_id ? `task:${a.task_id}` : a.reminder_id ? `reminder:${a.reminder_id}` : "";
-    const row = a.task_id ? getTask(db, a.task_id) : a.reminder_id ? (db.prepare("SELECT title FROM reminders WHERE id = ?").get(a.reminder_id) as { title: string } | undefined) : undefined;
+    const id = a.task_id ? `task:${a.task_id}` : a.reminder_id ? `reminder:${a.reminder_id}` : a.meeting_id ? `meeting:${a.meeting_id}` : "";
+    const row = a.task_id ? getTask(db, a.task_id) : a.reminder_id ? (db.prepare("SELECT title FROM reminders WHERE id = ?").get(a.reminder_id) as { title: string } | undefined) : a.meeting_id ? (db.prepare("SELECT title, date, source FROM meetings WHERE id = ? AND deleted = 0").get(a.meeting_id) as { title: string; date: string; source: string } | undefined) : undefined;
     if (!id || !row) return { ok: false, text: "I couldn't find that item." };
     const area = isArea(a.area) ? a.area : null;
     setItemArea(db, id, area);
+    // A linked calendar's meeting gets a new id on each read, so its area is also kept by day and title.
+    const mrow = row as { title: string; date?: string; source?: string };
+    if (a.meeting_id && mrow.date && mrow.source === "calendar") setMeetingArea(db, mrow.date, mrow.title, area);
     return { ok: true, text: area ? `Put “${clip(row.title)}” under ${areaName(area)}.` : `“${clip(row.title)}” has no area now.` };
   }
   if (a.type === "update_meeting" || a.type === "cancel_meeting") return runMeetingAction(db, a, ctx.tz);

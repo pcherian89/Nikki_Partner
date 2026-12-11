@@ -59,13 +59,13 @@ const receiptText = (msg: any) => JSON.stringify(msg.meta);
 
 test("'every Mon, Wed and Fri, fitness class at 5': all sessions saved under Fitness, each with a reminder, and the receipt lists them from the records", async () => {
   // Wednesday 21 Oct 2026, 09:00 London. Sessions today (Wed), Fri 23, Mon 26, Wed 28.
-  const s = (date: string) => ({ date, title: "Fitness class – Jahnvi Ma'am", start: "17:00", end: "18:00", area: "" });
+  const s = (date: string) => ({ date, title: "Fitness class – Jahnvi Ma'am", start: "17:00", end: "18:00", area: "fitness" });
   fakeReply({ message: "Added.", meetings: [s("2026-10-21"), s("2026-10-23"), s("2026-10-26"), s("2026-10-28")] });
   await chat("Every Monday Wednesday and Friday take fitness class for Jahnvi Ma'am at 5 pm");
   const ms = db().prepare("SELECT id, date FROM meetings WHERE title LIKE 'Fitness class%' ORDER BY date").all() as { id: string; date: string }[];
   assert.equal(ms.length, 4);
   const st = await state();
-  for (const m of ms) assert.equal(st.itemAreas[`meeting:${m.id}`], "fitness", `session ${m.date} under Fitness (named in the message)`);
+  for (const m of ms) assert.equal(st.itemAreas[`meeting:${m.id}`], "fitness", `session ${m.date} under Coaching`);
   // A reminder 30 minutes before each session within the next two days: today and Friday.
   const rems = db().prepare("SELECT title, remind_at FROM reminders WHERE source = 'nikki' AND status = 'pending' ORDER BY remind_at").all() as { title: string; remind_at: string }[];
   assert.deepEqual(rems.map((r) => r.remind_at), ["2026-10-21T15:30:00.000Z", "2026-10-23T15:30:00.000Z"]);
@@ -109,7 +109,20 @@ test("calendar meetings get a reminder too; a reminder you removed is not put ba
   await chat("board call ends 3:30");
   assert.equal((db().prepare("SELECT end FROM meetings WHERE id = 'g2'").get() as { end: string }).end, "15:00");
   assert.match(receiptText(await recall()), /linked calendar, so change it there/);
+  // "I have a fitness class" is one you attend: no word match files it under Coaching.
+  fakeReply({ message: "Added.", meetings: [{ date: "2026-10-22", title: "Fitness class", start: "07:00", end: "08:00", area: "" }] });
+  await chat("I have a fitness class tomorrow at 7");
+  const fc = db().prepare("SELECT id FROM meetings WHERE title = 'Fitness class'").get() as { id: string };
+  assert.equal((await state()).itemAreas[`meeting:${fc.id}`], undefined);
   // A meeting already under way, or starting within 30 minutes, gets no late reminder.
   db().prepare("INSERT INTO meetings (id, date, title, start, end, created_at, deleted, source) VALUES ('n1', '2026-10-21', 'Quick sync', '09:15', '09:45', '2026-10-21T08:00:00Z', 0, 'manual')").run();
   assert.equal(syncScheduleReminders(db(), TZ), 0);
+});
+
+test("'put the Jahnvi classes under Coaching' files saved meetings, one action each", async () => {
+  db().prepare("INSERT INTO meetings (id, date, title, start, end, created_at, deleted, source) VALUES ('c1', '2026-10-23', 'Class with Jahnvi', '17:00', '17:45', '2026-10-21T08:00:00Z', 0, 'manual')").run();
+  fakeReply({ message: "On it.", actions: [act("set_area", { meeting_id: "c1", area: "fitness" })] });
+  await chat("put the Jahnvi classes under Coaching");
+  assert.equal((await state()).itemAreas["meeting:c1"], "fitness");
+  assert.match(receiptText(await recall()), /under Coaching/);
 });
