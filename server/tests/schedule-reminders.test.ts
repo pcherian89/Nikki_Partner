@@ -75,6 +75,10 @@ test("'every Mon, Wed and Fri, fitness class at 5': all sessions saved under Fit
   // The Home button for Fitness counts this week's sessions.
   const { areaSummaries } = await import("../areas.js");
   assert.equal(areaSummaries(db(), TZ, "2026-10-21", []).areas.find((a) => a.id === "fitness")!.meetingsWeek, 3);
+  assert.equal(areaSummaries(db(), TZ, "2026-10-21", []).areas.find((a) => a.id === "fitness")!.remindersWeek, 0, "a meeting's heads-up isn't counted twice");
+  fakeReply({ message: "On it.", actions: [act("create_reminder", { title: "Buy resistance bands", date: "2026-10-22", time: "10:00", area: "fitness" })] });
+  await chat("remind me tomorrow at 10 to buy resistance bands for coaching");
+  assert.equal(areaSummaries(db(), TZ, "2026-10-21", []).areas.find((a) => a.id === "fitness")!.remindersWeek, 1, "a reminder of its own counts");
 
   // "Class ends at 5:45": every session changes, and today's reminder stays at 4:30.
   fakeReply({ message: "On it.", actions: ms.map((m) => act("update_meeting", { meeting_id: m.id, to: "17:45" })) });
@@ -82,7 +86,7 @@ test("'every Mon, Wed and Fri, fitness class at 5': all sessions saved under Fit
   const ends = db().prepare("SELECT DISTINCT end FROM meetings WHERE title LIKE 'Fitness class%'").all() as { end: string }[];
   assert.deepEqual(ends.map((e) => e.end), ["17:45"]);
   assert.match(receiptText(await recall()), /is now 5:00 PM–5:45 PM/);
-  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM reminders WHERE source = 'nikki' AND status = 'pending'").get() as { n: number }).n, 2);
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM reminders WHERE source = 'nikki' AND status = 'pending' AND title LIKE 'Fitness class%'").get() as { n: number }).n, 2);
 
   // Moving Friday's session to 6 PM moves its reminder; cancelling Monday's leaves nothing behind.
   fakeReply({ message: "On it.", actions: [act("update_meeting", { meeting_id: ms[1].id, from: "18:00", to: "18:45" })] });
