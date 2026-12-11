@@ -378,8 +378,8 @@ googleRouter.delete("/api/email-preferences/:id", h((req, res) => {
 
 googleRouter.get("/api/google/email/search", h(async (req, res) => {
   personalOnly(req);
-  const q = parse(z.object({ q: z.string().max(400).optional(), accountId: z.string().max(60).optional(), limit: z.coerce.number().int().min(1).max(50).optional(), fresh: z.string().optional() }), req.query);
-  res.json(await searchEmail(db(), { query: q.q ?? "in:inbox", accountId: q.accountId, limit: q.limit ?? 20, fresh: q.fresh === "1" }));
+  const q = parse(z.object({ q: z.string().max(400).optional(), accountId: z.string().max(60).optional(), limit: z.coerce.number().int().min(1).max(50).optional(), fresh: z.string().optional(), newest: z.string().optional() }), req.query);
+  res.json(await searchEmail(db(), { query: q.q ?? "in:inbox", accountId: q.accountId, limit: q.limit ?? 20, fresh: q.fresh === "1", newestFirst: q.newest === "1" }));
 }));
 
 googleRouter.get("/api/google/email/:accountId/threads/:threadId", h(async (req, res) => {

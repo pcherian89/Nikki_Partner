@@ -13,13 +13,17 @@ import type { AppState } from "../../shared/types";
 
 type Any = any;
 
-const QUICK: [string, string][] = [
-  ["Inbox", "in:inbox"],
-  ["Unread", "in:inbox is:unread"],
-  ["Important", "is:important"],
-  ["Today", "newer_than:1d"],
-  ["Sent", "in:sent"],
+/**
+ * Quick lists, newest first. Gmail sorts searches by relevance, not date, so each list has a time window and Nikki
+ * sorts it by time (11 Dec: "Inbox doesn't show the recent ones"). Anything older: search.
+ */
+const QUICK: [string, string, string][] = [
+  ["Inbox", "in:inbox newer_than:1d", "last 24 hours"],
+  ["Unread", "in:inbox is:unread newer_than:7d", "last 7 days"],
+  ["Important", "is:important newer_than:7d", "last 7 days"],
+  ["Sent", "in:sent newer_than:7d", "last 7 days"],
 ];
+const quickWindow = (q: string) => QUICK.find(([, x]) => x === q)?.[2];
 
 let pending: { accountId: string; threadId: string } | null = null;
 let pendingTab: "mail" | "drafts" | "senders" = "mail";
@@ -47,7 +51,7 @@ export function EmailView({ state, actions }: { state: AppState; actions: AppAct
   const tz = state.timezone;
   const [tab, setTab] = useState<"mail" | "drafts" | "senders">(pendingTab);
   const [draftCount, setDraftCount] = useState(0);
-  const [query, setQuery] = useState("in:inbox");
+  const [query, setQuery] = useState(QUICK[0][1]);
   const [text, setText] = useState("");
   const [res, setRes] = useState<Any | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -79,7 +83,7 @@ export function EmailView({ state, actions }: { state: AppState; actions: AppAct
       setErr(null);
       setApproval(null);
       try {
-        setRes(await api<Any>("GET", `/api/google/email/search?accountId=${encodeURIComponent(accountId)}&q=${encodeURIComponent(q)}&limit=25${fresh ? "&fresh=1" : ""}`));
+        setRes(await api<Any>("GET", `/api/google/email/search?accountId=${encodeURIComponent(accountId)}&q=${encodeURIComponent(q)}&limit=50&newest=1${fresh ? "&fresh=1" : ""}`));
       } catch (e) {
         if (e instanceof ApiError && e.data?.approval) setApproval(e.data.approval);
         else setErr((e as Error).message);
@@ -95,7 +99,7 @@ export function EmailView({ state, actions }: { state: AppState; actions: AppAct
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    const q = text.trim() || "in:inbox";
+    const q = text.trim() || QUICK[0][1];
     setQuery(q);
     search(q);
   };
@@ -159,7 +163,7 @@ export function EmailView({ state, actions }: { state: AppState; actions: AppAct
           {res && (
             <>
               <p className="small muted source-line">
-                {res.threads.length ? `${res.threads.length}${res.more ? "+" : ""} conversations` : "No conversations"} · from Gmail {fmtAgo(res.fetchedAt)} · {res.account.email} ·{" "}
+                {res.threads.length ? `${res.threads.length}${res.more ? "+" : ""} conversations, newest first${quickWindow(res.query) ? ` · ${quickWindow(res.query)}` : ""}` : "No conversations"} · from Gmail {fmtAgo(res.fetchedAt)} · {res.account.email} ·{" "}
                 <button className="link" onClick={() => search(query, true)} disabled={loading}>refresh</button> ·{" "}
                 <a className="link" href={res.gmailSearchUrl} target="_blank" rel="noreferrer">open this search in Gmail</a>
               </p>

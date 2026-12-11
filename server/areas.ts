@@ -105,6 +105,10 @@ export interface AreaSummary {
   reminders: number;
   owed: number;
   emails: number;
+  /** Meetings in this area over the next 7 days (counted on the Home button). */
+  meetingsWeek: number;
+  /** Reminders of their own (not a task's, not a meeting's heads-up) due in the next 7 days, or already due (counted on the Home button). */
+  remindersWeek: number;
   line: string;
   alert: boolean;
 }
@@ -149,6 +153,13 @@ function gather(db: DB, tz: string, today: string) {
 /** The six areas with their open counts, and how many items have no area yet. `emails` are Home's email decisions. */
 export function areaSummaries(db: DB, tz: string, today: string, emails: { area?: string | null }[]): { areas: AreaSummary[]; none: number } {
   const g = gather(db, tz, today);
+  // A meeting's 30-minute heads-up counts with its meeting, not again as a reminder.
+  let meetingRem = new Set<string>();
+  try {
+    meetingRem = new Set(Object.values(JSON.parse(getSetting(db, "schedule_reminders") ?? "{}") as Record<string, string>));
+  } catch {
+    /* none */
+  }
   const areas = AREAS.map((a) => {
     const tasks = g.tasks.filter((x) => x.area === a.id);
     const dueToday = tasks.filter((x) => !!x.t.deadline && x.t.deadline <= today).length;
@@ -157,7 +168,7 @@ export function areaSummaries(db: DB, tz: string, today: string, emails: { area?
     const mail = emails.filter((e) => e.area === a.id).length;
     const meetings = g.meetings.filter((x) => x.area === a.id).length;
     const parts = [tasks.length ? plural(tasks.length, "task") : "", meetings ? plural(meetings, "meeting") : "", reminders ? plural(reminders, "reminder") : "", owed ? `${owed} owed to you` : "", mail ? plural(mail, "email") : ""].filter(Boolean);
-    return { id: a.id, name: a.name, short: a.short, tasks: tasks.length, dueToday, reminders, owed, emails: mail, line: parts.join(" · ") || "All clear", alert: dueToday > 0 };
+    return { id: a.id, name: a.name, short: a.short, tasks: tasks.length, dueToday, reminders, owed, emails: mail, remindersWeek: g.rems.filter((x) => x.area === a.id && !x.r.task_id && !meetingRem.has(x.r.id) && localDate(x.r.remind_at, tz) <= addDays(today, 6)).length, meetingsWeek: g.meetings.filter((x) => x.area === a.id && x.m.date <= addDays(today, 6)).length, line: parts.join(" · ") || "All clear", alert: dueToday > 0 };
   });
   const none = g.tasks.filter((x) => !x.area).length + g.owed.filter((x) => !x.area).length + emails.filter((e) => !e.area).length;
   return { areas, none };
