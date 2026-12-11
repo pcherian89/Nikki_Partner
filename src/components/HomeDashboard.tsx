@@ -31,7 +31,7 @@ type Item = {
   sender?: string | null;
   dates?: { planned?: string | null; deadline?: string | null; due?: string | null; at?: string | null; time?: string | null; direction?: "mine" | "theirs" };
 };
-type AreaSum = { id: string; name: string; short: string; tasks: number; dueToday: number; reminders: number; owed: number; emails: number; line: string; alert: boolean };
+type AreaSum = { id: string; name: string; short: string; tasks: number; dueToday: number; reminders: number; owed: number; emails: number; meetingsWeek?: number; line: string; alert: boolean };
 type Tile = { count: number; line: string; alert: boolean };
 type Dashboard = { summary: string; next: Item | null; tiles: { tasks: Tile; schedule: Tile; reminders: Tile; commitments: Tile }; attention: Item[]; areas: AreaSum[]; noArea: number; done?: { kind: "task" | "reminder" | "commitment"; title: string; at: string }[]; more: number; moreToday: number; focus: Item[]; briefing: string; plannedOnToday: number; unsorted: number; notes: string[]; gmail: number };
 
@@ -358,7 +358,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
               <button key={a.id} data-area={a.id} className={`world-chip ${a.alert ? "alert" : ""}`} onClick={() => setAreaView(a.id)} aria-label={`${a.name}: ${a.line}`}>
                 <AreaIcon id={a.id} size={18} />
                 <span>{a.short}</span>
-                {a.tasks + a.emails + a.owed > 0 && <em>{a.tasks + a.emails + a.owed}</em>}
+                {a.tasks + a.emails + a.owed + (a.meetingsWeek ?? 0) > 0 && <em>{a.tasks + a.emails + a.owed + (a.meetingsWeek ?? 0)}</em>}
               </button>
             ))}
           </nav>

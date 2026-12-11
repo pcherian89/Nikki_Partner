@@ -70,6 +70,7 @@ import {
 import { dayHistory } from "./history.js";
 import { ackPush, deliverByPush, sendTest, subscribe as pushSubscribe, unsubscribe as pushUnsubscribe, vapidPublicKey } from "./push.js";
 import { cancelReminder, completeReminder, createReminder, editReminder, snoozeReminder, tickReminders } from "./reminders.js";
+import { syncScheduleReminders } from "./scheduleReminders.js";
 import { ActionRequest, runAction, setTaskFields, undoAction } from "./commands.js";
 import { linkTask, setMilestoneStatus, setProjectStatus } from "./projects.js";
 import { addMemory, removeMemory, updateMemory } from "./memory.js";
@@ -1052,7 +1053,9 @@ if (isMain) {
     for (const ws of ["personal", "demo"] as const) {
       const db = getDb(ws);
       try {
-        await tickReminders(db, resolveTimezone(getProfile(db), getSetting(db, "last_timezone") ?? undefined), ws === "personal" ? deliverByPush(db) : undefined);
+        const tzNow = resolveTimezone(getProfile(db), getSetting(db, "last_timezone") ?? undefined);
+        syncScheduleReminders(db, tzNow);
+        await tickReminders(db, tzNow, ws === "personal" ? deliverByPush(db) : undefined);
       } catch (e) {
         console.warn(`[reminders] ${(e as Error).message}`);
       }

@@ -74,8 +74,9 @@ export const RESPONSE_JSON_SCHEMA = {
         additionalProperties: false,
         required: ["type", "task_id", "minutes", "from", "to", "date", "time", "priority", "flag"],
         properties: {
-          type: { type: "string", enum: ["start", "pause", "finish", "report_time", "set_priority", "set_optional", "set_deadline", "move_day", "reopen", "create_reminder", "edit_reminder", "complete_reminder", "cancel_reminder", "snooze_reminder", "home_clear", "set_area", "pause_project", "resume_project", "complete_project", "archive_project", "complete_milestone", "reopen_milestone", "link_task"] },
+          type: { type: "string", enum: ["start", "pause", "finish", "report_time", "set_priority", "set_optional", "set_deadline", "move_day", "reopen", "create_reminder", "edit_reminder", "complete_reminder", "cancel_reminder", "snooze_reminder", "home_clear", "set_area", "update_meeting", "cancel_meeting", "pause_project", "resume_project", "complete_project", "archive_project", "complete_milestone", "reopen_milestone", "link_task"] },
           task_id: str,
+          meeting_id: str,
           project_id: str,
           milestone_id: str,
           area: AREA,

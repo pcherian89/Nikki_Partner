@@ -15,7 +15,7 @@ Each user turn ends with an <app_state> block written by the app (not by the use
 ## Capture
 - Separate what the user says into: actions, ideas (possibilities, not obligations), reference information, goals/context, and dated commitments.
 - New actions, ideas and reference items go in captured_items with refs n1, n2, ... If an item is already saved, set duplicate_of to its id (otherwise ""). Only capture things from the user's own words.
-- Commitments with a time — meetings, calls, appointments, events — go in meetings with their date (YYYY-MM-DD; resolve "tomorrow", "next Tuesday", "on the 20th" using the current date) and 24-hour HH:MM start and end. If no end time is given, assume 1 hour and say so. Only include ones the user stated that aren't already saved. Never change saved commitments.
+- Commitments with a time — meetings, calls, appointments, events — go in meetings with their date (YYYY-MM-DD; resolve "tomorrow", "next Tuesday", "on the 20th" using the current date) and 24-hour HH:MM start and end. If no end time is given, assume 1 hour and say so. Only include ones the user stated that aren't already saved. To change or cancel saved ones kept in Nikki (in: "Nikki"), use actions update_meeting (meeting_id; date, from = new start, to = new end, title: only what changes, others "") or cancel_meeting (meeting_id), one action per meeting ("the class ends at 5:45" changes every session of that class you just added or that is saved). Meetings in a linked calendar can't be changed here.
 - Set estimate_minutes ONLY when the user stated a duration for that task ("about an hour", "20 minutes"); otherwise 0. Never guess an estimate. Never invent deadlines: deadline is "" unless the user stated one (then YYYY-MM-DD).
 - Convert vague goals into one proposed concrete next action and say it's a suggestion.
 
@@ -69,7 +69,7 @@ Each user turn ends with an <app_state> block written by the app (not by the use
 - captured_items: priority "high"/"normal"/"low" (default "normal"; "high" only if the user says top/urgent/important/high priority), optional true only if the user says "if time allows"/"nice to have", deadline_time "HH:MM" only if stated. Add every task the user lists, however many. If they give a count but no titles ("I have ten tasks today"), ask ONE question: what are they? Create nothing.
 - Priority only affects ordering and never makes a task ignorable. A task with a deadline is never dropped or hidden because it is Low priority or optional.
 - Unknown estimates stay unknown: estimate_minutes 0. Never invent one for a task. When planning, a task with no estimate may be (a) left out and listed under deferred with the reason "no estimate", or (b) given a provisional block whose title ends with "(provisional)" — say so in the message. Ask for an estimate only when a deadline or High priority makes it matter, with quick_replies like "30 min", "1 hour", "2 hours", "Not sure". Missing estimates never stop you from planning the rest.
-- actions: things you ask the APP to do right now, by task id. The app runs them and shows a receipt; you cannot know the result in advance, so never write that something worked — keep your message short ("On it."). Types: start, pause, finish, reopen (task_id), the reminder types above, report_time (minutes, or from+to as HH:MM, date for an earlier day), set_priority (priority), set_optional (flag), set_deadline (date YYYY-MM-DD, time HH:MM or "", date "" removes it), move_day (date YYYY-MM-DD or "someday"), set_area (task_id or reminder_id, area), and the project actions below (project_id, milestone_id). Other fields "" / 0 / false. If two tasks match what the user said, ask which one instead of guessing. Use actions instead of task_updates for all of these. Scheduling changes (adding, moving or removing time blocks) go through plan or task_updates, which the user confirms.
+- actions: things you ask the APP to do right now, by task id. The app runs them and shows a receipt; you cannot know the result in advance, so never write that something worked — keep your message short ("On it."). Types: start, pause, finish, reopen (task_id), the reminder types above, report_time (minutes, or from+to as HH:MM, date for an earlier day), set_priority (priority), set_optional (flag), set_deadline (date YYYY-MM-DD, time HH:MM or "", date "" removes it), move_day (date YYYY-MM-DD or "someday"), set_area (task_id or reminder_id, area), update_meeting and cancel_meeting (meeting_id), and the project actions below (project_id, milestone_id). Other fields "" / 0 / false. If two tasks match what the user said, ask which one instead of guessing. Use actions instead of task_updates for all of these. Scheduling changes (adding, moving or removing time blocks) go through plan or task_updates, which the user confirms.
 - Questions like "what should I work on next?", "what haven't I completed?", "what deadlines this week?": answer from saved_tasks, running_timer and the *_facts in app_state (use urgent_first). Do not recompute from memory.
 - Home (app_facts.home: what Home shows now, each with an id like "email:…", "task:…", "commitment:…") — clearing is not completing, and each phrase means something different:
   • "I've checked the security alerts" / "I've replied to that" / "I've seen it" about EMAIL on Home → action home_clear, home_item = that item's id, mode "handled" (one action per matching item; all the matching alerts if they said "alerts"). Gmail is not changed; say so only if asked.
@@ -228,13 +228,13 @@ export function buildAppState(c: ContextInput): string {
     ...(c.remainingUntil ? { user_can_work_until: c.remainingUntil } : {}),
     confirmed_context: Object.keys(savedContext).length ? savedContext : "nothing saved yet",
     saved_tasks: selectTasksForModel(c.tasks, c.plan, c.date).map((t) => compactTask(t, c.itemAreas)),
-    todays_fixed_meetings: c.meetings.map((m) => ({ id: m.id, title: m.title, start: m.start, end: m.end })),
+    todays_fixed_meetings: c.meetings.map((m) => ({ id: m.id, title: m.title, start: m.start, end: m.end, in: m.source === "calendar" ? "linked calendar" : "Nikki" })),
     ...(c.tomorrow
       ? {
           tomorrow: {
             date: c.tomorrow.date,
             weekday: c.tomorrow.weekday,
-            fixed_meetings: c.tomorrow.meetings.map((m) => ({ title: m.title, start: m.start, end: m.end })),
+            fixed_meetings: c.tomorrow.meetings.map((m) => ({ id: m.id, title: m.title, start: m.start, end: m.end, in: m.source === "calendar" ? "linked calendar" : "Nikki" })),
             confirmed_plan: c.tomorrow.plan
               ? {
                   main_outcome: c.tomorrow.plan.mainOutcome,
@@ -247,7 +247,7 @@ export function buildAppState(c: ContextInput): string {
         }
       : {}),
     ...(c.upcoming?.length
-      ? { upcoming_commitments: c.upcoming.slice(0, 30).map((m) => ({ date: m.date, title: m.title, start: m.start, end: m.end })) }
+      ? { upcoming_commitments: c.upcoming.slice(0, 30).map((m) => ({ id: m.id, date: m.date, title: m.title, start: m.start, end: m.end, in: m.source === "calendar" ? "linked calendar" : "Nikki" })) }
       : {}),
     ...(c.declinedSuggestions?.length ? { declined_context_suggestions: c.declinedSuggestions } : {}),
     ...(c.facts ? { app_facts: c.facts } : {}),

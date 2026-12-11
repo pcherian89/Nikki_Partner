@@ -1,3 +1,4 @@
+import { syncScheduleReminders } from "./scheduleReminders.js";
 import { AREAS, areaInWords, isArea, type AreaId } from "../shared/areas.js";
 import { effectiveItemAreas, meetingArea, setItemArea } from "./areas.js";
 
@@ -38,6 +39,7 @@ import {
   lastWrapUpBefore,
   wrapUpFor,
   listMeetingsBetween,
+  getSetting,
 } from "./db.js";
 import { estimationInsight } from "./learning.js";
 import { declinedForModel, filterSuggestions } from "./contextMemory.js";
@@ -272,7 +274,7 @@ export function resolveResponse(
     }
     const mid = newId("m");
     newMeetings.push({ id: mid, date, title: m.title, start: m.start, end: m.end });
-    const ma = isArea(m.area) ? m.area : areaInWords(m.title) ?? (resp.meetings.length === 1 && !resp.captured_items.length ? areaInWords(ctx.userText) : null);
+    const ma = isArea(m.area) ? m.area : areaInWords(m.title) ?? (!resp.captured_items.length ? areaInWords(ctx.userText) : null);
     if (ma) newTaskAreas.set(`meeting:${mid}`, ma);
   }
 
@@ -906,8 +908,10 @@ function persistTurn(
       const area = resolved.newTaskAreas.get(`meeting:${m.id}`);
       if (area) setItemArea(db, `meeting:${m.id}`, area);
     }
+    if (resolved.newMeetings.length) syncScheduleReminders(db, a.tz);
     // The app runs the requested actions itself; the receipts, not the model's wording, are the record.
     const receipts = runActions(db, resolved.actions, { tz: a.tz, viewer: a.viewer });
+    if (resolved.newMeetings.length) receipts.unshift({ ok: true, text: meetingsReceipt(db, resolved.newMeetings, resolved.newTaskAreas) });
     const createdUndo = recordCreated(db, resolved.newTasks.map((t) => t.id));
     if (createdUndo) {
       receipts.unshift({
@@ -1011,4 +1015,37 @@ async function draftEditMessage(db: DB, input: { text: string; kind: ChatMessage
   }
   addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
   return addMessage(db, { role: "assistant", text, meta: { kind: input.kind, understood: category, google } as ChatMessage["meta"] });
+}
+
+/**
+ * What was actually saved, from the records: "Added “Fitness class” on December 11, 14, 16 and 18, 5 PM–6 PM, under
+ * Fitness coaching. Nikki reminds you 30 minutes before each." Only says "under" or "reminds" when that is stored.
+ */
+function meetingsReceipt(db: DB, ms: Meeting[], areas: Map<string, AreaId>): string {
+  const day = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
+  const t12 = (t: string) => {
+    const [h, m] = t.split(":").map(Number);
+    return `${h % 12 || 12}${m ? `:${String(m).padStart(2, "0")}` : ""} ${h < 12 ? "AM" : "PM"}`;
+  };
+  const groups = new Map<string, Meeting[]>();
+  for (const m of ms) {
+    const k = `${m.title}|${m.start}|${m.end}`;
+    groups.set(k, [...(groups.get(k) ?? []), m]);
+  }
+  const map = JSON.parse(getSetting(db, "schedule_reminders") ?? "{}") as Record<string, string>;
+  const parts = [...groups.values()].map((g) => {
+    const days = g.map((m) => m.date).sort();
+    const month = (d: string) => day(d).split(" ")[0];
+    const dayList = days.every((d) => month(d) === month(days[0])) && days.length > 1
+      ? `${month(days[0])} ${days.map((d) => Number(d.slice(8))).join(", ").replace(/, (\d+)$/, " and $1")}`
+      : days.map(day).join(", ").replace(/, ([^,]+)$/, " and $1");
+    const area = areas.get(`meeting:${g[0].id}`);
+    const reminded = g.filter((m) => {
+      const rid = map[`${m.date}|${m.title.trim().toLowerCase().replace(/\s+/g, " ")}|${m.start}`];
+      return rid && (db.prepare("SELECT 1 FROM reminders WHERE id = ? AND status = 'pending'").get(rid) as unknown);
+    }).length;
+    const rem = reminded === 0 ? "" : g.length === 1 ? " Nikki will remind you 30 minutes before." : reminded === g.length ? " Nikki will remind you 30 minutes before each." : ` Nikki will remind you 30 minutes before ${reminded} of them.`;
+    return `Added “${g[0].title}” on ${dayList}, ${t12(g[0].start)}–${t12(g[0].end)}${underArea(area)}.${rem}`;
+  });
+  return parts.join(" ");
 }

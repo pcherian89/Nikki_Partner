@@ -12,7 +12,7 @@ export const isArea = (x: string | null | undefined): x is AreaId => !!x && AREA
 
 /**
  * The area your own words name: "Sutherland KT meeting" is Sutherland, "SRTSU meeting" is LiveInSports / SRTSU. Only
- * these unmistakable names count (never "fitness" or "personal", which are ordinary words), and only when exactly one
+ * these unmistakable names count (never "fitness" alone or "personal", which are ordinary words; "fitness class" is your coaching), and only when exactly one
  * area is named. This reads what you wrote; it is not a guess. An area you set with a tap always wins.
  */
 const NAMED: [AreaId, RegExp][] = [
@@ -20,6 +20,8 @@ const NAMED: [AreaId, RegExp][] = [
   ["srtsu", /\b(?:srtsu|live ?in ?sports)\b/i],
   ["revivo", /\brevivo\b/i],
   ["avagama", /\bavagama\b/i],
+  // "Fitness" alone is an ordinary word; a fitness class, session or client is your coaching.
+  ["fitness", /\bfitness (?:class|classes|session|sessions|coaching|client|clients|batch)\b/i],
 ];
 export function areaInWords(text: string | null | undefined): AreaId | null {
   if (!text) return null;

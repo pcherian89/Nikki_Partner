@@ -105,6 +105,8 @@ export interface AreaSummary {
   reminders: number;
   owed: number;
   emails: number;
+  /** Meetings in this area over the next 7 days (counted on the Home button). */
+  meetingsWeek: number;
   line: string;
   alert: boolean;
 }
@@ -157,7 +159,7 @@ export function areaSummaries(db: DB, tz: string, today: string, emails: { area?
     const mail = emails.filter((e) => e.area === a.id).length;
     const meetings = g.meetings.filter((x) => x.area === a.id).length;
     const parts = [tasks.length ? plural(tasks.length, "task") : "", meetings ? plural(meetings, "meeting") : "", reminders ? plural(reminders, "reminder") : "", owed ? `${owed} owed to you` : "", mail ? plural(mail, "email") : ""].filter(Boolean);
-    return { id: a.id, name: a.name, short: a.short, tasks: tasks.length, dueToday, reminders, owed, emails: mail, line: parts.join(" · ") || "All clear", alert: dueToday > 0 };
+    return { id: a.id, name: a.name, short: a.short, tasks: tasks.length, dueToday, reminders, owed, emails: mail, meetingsWeek: g.meetings.filter((x) => x.area === a.id && x.m.date <= addDays(today, 6)).length, line: parts.join(" · ") || "All clear", alert: dueToday > 0 };
   });
   const none = g.tasks.filter((x) => !x.area).length + g.owed.filter((x) => !x.area).length + emails.filter((e) => !e.area).length;
   return { areas, none };

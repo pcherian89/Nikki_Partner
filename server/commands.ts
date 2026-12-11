@@ -3,7 +3,9 @@ import { AREAS, isArea, setItemArea } from "./areas.js";
 import type { ProjectStatus, Receipt, Task, TaskPriority } from "../shared/types.js";
 import { createTask, currentPlan, DB, getSetting, getTask, listTasks, newId, setSetting, updateTask } from "./db.js";
 import { UserFacingError } from "./errors.js";
-import { removeTaskFromPlan, rescheduleTask } from "./planOps.js";
+import { rebuildPlanMeetings, removeTaskFromPlan, rescheduleTask } from "./planOps.js";
+import { deleteMeeting, updateMeeting } from "./db.js";
+import { syncScheduleReminders } from "./scheduleReminders.js";
 import { finishTask, reportSession, startTimer, stopTimer, type Viewer } from "./timer.js";
 import { addDays, isValidDate, isValidTime, localNow } from "./time.js";
 import { findDuplicate } from "./validate.js";
@@ -87,9 +89,11 @@ export function setTaskFields(db: DB, id: string, body: TaskFieldPatch, ctx: Com
 // ---------- chat actions ----------
 
 export const ActionRequest = z.object({
-  type: z.enum(["start", "pause", "finish", "report_time", "set_priority", "set_optional", "set_deadline", "move_day", "reopen", "create_reminder", "edit_reminder", "complete_reminder", "cancel_reminder", "snooze_reminder", "pause_project", "resume_project", "complete_project", "archive_project", "complete_milestone", "reopen_milestone", "link_task", "home_clear", "set_area"]),
+  type: z.enum(["start", "pause", "finish", "report_time", "set_priority", "set_optional", "set_deadline", "move_day", "reopen", "create_reminder", "edit_reminder", "complete_reminder", "cancel_reminder", "snooze_reminder", "pause_project", "resume_project", "complete_project", "archive_project", "complete_milestone", "reopen_milestone", "link_task", "home_clear", "set_area", "update_meeting", "cancel_meeting"]),
   task_id: z.string().optional().default(""),
   reminder_id: z.string().optional().default(""),
+  /** update_meeting / cancel_meeting: a meeting kept in Nikki. */
+  meeting_id: z.string().optional().default(""),
   project_id: z.string().optional().default(""),
   milestone_id: z.string().optional().default(""),
   title: z.string().optional().default(""),
@@ -286,6 +290,7 @@ export function runAction(db: DB, a: ActionRequest, ctx: CommandCtx): Receipt {
     setItemArea(db, id, area);
     return { ok: true, text: area ? `Put “${clip(row.title)}” under ${areaName(area)}.` : `“${clip(row.title)}” has no area now.` };
   }
+  if (a.type === "update_meeting" || a.type === "cancel_meeting") return runMeetingAction(db, a, ctx.tz);
   const task = getTask(db, a.task_id);
   if (!task) return { ok: false, text: "That task wasn't found." };
   const label = `“${clip(task.title)}”`;
@@ -402,3 +407,33 @@ export function addTasks(
 }
 
 export { rescheduleTask };
+
+/**
+ * Change or cancel a meeting kept in Nikki ("the class ends at 5:45"). Meetings read from a linked calendar are
+ * changed in that calendar, never here. The receipt says exactly what changed.
+ */
+function runMeetingAction(db: DB, a: ActionRequest, tz: string): Receipt {
+  const m = db.prepare("SELECT id, date, title, start, end, source FROM meetings WHERE id = ? AND deleted = 0").get(a.meeting_id) as { id: string; date: string; title: string; start: string; end: string; source: string } | undefined;
+  if (!m) return { ok: false, text: "I couldn't find that meeting." };
+  if (m.source === "calendar") return { ok: false, text: `“${clip(m.title)}” is in your linked calendar, so change it there.` };
+  const today = localNow(tz).date;
+  const day = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
+  const label = `“${clip(m.title)}” on ${day(m.date)}`;
+  if (a.type === "cancel_meeting") {
+    deleteMeeting(db, m.id);
+    if (m.date === today || m.date === addDays(today, 1)) rebuildPlanMeetings(db, m.date, today);
+    syncScheduleReminders(db, tz);
+    return { ok: true, text: `Cancelled ${label}.` };
+  }
+  const date = a.date && isValidDate(a.date) ? a.date : m.date;
+  const start = a.from && isValidTime(a.from) ? a.from : m.start;
+  const end = a.to && isValidTime(a.to) ? a.to : m.end;
+  const title = a.title.trim() || m.title;
+  if (date < today) return { ok: false, text: `Not changed: ${label} can't move to a past day.` };
+  if (end <= start) return { ok: false, text: `Not changed: ${label} would end before it starts.` };
+  if (date === m.date && start === m.start && end === m.end && title === m.title) return { ok: true, text: `${label} already is ${clock(start)}–${clock(end)}.` };
+  updateMeeting(db, m.id, { date, start, end, title });
+  for (const d of new Set([m.date, date])) if (d === today || d === addDays(today, 1)) rebuildPlanMeetings(db, d, today);
+  syncScheduleReminders(db, tz);
+  return { ok: true, text: `${label} is now ${date !== m.date ? `on ${day(date)}, ` : ""}${clock(start)}–${clock(end)}${title !== m.title ? `, called “${clip(title)}”` : ""}.` };
+}

@@ -1,0 +1,115 @@
+import { test, before, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nikki-sched-"));
+process.env.DATABASE_PATH = path.join(tmp, "nikki.db");
+process.env.ANTHROPIC_API_KEY = "";
+process.env.NIKKI_FAKE_NOW = "2026-10-21T08:00:00Z"; // 09:00 in London (BST)
+
+const { app } = await import("../index.js");
+const { setProvider } = await import("../provider/index.js");
+const { getDb, wipe, closeAll } = await import("../db.js");
+const { tickReminders } = await import("../reminders.js");
+const { setPushSender, deliverByPush } = await import("../push.js");
+
+const TZ = "Europe/London";
+let server: Server;
+let base = "";
+let rid = 0;
+const at = (iso: string) => (process.env.NIKKI_FAKE_NOW = iso);
+before(async () => {
+  server = app.listen(0);
+  await new Promise((r) => server.once("listening", r));
+  base = `http://localhost:${(server.address() as AddressInfo).port}`;
+});
+after(() => {
+  server.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+beforeEach(() => {
+  wipe(getDb("personal"));
+  setProvider(null);
+  at("2026-10-21T08:00:00Z");
+});
+
+async function api(method: string, url: string, body?: unknown, client = "dev-a") {
+  const res = await fetch(base + url, {
+    method,
+    headers: { "content-type": "application/json", "x-workspace": "personal", "x-timezone": TZ, "x-client-id": client },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, json: (await res.json()) as any };
+}
+const state = async () => (await api("GET", "/api/state")).json.state;
+const db = () => getDb("personal");
+const blank = { questions: [], quick_replies: [], captured_items: [], task_updates: [], actions: [], meetings: [], context_updates: [], plan: null };
+const fakeReply = (over: Record<string, unknown>) => setProvider({ name: "fake", model: "fake", generate: async () => ({ model: "fake", text: JSON.stringify({ ...blank, message: "ok", ...over }) }) });
+const chat = (text: string) => api("POST", "/api/messages", { text, kind: "chat", clientRequestId: `req-${++rid}-xxxxxxxx` });
+const cap = (title: string, area = "") => ({ ref: "n1", kind: "action", title, notes: "", estimate_minutes: 0, deadline: "", deadline_time: "", planned_date: "", priority: "normal", optional: false, project: "", area, duplicate_of: "" });
+
+const act = (type: string, over: Record<string, unknown> = {}) => ({ type, task_id: "", minutes: 0, from: "", to: "", date: "", time: "", priority: "", flag: false, ...over });
+
+const recall = async () => (await state()).messages.at(-1);
+const receiptText = (msg: any) => JSON.stringify(msg.meta);
+
+test("'every Mon, Wed and Fri, fitness class at 5': all sessions saved under Fitness, each with a reminder, and the receipt lists them from the records", async () => {
+  // Wednesday 21 Oct 2026, 09:00 London. Sessions today (Wed), Fri 23, Mon 26, Wed 28.
+  const s = (date: string) => ({ date, title: "Fitness class – Jahnvi Ma'am", start: "17:00", end: "18:00", area: "" });
+  fakeReply({ message: "Added.", meetings: [s("2026-10-21"), s("2026-10-23"), s("2026-10-26"), s("2026-10-28")] });
+  await chat("Every Monday Wednesday and Friday take fitness class for Jahnvi Ma'am at 5 pm");
+  const ms = db().prepare("SELECT id, date FROM meetings WHERE title LIKE 'Fitness class%' ORDER BY date").all() as { id: string; date: string }[];
+  assert.equal(ms.length, 4);
+  const st = await state();
+  for (const m of ms) assert.equal(st.itemAreas[`meeting:${m.id}`], "fitness", `session ${m.date} under Fitness (named in the message)`);
+  // A reminder 30 minutes before each session within the next two days: today and Friday.
+  const rems = db().prepare("SELECT title, remind_at FROM reminders WHERE source = 'nikki' AND status = 'pending' ORDER BY remind_at").all() as { title: string; remind_at: string }[];
+  assert.deepEqual(rems.map((r) => r.remind_at), ["2026-10-21T15:30:00.000Z", "2026-10-23T15:30:00.000Z"]);
+  assert.match(rems[0].title, /Fitness class – Jahnvi Ma'am at 5 PM/);
+  const msg = await recall();
+  assert.match(receiptText(msg), /Added “Fitness class – Jahnvi Ma'am” on October 21, 23, 26 and 28, 5 PM–6 PM under Fitness coaching/);
+  // The Home button for Fitness counts this week's sessions.
+  const { areaSummaries } = await import("../areas.js");
+  assert.equal(areaSummaries(db(), TZ, "2026-10-21", []).areas.find((a) => a.id === "fitness")!.meetingsWeek, 3);
+
+  // "Class ends at 5:45": every session changes, and today's reminder stays at 4:30.
+  fakeReply({ message: "On it.", actions: ms.map((m) => act("update_meeting", { meeting_id: m.id, to: "17:45" })) });
+  await chat("Class ends at 5:45");
+  const ends = db().prepare("SELECT DISTINCT end FROM meetings WHERE title LIKE 'Fitness class%'").all() as { end: string }[];
+  assert.deepEqual(ends.map((e) => e.end), ["17:45"]);
+  assert.match(receiptText(await recall()), /is now 5:00 PM–5:45 PM/);
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM reminders WHERE source = 'nikki' AND status = 'pending'").get() as { n: number }).n, 2);
+
+  // Moving Friday's session to 6 PM moves its reminder; cancelling Monday's leaves nothing behind.
+  fakeReply({ message: "On it.", actions: [act("update_meeting", { meeting_id: ms[1].id, from: "18:00", to: "18:45" })] });
+  await chat("Friday's class is at 6 instead");
+  const fri = db().prepare("SELECT remind_at FROM reminders WHERE source = 'nikki' AND status = 'pending' AND remind_at LIKE '2026-10-23%'").all() as { remind_at: string }[];
+  assert.deepEqual(fri.map((r) => r.remind_at), ["2026-10-23T16:30:00.000Z"]);
+  fakeReply({ message: "On it.", actions: [act("cancel_meeting", { meeting_id: ms[2].id })] });
+  await chat("cancel Monday's class");
+  assert.equal((db().prepare("SELECT deleted FROM meetings WHERE id = ?").get(ms[2].id) as { deleted: number }).deleted, 1);
+});
+
+test("calendar meetings get a reminder too; a reminder you removed is not put back; linked-calendar meetings can't be edited from chat", async () => {
+  const { syncScheduleReminders } = await import("../scheduleReminders.js");
+  db().prepare("INSERT INTO meetings (id, date, title, start, end, created_at, deleted, source, feed_id) VALUES ('g1', '2026-10-21', 'Board call', '14:00', '15:00', '2026-10-21T08:00:00Z', 0, 'calendar', 'google:a:primary')").run();
+  syncScheduleReminders(db(), TZ);
+  const r = db().prepare("SELECT id, title FROM reminders WHERE source = 'nikki' AND status = 'pending'").all() as { id: string; title: string }[];
+  assert.deepEqual(r.map((x) => x.title), ["Board call at 2 PM"]);
+  db().prepare("UPDATE reminders SET status = 'cancelled' WHERE id = ?").run(r[0].id);
+  // Google gives the same meeting a new id on the next read: still not put back.
+  db().prepare("UPDATE meetings SET id = 'g2' WHERE id = 'g1'").run();
+  syncScheduleReminders(db(), TZ);
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM reminders WHERE status = 'pending'").get() as { n: number }).n, 0);
+  fakeReply({ message: "On it.", actions: [act("update_meeting", { meeting_id: "g2", to: "15:30" })] });
+  await chat("board call ends 3:30");
+  assert.equal((db().prepare("SELECT end FROM meetings WHERE id = 'g2'").get() as { end: string }).end, "15:00");
+  assert.match(receiptText(await recall()), /linked calendar, so change it there/);
+  // A meeting already under way, or starting within 30 minutes, gets no late reminder.
+  db().prepare("INSERT INTO meetings (id, date, title, start, end, created_at, deleted, source) VALUES ('n1', '2026-10-21', 'Quick sync', '09:15', '09:45', '2026-10-21T08:00:00Z', 0, 'manual')").run();
+  assert.equal(syncScheduleReminders(db(), TZ), 0);
+});
