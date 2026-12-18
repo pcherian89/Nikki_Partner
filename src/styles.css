@@ -4995,3 +4995,27 @@ body.area-open .nikki-figure { display: none; }
 .plan-preview ul { margin: 6px 0 10px; padding-left: 18px; }
 .plan-file { margin: 10px 0; display: flex; flex-direction: column; gap: 6px; }
 @media (max-width: 640px) { .money-figures { grid-template-columns: 1fr 1fr; } .money-figure strong { font-size: 17px; } }
+
+/* Money on Home: numbers only, each figure with its own colour (cash blue, safe-to-spend green / amber / red, month violet). */
+.money-figure { --hue: 148, 163, 184; text-align: left; font: inherit; color: inherit;
+  background: rgba(var(--hue), 0.09); border-color: rgba(var(--hue), 0.4); }
+button.money-figure { cursor: pointer; }
+button.money-figure:hover { background: rgba(var(--hue), 0.15); }
+.money-figure .money-label { color: rgb(var(--hue)); }
+.money-figure.tone-cash { --hue: 56, 189, 248; }
+.money-figure.tone-good { --hue: 163, 230, 53; }
+.money-figure.tone-warn { --hue: 242, 198, 109; }
+.money-figure.tone-bad { --hue: 240, 138, 126; }
+.money-figure.tone-bad strong { color: rgb(var(--hue)); }
+.money-figure.tone-month { --hue: 167, 139, 250; }
+.money-figure.tone-none, .money-figure.empty { --hue: 148, 163, 184; }
+.money-figure.empty strong, .money-figure.tone-none strong { color: var(--text-2); font-size: 17px; }
+.money-in { color: rgb(74, 222, 128); }
+.money-out { color: rgb(240, 138, 126); }
+.money-glance { margin: 0; display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; justify-content: space-between; font-size: 13.5px; color: var(--text-2); }
+.money-bad { color: var(--danger); font-weight: 700; }
+.money-needs { background: none; border: 0; padding: 4px 0; font: inherit; font-weight: 700; color: var(--accent-ink); cursor: pointer; }
+:root[data-theme="light"] .money-figure .money-label { filter: brightness(0.6); }
+:root[data-theme="light"] .money-in { color: #15803d; }
+:root[data-theme="light"] .money-out, :root[data-theme="light"] .money-figure.tone-bad strong { color: #c2410c; }
+@media (max-width: 640px) { .money-figure.tone-month { grid-column: 1 / -1; } }

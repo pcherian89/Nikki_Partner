@@ -1,75 +1,85 @@
 import { useState } from "react";
 import type { AppState, MoneyAsk } from "../../shared/types";
 import type { AppActions } from "../App";
-import { dayWord, monthWord, rupees, STATUS_WORD, typedRupees } from "../money";
+import { dayWord, monthWord, rupees, typedRupees } from "../money";
 
 /**
- * Home's Money section: where your money stands now, what's safe to spend, the next bills, this month against the plan,
- * and how each goal is doing. Every figure comes from Nikki's calculator on the server. Nikki's one most useful
- * question sits at the bottom with a way to answer it right there. Tap "Open Money" for the full page.
+ * Home's Money section: only the numbers, at a glance. Cash, what's safe to spend, this month in and out, a one-line
+ * count of how the goals are doing and how many answers Nikki needs. Bills, goals and Nikki's questions in full live on
+ * the Money page ("Open Money"). Before anything is loaded or told, it says so instead of showing ₹0, which would wrongly
+ * mean you have no money.
  */
-export function MoneySection({ state, actions, onOpen }: { state: AppState; actions: AppActions; onOpen: () => void }) {
+export function MoneySection({ state, onOpen }: { state: AppState; actions: AppActions; onOpen: () => void }) {
   const m = state.money;
-  if (!m?.active) return null;
+  if (!m || state.workspace !== "personal") return null;
   const today = state.today;
-  const ask = m.asks[0];
+  if (!m.active) {
+    return (
+      <section className="dash-card money" aria-label="Money">
+        <div className="dash-card-head">
+          <span>
+            <h2 className="dash-title">Money</h2>
+            <p className="dash-sub">Nothing yet. Load your plan file and tell Nikki your balance, and your numbers appear here.</p>
+          </span>
+          <button className="chip-link" onClick={onOpen}>Open Money</button>
+        </div>
+      </section>
+    );
+  }
   const s = m.safe;
+  const short = s ? s.shortfall > 0 : false;
+  const emiShort = s?.ifEmiDue?.shortfall ?? 0;
+  const safeTone = !s ? "none" : short ? "bad" : emiShort > 0 ? "warn" : "good";
+  const count = (k: string[]) => m.goals.filter((g) => k.includes(g.status)).length;
+  const bad = count(["off_track", "at_risk", "blocked"]);
+  const good = count(["on_track", "ahead", "achieved"]);
+  const rest = m.goals.length - bad - good;
+  const goalBits = [bad ? `${bad} at risk` : "", good ? `${good} on track` : "", rest ? `${rest} not yet started` : ""].filter(Boolean);
   return (
     <section className="dash-card money" aria-label="Money">
       <div className="dash-card-head">
-        <span>
-          <h2 className="dash-title">Money</h2>
-          <p className="dash-sub">{m.plan ? `${m.plan.name}. ` : ""}Worked out by Nikki from what you've told her; nothing here moves money.</p>
-        </span>
+        <h2 className="dash-title">Money</h2>
         <button className="chip-link" onClick={onOpen}>Open Money</button>
       </div>
 
       <div className="money-figures">
-        <div className={`money-figure ${m.cash?.stale ? "stale" : ""}`}>
+        <button type="button" className={`money-figure tone-cash ${m.cash ? "" : "empty"} ${m.cash?.stale ? "stale" : ""}`} onClick={onOpen}>
           <span className="money-label">Cash</span>
-          <strong>{m.cash ? rupees(m.cash.amount) : "Not known yet"}</strong>
-          <span className="money-note">{m.cash ? `as of ${dayWord(m.cash.asOfDate, today)}${m.cash.stale ? " · out of date" : ""}` : "Tell Nikki your balance"}</span>
-        </div>
-        <div className={`money-figure ${s && (s.shortfall > 0 || s.ifEmiDue?.shortfall) ? "warn" : ""}`}>
+          <strong>{m.cash ? rupees(m.cash.amount) : "Not told yet"}</strong>
+          <span className="money-note">{m.cash ? `as of ${dayWord(m.cash.asOfDate, today)}${m.cash.stale ? " · out of date" : ""}` : "tell Nikki your balance"}</span>
+        </button>
+        <button type="button" className={`money-figure tone-${safeTone}`} onClick={onOpen}>
           <span className="money-label">Safe to spend</span>
-          <strong>{s ? (s.shortfall > 0 ? `Short ${rupees(s.shortfall)}` : rupees(s.spendable)) : "Unknown"}</strong>
-          <span className="money-note">
-            {s ? `until ${dayWord(s.horizonEnd, today)}${s.ifEmiDue ? (s.ifEmiDue.shortfall > 0 ? ` · if the EMI is due: short ${rupees(s.ifEmiDue.shortfall)}` : "") : ""}` : "needs your balance"}
-          </span>
-        </div>
+          <strong>{s ? (short ? `Short ${rupees(s.shortfall)}` : rupees(s.spendable)) : "Not known yet"}</strong>
+          <span className="money-note">{s ? `until ${dayWord(s.horizonEnd, today)}${emiShort > 0 ? ` · short ${rupees(emiShort)} if the EMI is due` : ""}` : "needs your balance"}</span>
+        </button>
         {m.month && (
-          <div className="money-figure">
+          <button type="button" className="money-figure tone-month" onClick={onOpen}>
             <span className="money-label">{monthWord(m.month.month)}</span>
-            <strong>{rupees(m.month.income)} in · {rupees(m.month.spend)} out</strong>
-            <span className="money-note">{m.month.targetIncome !== null ? `plan: ${rupees(m.month.targetIncome)} in` : "no plan target this month"}{m.month.debtPaid ? ` · ${rupees(m.month.debtPaid)} to debts` : ""}</span>
-          </div>
+            <strong>
+              <span className="money-in">{rupees(m.month.income)} in</span> · <span className="money-out">{rupees(m.month.spend)} out</span>
+            </strong>
+            <span className="money-note">{m.month.targetIncome !== null ? `plan: ${rupees(m.month.targetIncome)} in` : "no plan target this month"}</span>
+          </button>
         )}
       </div>
 
-      {m.nextBills.length > 0 && (
-        <ul className="money-bills" aria-label="Next bills">
-          {m.nextBills.map((b, i) => (
-            <li key={i}>
-              <span>{b.title}{b.conditional ? " (unless relief holds)" : ""}</span>
-              <span>{rupees(b.amount)}</span>
-              <span className="muted">{dayWord(b.date, today)}</span>
-            </li>
-          ))}
-        </ul>
+      {(goalBits.length > 0 || m.asks.length > 0) && (
+        <p className="money-glance">
+          {goalBits.length > 0 && (
+            <span>
+              Goals: {bad > 0 && <b className="money-bad">{bad} at risk</b>}
+              {bad > 0 && goalBits.length > 1 ? " · " : ""}
+              {goalBits.filter((b) => !b.endsWith("at risk")).join(" · ")}
+            </span>
+          )}
+          {m.asks.length > 0 && (
+            <button type="button" className="money-needs" onClick={onOpen}>
+              Nikki needs {m.asks.length === 1 ? "1 answer" : `${m.asks.length} answers`} from you →
+            </button>
+          )}
+        </p>
       )}
-
-      {m.goals.length > 0 && (
-        <ul className="money-goals" aria-label="Goals">
-          {m.goals.map((g) => (
-            <li key={g.id} className={`goal s-${g.status}`} title={g.line}>
-              <span className="goal-name">{g.name}</span>
-              <span className="goal-status">{STATUS_WORD[g.status] ?? g.status}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-
-      {ask && <AskRow ask={ask} actions={actions} />}
     </section>
   );
 }

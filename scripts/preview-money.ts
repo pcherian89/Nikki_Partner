@@ -1,7 +1,8 @@
 /**
  * Local preview for the Money release screenshots. Runs Nikki with EXAMPLE data and no AI. Never run on a hosted
  * deployment. Usage: PREVIEW_SEED=/path/to/plan.json npx tsx scripts/preview-money.ts  (then open http://localhost:5199)
- * Without PREVIEW_SEED a small made-up plan is used. PREVIEW_EMPTY=1 shows Money before any balance is given.
+ * Without PREVIEW_SEED a small made-up plan is used. PREVIEW_EMPTY=1 shows Money before any balance is given;
+ * PREVIEW_NOPLAN=1 shows it before the plan file is loaded.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -42,9 +43,9 @@ const made = {
   },
 };
 const seed = process.env.PREVIEW_SEED ? JSON.parse(fs.readFileSync(process.env.PREVIEW_SEED, "utf8")) : made;
-loadPlan(db, parseSeed(seed), today);
+if (!process.env.PREVIEW_NOPLAN) loadPlan(db, parseSeed(seed), today);
 
-if (!process.env.PREVIEW_EMPTY) {
+if (!process.env.PREVIEW_EMPTY && !process.env.PREVIEW_NOPLAN) {
   // Example figures only (the brief's own illustration), never real balances.
   ledger.addSnapshot(db, { scope: "total", accountId: null, amount: 8_000_000, asOfDate: today });
   ledger.setLivingOverride(db, { amount: 1_500_000, until: "2027-01-31" });

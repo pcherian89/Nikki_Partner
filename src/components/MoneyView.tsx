@@ -69,12 +69,12 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
       <section className="card area-section" aria-label="Where you stand">
         {head("Where you stand", "Cash now, and what's free once bills, living costs and money set aside are covered")}
         <div className="money-figures">
-          <div className={`money-figure ${d.cash?.stale ? "stale" : ""}`}>
+          <div className={`money-figure tone-cash ${d.cash ? "" : "empty"} ${d.cash?.stale ? "stale" : ""}`}>
             <span className="money-label">Cash</span>
             <strong>{d.cash ? rupees(d.cash.amount) : "Not known yet"}</strong>
             <span className="money-note">{d.cash ? `as of ${dayWord(d.cash.asOfDate, today)}${d.cash.stale ? ", out of date" : ""}` : "Add your balance above"}</span>
           </div>
-          <div className="money-figure">
+          <div className={`money-figure tone-${!s ? "none" : s.shortfall > 0 ? "bad" : (s.ifEmiDue?.shortfall ?? 0) > 0 ? "warn" : "good"}`}>
             <span className="money-label">Safe to spend</span>
             <strong>{s ? (s.shortfall > 0 ? `Short ${rupees(s.shortfall)}` : rupees(s.spendable)) : "Unknown"}</strong>
             <span className="money-note">{s ? `until ${dayWord(s.horizonEnd, today)} (${s.horizonReason === "next income" ? "your next income" : "30 days; your salary date isn't known"})` : "needs your balance"}</span>
