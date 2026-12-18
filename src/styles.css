@@ -4962,3 +4962,36 @@ body.area-open .nikki-figure { display: none; }
     margin-left: 31px;
   }
 }
+
+/* Money (recovery plan): Home section and the Money page. Status words always sit beside colour, never colour alone. */
+.dash-card.money { gap: 12px; }
+.dash-card.money .dash-card-head { justify-content: space-between; }
+.money-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.money-figure { display: flex; flex-direction: column; gap: 2px; padding: 11px 13px; border-radius: 16px; border: 1px solid var(--line); background: var(--surface-2); }
+.money-figure strong { font-size: 20px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.money-figure.warn { border-color: var(--warn); }
+.money-figure.stale strong { color: var(--text-2); }
+.money-label { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-2); }
+.money-note { font-size: 12.5px; color: var(--text-2); line-height: 1.3; }
+.money-bills, .money-lines, .money-baseline { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.money-bills li, .money-lines li, .money-baseline li { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; font-size: 13.5px; align-items: baseline; font-variant-numeric: tabular-nums; }
+.money-lines li { grid-template-columns: 1fr auto; }
+.money-lines li.total { border-top: 1px solid var(--line); padding-top: 6px; font-weight: 700; }
+.money-lines li.warn { color: var(--warn); font-weight: 600; }
+.money-goals { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.money-goals .goal { display: inline-flex; gap: 6px; align-items: center; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line); font-size: 12.5px; background: var(--surface-2); }
+.goal-name { color: var(--text); }
+.goal-status { font-weight: 700; font-size: 12px; white-space: nowrap; color: var(--text-2); }
+.s-off_track .goal-status, .s-at_risk .goal-status { color: var(--warn); }
+.s-off_track, .money-goals .goal.s-off_track { border-color: var(--warn); }
+.s-on_track .goal-status, .s-ahead .goal-status, .s-achieved .goal-status { color: var(--accent-ink); }
+.money-ask { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.money-ask-q { margin: 0; font-weight: 600; font-size: 14px; }
+.money-ask input { max-width: 260px; }
+.money-ask input.narrow { max-width: 110px; }
+.money-add { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.money-add input, .money-add select { flex: 1 1 140px; min-width: 0; }
+.goal-row .goal-status { margin-left: auto; }
+.plan-preview ul { margin: 6px 0 10px; padding-left: 18px; }
+.plan-file { margin: 10px 0; display: flex; flex-direction: column; gap: 6px; }
+@media (max-width: 640px) { .money-figures { grid-template-columns: 1fr 1fr; } .money-figure strong { font-size: 17px; } }

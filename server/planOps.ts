@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { moneyState } from "./money/summary.js";
+import { syncPlanWindow } from "./money/plan.js";
 import type { AppState, TaskLinks, OverrunPreview, Plan, PlanBlock, PlanDraft, Profile, Task, Workspace } from "../shared/types.js";
 import { CONTEXT_FIELDS } from "../shared/types.js";
 import { effectiveItemAreas } from "./areas.js";
@@ -58,6 +60,8 @@ import { LIST_FIELDS, recordDecision } from "./contextMemory.js";
 import { addDays, currentInstant, fromMinutes, isValidTimeZone, isValidTime, localDateOf, localNow, toMinutes, weekdayOf } from "./time.js";
 import { freeMinutes, validatePlanDraft, WORK_KINDS, workMinutes } from "./validate.js";
 
+const EMPTY_MONEY: AppState["money"] = { active: false, plan: null, cash: null, safe: null, nextBills: [], month: null, goals: [], asks: [], moratorium: "unknown" };
+
 export function resolveTimezone(profile: Profile, headerTz: string | undefined): string {
   if (isValidTimeZone(profile.timezone)) return profile.timezone;
   if (isValidTimeZone(headerTz)) return headerTz;
@@ -68,6 +72,8 @@ export function buildState(db: DB, ws: Workspace, headerTz: string | undefined, 
   const profile = getProfile(db);
   const tz = resolveTimezone(profile, headerTz);
   const now = localNow(tz);
+  // The recovery plan's next 14 days go onto the task list once a day (no-op without a plan).
+  if (ws === "personal") syncPlanWindow(db, now.date);
   const tasks = listTasks(db);
   const plan = currentPlan(db, now.date);
   let proposal = latestPendingProposal(db);
@@ -148,6 +154,7 @@ export function buildState(db: DB, ws: Workspace, headerTz: string | undefined, 
     notifications: pushStatus(db, viewer.clientId),
     taskMeta,
     itemAreas: effectiveItemAreas(db),
+    money: ws === "personal" ? moneyState(db, now.date) : EMPTY_MONEY,
     taskLinks: taskLinks(db),
     days: computeDays(tasks, facts),
     carryovers: computeCarryovers(db, tasks, facts),

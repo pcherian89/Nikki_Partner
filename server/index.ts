@@ -81,6 +81,7 @@ import { passkeyRouter } from "./security/passkeys.js";
 import { loadInlineScriptHashes, sameOriginOnly, securityHeaders } from "./security/http.js";
 import { systemRouter } from "./system/routes.js";
 import { handlingRouter } from "./handlingRoutes.js";
+import { moneyRouter } from "./money/routes.js";
 import { bootstrapSystem } from "./system/bootstrap.js";
 import { logActivity } from "./system/activity.js";
 import { startJobRunner, stopJobRunner } from "./system/jobs.js";
@@ -120,6 +121,7 @@ app.use("/api", requireAuth);
 app.use(systemRouter);
 app.use(googleRouter);
 app.use(handlingRouter);
+app.use(moneyRouter);
 
 // ---------- helpers ----------
 

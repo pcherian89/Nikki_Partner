@@ -6,6 +6,7 @@ import { config } from "./config.js";
 import { currentInstant, isValidTimeZone, localDateOf } from "./time.js";
 import { assessTimer } from "./timerRules.js";
 import { ensureSystemColumns, SYSTEM_SCHEMA, SYSTEM_WIPE_TABLES } from "./system/schema.js";
+import { MONEY_SCHEMA, MONEY_TABLES } from "./money/schema.js";
 import type {
   TaskDraft,
   TaskStep,
@@ -228,7 +229,7 @@ CREATE TABLE IF NOT EXISTS requests (
 const dbs = new Map<Workspace, DB>();
 
 /** Bump when the stored layout changes. Existing databases are copied aside before they are migrated. */
-export const SCHEMA_VERSION = 15; // 15: home_cleared (Home dashboard, additive). 14: inbox review tables and commitments.task_id (final release, additive). 13: Drive attachments on drafts (Release 4, additive). 12: responsibilities and commitments (Release 2, additive). 11: email_triage, Save-to-Gmail and drafts columns (additive; bumped so a copy is saved before upgrading). 10: email_preferences (additive). 9: email_drafts (additive). 8: Phase 1A Google tables and account columns (additive). 7: Phase 0 system tables (server/system/schema.ts). 6: memory_items. 5: projects, milestones, tasks.project_id/milestone_id. 4: reminders, push_subscriptions, secrets. 2: work_sessions, block_outcomes. 3: priority, optional, deadline_time, verified sessions, pinned/provisional blocks
+export const SCHEMA_VERSION = 16; // 16: money and the recovery plan (server/money/schema.ts, additive). 15: home_cleared (Home dashboard, additive). 14: inbox review tables and commitments.task_id (final release, additive). 13: Drive attachments on drafts (Release 4, additive). 12: responsibilities and commitments (Release 2, additive). 11: email_triage, Save-to-Gmail and drafts columns (additive; bumped so a copy is saved before upgrading). 10: email_preferences (additive). 9: email_drafts (additive). 8: Phase 1A Google tables and account columns (additive). 7: Phase 0 system tables (server/system/schema.ts). 6: memory_items. 5: projects, milestones, tasks.project_id/milestone_id. 4: reminders, push_subscriptions, secrets. 2: work_sessions, block_outcomes. 3: priority, optional, deadline_time, verified sessions, pinned/provisional blocks
 const KEEP_SNAPSHOTS = 5;
 
 /**
@@ -274,6 +275,7 @@ export function getDb(ws: Workspace): DB {
   if (version < SCHEMA_VERSION) snapshotBeforeMigration(db, file, version);
   db.exec(SCHEMA);
   db.exec(SYSTEM_SCHEMA);
+  db.exec(MONEY_SCHEMA);
   ensureSystemColumns(db);
   migrate(db);
   if (version < SCHEMA_VERSION) db.pragma(`user_version = ${SCHEMA_VERSION}`);
@@ -345,6 +347,7 @@ export const TABLES = [
   "memory_items",
   "requests",
   "settings",
+  ...MONEY_TABLES,
 ];
 
 /** Wipes every table in a workspace (used for Reset demo / Delete my data). */

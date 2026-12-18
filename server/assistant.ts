@@ -1,4 +1,5 @@
 import { syncScheduleReminders } from "./scheduleReminders.js";
+import { answerAccount, answerProposal, isMoneyMessage, moneyAnswer, type MoneyProposal } from "./money/chat.js";
 import { AREAS, areaInWords, isArea, type AreaId } from "../shared/areas.js";
 import { effectiveItemAreas, meetingArea, setItemArea } from "./areas.js";
 
@@ -566,6 +567,25 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
       }
       addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
       const message = addMessage(db, { role: "assistant", text, meta: { kind: input.kind, understood: "delegation" } as ChatMessage["meta"] });
+      return { message, proposal: null };
+    }
+    // Money: a balance, something spent or received, "can I afford…?". Code reads it; nothing is saved until your yes.
+    const moneyMeta = lastNikki?.meta as { moneyProposal?: MoneyProposal; moneyAwait?: { proposal: MoneyProposal } } | undefined;
+    const moneyReply =
+      (moneyMeta?.moneyProposal ? answerProposal(db, moneyMeta.moneyProposal, input.text, today) : null) ??
+      (moneyMeta?.moneyAwait ? answerAccount(db, moneyMeta.moneyAwait.proposal, input.text, today) : null);
+    let money = moneyReply;
+    if (!money && isMoneyMessage(input.text)) {
+      inFlight.add(ws);
+      try {
+        money = await moneyAnswer(db, input.text, today);
+      } finally {
+        inFlight.delete(ws);
+      }
+    }
+    if (money) {
+      addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+      const message = addMessage(db, { role: "assistant", text: money.text, meta: { kind: input.kind, understood: "money", ...money.meta } as ChatMessage["meta"] });
       return { message, proposal: null };
     }
     // "Check my emails now", "what am I forgetting?", "what changed since yesterday?", "show me what you filtered out".
