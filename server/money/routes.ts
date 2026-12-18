@@ -8,6 +8,8 @@ import { logActivity } from "../system/activity.js";
 import { addEntry, addSnapshot, correctSnapshot, ensureAccount, findAccount, getMoratorium, removeSnapshot, setMoratorium, undoEntry, updateTemplate } from "./ledger.js";
 import { loadPlan, parseSeed, summarise } from "./plan.js";
 import { moneyDetail } from "./summary.js";
+import { setMilestone } from "./health.js";
+import { acceptSuggestion, approveNextPlan, closeMonth, dismissSuggestion, markWeekReviewed, raiseEvent, skipNextPlan } from "./rules.js";
 
 /** Money and the recovery plan. Personal space only; every change is one you made with a tap. */
 export const moneyRouter = express.Router();
@@ -102,6 +104,67 @@ moneyRouter.post(
 );
 
 // ---------- the plan file ----------
+
+moneyRouter.post(
+  "/api/money/milestone",
+  h((req, res) => {
+    const b = parse(z.object({ goalId: z.string().min(1).max(60), id: z.string().min(1).max(60), n: z.number().int().min(0).max(100000).optional(), verified: z.boolean().optional(), note: z.string().max(200).optional() }), req.body);
+    if (!db().prepare("SELECT 1 FROM fin_goals WHERE id = ?").get(b.goalId)) throw new UserFacingError("That goal isn't in your plan.", 404, "not_found");
+    setMilestone(db(), b.goalId, b.id, b.verified !== undefined ? { verified: b.verified } : { n: b.n ?? 0 }, today(), b.note ?? "");
+    res.json({ money: detail() });
+  }),
+);
+
+moneyRouter.post(
+  "/api/money/suggestions/:id",
+  h((req, res) => {
+    const b = parse(z.object({ action: z.enum(["accept", "dismiss"]), date: Day.optional() }), req.body);
+    const id = String(req.params.id);
+    if (b.action === "accept") {
+      if (!acceptSuggestion(db(), id, today(), b.date)) throw new UserFacingError("That suggestion was already handled.", 404, "not_found");
+    } else dismissSuggestion(db(), id);
+    res.json({ money: detail() });
+  }),
+);
+
+/** "Something changed": an interview, a job offer, a coaching client, a property offer, move costs. */
+moneyRouter.post(
+  "/api/money/event",
+  h((req, res) => {
+    const b = parse(z.object({ rule: z.enum(["JOB-INTERVIEW", "JOB-OFFER", "COACH-CHANGE", "PROPERTY-OFFER", "MOVE-GAP"]), note: z.string().max(200).optional() }), req.body);
+    const n = raiseEvent(db(), b.rule, `${today()}:${(b.note ?? "").slice(0, 40)}`, today(), b.note?.trim() || "You told Nikki.");
+    res.json({ money: detail(), suggested: n });
+  }),
+);
+
+moneyRouter.post(
+  "/api/money/review-done",
+  h((req, res) => {
+    const b = parse(z.object({ sunday: Day }), req.body);
+    markWeekReviewed(db(), b.sunday);
+    res.json({ money: detail() });
+  }),
+);
+
+moneyRouter.post(
+  "/api/money/close-month",
+  h((req, res) => {
+    const b = parse(z.object({ month: z.string().regex(/^\d{4}-\d{2}$/), closing: z.number().min(0).max(1e9).transform((n) => Math.round(n * 100)).optional() }), req.body);
+    if (b.month >= today().slice(0, 7)) throw new UserFacingError("A month can be closed once it has ended.", 400, "invalid");
+    if (!closeMonth(db(), b.month, b.closing)) throw new UserFacingError("Nikki needs your balance at the end of that month to close it.", 400, "invalid");
+    res.json({ money: detail() });
+  }),
+);
+
+moneyRouter.post(
+  "/api/money/next-plan",
+  h((req, res) => {
+    const b = parse(z.object({ action: z.enum(["approve", "skip"]) }), req.body);
+    if (b.action === "approve") approveNextPlan(db(), today());
+    else skipNextPlan(db());
+    res.json({ money: detail() });
+  }),
+);
 
 const planJson = express.json({ limit: "2mb" });
 moneyRouter.post("/api/plan/preview", planJson, h((req, res) => res.json({ summary: summarise(db(), parseSeed(req.body), today()) })));

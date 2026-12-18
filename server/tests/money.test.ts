@@ -302,7 +302,9 @@ test("chat: loan relief news updates the debt goal; a property offer is never ca
   await say("Yes, update it");
   const s = moneyState(db(), TODAY);
   assert.equal(s.moratorium, "approved");
-  assert.equal(s.goals.find((g: any) => g.id === "TST-DEBT").status, "on_track");
+  const debt = s.goals.find((g: any) => g.id === "TST-DEBT");
+  assert.equal(debt.milestones[0].status, "achieved", "written relief meets the 'written terms' milestone");
+  assert.notEqual(debt.status, "at_risk");
   assert.equal(chat.isMoneyMessage("I have a buyer offering ₹1.25 crore for the property"), false, "an offer goes to the planner, never into cash");
   assert.equal(chat.parseMoney(db(), "I have a buyer offering ₹1.25 crore", TODAY), null);
   assert.equal(chat.isMoneyMessage("My card limit is 2 lakh"), false);

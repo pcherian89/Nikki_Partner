@@ -15,6 +15,10 @@
  * - fin_forecasts: the plan's baseline (locked, never edited) and later forecast versions.
  * - fin_goals: the plan's goals with their measurable targets (the contract) and current status.
  * - plan_items: the plan's dated actions with stable ids. Each becomes an ordinary Nikki task 14 days ahead.
+ * Schema 17 (additive): fin_milestones (your evidence for each goal's milestone: a count, an amount or "verified"),
+ * fin_goal_status (the last computed status per goal, to notice changes), fin_suggestions (tasks Nikki proposes when
+ * something changes; you accept or dismiss), fin_events (things that happened, once each), fin_month_close (each closed
+ * month's actuals, compared with the locked baseline).
  */
 export const MONEY_SCHEMA = `
 CREATE TABLE IF NOT EXISTS fin_accounts (
@@ -136,7 +140,54 @@ CREATE TABLE IF NOT EXISTS plan_items (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS plan_items_date ON plan_items(status, planned_date);
+CREATE TABLE IF NOT EXISTS fin_milestones (
+  id TEXT PRIMARY KEY,
+  goal_id TEXT NOT NULL,
+  value TEXT NOT NULL,
+  as_of TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS fin_goal_status (
+  goal_id TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  line TEXT NOT NULL DEFAULT '',
+  as_of TEXT NOT NULL,
+  previous TEXT
+);
+CREATE TABLE IF NOT EXISTS fin_suggestions (
+  id TEXT PRIMARY KEY,
+  rule_id TEXT NOT NULL,
+  dedupe_key TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  why TEXT NOT NULL DEFAULT '',
+  area TEXT,
+  goal_id TEXT,
+  planned_date TEXT,
+  status TEXT NOT NULL DEFAULT 'proposed',
+  task_id TEXT,
+  created_at TEXT NOT NULL,
+  decided_at TEXT
+);
+CREATE INDEX IF NOT EXISTS fin_suggestions_status ON fin_suggestions(status, created_at);
+CREATE TABLE IF NOT EXISTS fin_events (
+  id TEXT PRIMARY KEY,
+  rule_id TEXT NOT NULL,
+  event_key TEXT NOT NULL UNIQUE,
+  note TEXT NOT NULL DEFAULT '',
+  date TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS fin_month_close (
+  month TEXT PRIMARY KEY,
+  income_paise INTEGER NOT NULL,
+  spend_paise INTEGER NOT NULL,
+  debt_paid_paise INTEGER NOT NULL,
+  closing_paise INTEGER NOT NULL,
+  closing_source TEXT NOT NULL,
+  closed_at TEXT NOT NULL
+);
 `;
 
 /** Exported with "Export my data" and restored by "Import from a file". */
-export const MONEY_TABLES = ["fin_accounts", "fin_snapshots", "fin_entries", "fin_due", "fin_earmarks", "fin_forecasts", "fin_goals", "plan_items"];
+export const MONEY_TABLES = ["fin_accounts", "fin_snapshots", "fin_entries", "fin_due", "fin_earmarks", "fin_forecasts", "fin_goals", "plan_items", "fin_milestones", "fin_goal_status", "fin_suggestions", "fin_events", "fin_month_close"];

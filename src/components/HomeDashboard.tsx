@@ -98,7 +98,14 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
   const [doneOpen, setDoneOpen] = useState(false);
   const [showAllAttention, setShowAllAttention] = useState(false);
   const [areaView, setAreaView] = useState<string | null>(null);
-  const [moneyOpen, setMoneyOpen] = useState(false);
+  // A money notification opens the Money page (/?view=money); App tidies the address afterwards.
+  const [moneyOpen, setMoneyOpen] = useState(() => {
+    try {
+      return new URLSearchParams(location.search).get("view") === "money";
+    } catch {
+      return false;
+    }
+  });
   // The Home tab (or Nikki's name) takes you from an area page back to Home.
   useEffect(() => {
     const back = () => {

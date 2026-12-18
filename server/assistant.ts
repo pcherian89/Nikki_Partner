@@ -1,5 +1,7 @@
 import { syncScheduleReminders } from "./scheduleReminders.js";
 import { answerAccount, answerProposal, isMoneyMessage, moneyAnswer, type MoneyProposal } from "./money/chat.js";
+import { chatEvent, raiseEvent } from "./money/rules.js";
+import { getPlanMeta } from "./money/plan.js";
 import { AREAS, areaInWords, isArea, type AreaId } from "../shared/areas.js";
 import { effectiveItemAreas, meetingArea, setItemArea } from "./areas.js";
 
@@ -435,7 +437,29 @@ export function isBusy(ws: Workspace) {
 }
 
 /** Runs one assistant turn (live or demo) and persists the results. */
+/**
+ * Each chat turn, plus one money step afterwards: when you mention something the recovery plan has a rule for (an
+ * interview, a job offer, a coaching client, a property offer, the move's costs), Nikki proposes the plan's next
+ * steps on the Money page and says so in one line. Nothing becomes a task until you accept it.
+ */
 export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage; proposal: Proposal | null }> {
+  const r = await runTurnInner(input);
+  if (input.ws !== "personal" || input.kind !== "chat" || r.message.role !== "assistant") return r;
+  try {
+    const ev = getPlanMeta(input.db) ? chatEvent(input.text) : null;
+    if (!ev) return r;
+    const today = localNow(input.timezone).date;
+    const n = raiseEvent(input.db, ev.rule, `${today}:${input.text.toLowerCase().replace(/\W+/g, " ").trim().slice(0, 40)}`, today, ev.why);
+    if (!n) return r;
+    const text = `${r.message.text}\n\nThis touches your recovery plan, so I've suggested ${n === 1 ? "a next step" : `${n} next steps`} on the Money page for you to accept or skip.`;
+    input.db.prepare("UPDATE messages SET text = ? WHERE id = ?").run(text, r.message.id);
+    return { ...r, message: { ...r.message, text } };
+  } catch {
+    return r;
+  }
+}
+
+async function runTurnInner(input: TurnInput): Promise<{ message: ChatMessage; proposal: Proposal | null }> {
   const { db, ws } = input;
   if (inFlight.has(ws)) throw new UserFacingError("Nikki is still working on your previous message.", 409, "busy");
   // Email and calendar look-ups ("show my latest emails", "what's on tomorrow?") are answered by the app itself, with

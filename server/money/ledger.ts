@@ -107,11 +107,22 @@ export function addEntry(db: DB, e: NewEntry) {
   if (!Number.isInteger(e.amount) || e.amount <= 0) throw new UserFacingError("Amounts must be whole paise above zero.", 400, "money_invalid");
   if (e.note && looksLikeAccountNumber(e.note)) throw new UserFacingError("That note looks like it has an account or card number. Nikki never stores those.", 400, "money_number");
   return db.transaction(() => {
+    // Income you received settles that month's expected income of the same kind (salary, coaching), even when the
+    // amount differs, so it is never counted twice (once received, once still "expected").
+    let settlesIncome = false;
+    if (e.kind === "receipt" && !e.dueId) {
+      const inc = db.prepare("SELECT id FROM fin_due WHERE recurrence = 'once' AND direction = 'in' AND status = 'open' AND category = ? AND month = ? ORDER BY due_date LIMIT 1").get(e.category, e.date.slice(0, 7)) as { id: string } | undefined;
+      if (inc) {
+        e = { ...e, dueId: inc.id };
+        settlesIncome = true;
+      }
+    }
     const id = newId("ent");
     db.prepare("INSERT INTO fin_entries (id, date, kind, category, amount_paise, account_id, to_account_id, due_id, in_snapshot, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
       id, e.date, e.kind, e.category, e.amount, e.accountId, e.toAccountId, e.dueId ?? null, e.inSnapshot ? 1 : 0, (e.note ?? "").slice(0, 200), clockIso(),
     );
-    if (e.dueId) applyToDue(db, e.dueId, e.amount);
+    if (settlesIncome) db.prepare("UPDATE fin_due SET paid_paise = COALESCE(amount_paise, ?), status = 'paid', updated_at = ? WHERE id = ?").run(e.amount, clockIso(), e.dueId);
+    else if (e.dueId) applyToDue(db, e.dueId, e.amount);
     logActivity(db, "user", "money.entry", id, { kind: e.kind });
     return id;
   })();
@@ -122,7 +133,11 @@ export function undoEntry(db: DB, id: string) {
     const row = db.prepare("SELECT * FROM fin_entries WHERE id = ? AND status = 'active'").get(id) as EntryRow | undefined;
     if (!row) throw new UserFacingError("That entry is no longer there.", 404, "money_missing");
     db.prepare("UPDATE fin_entries SET status = 'undone' WHERE id = ?").run(id);
-    if (row.due_id) applyToDue(db, row.due_id, -row.amount_paise);
+    if (row.due_id) {
+      const due = db.prepare("SELECT direction FROM fin_due WHERE id = ?").get(row.due_id) as { direction: string } | undefined;
+      if (due?.direction === "in") db.prepare("UPDATE fin_due SET paid_paise = 0, status = 'open', updated_at = ? WHERE id = ?").run(clockIso(), row.due_id);
+      else applyToDue(db, row.due_id, -row.amount_paise);
+    }
     logActivity(db, "user", "money.entry_undone", id);
   })();
 }
@@ -230,8 +245,10 @@ function applyToDue(db: DB, dueId: string, amount: number) {
 }
 
 /** For each repeating bill: the occurrence that counts now (dated ones in the window, or the earliest unpaid undated one). */
-export function duesForCalc(db: DB): DueView[] {
-  const occ = listOccurrences(db).filter((d) => d.status === "open");
+export function duesForCalc(db: DB, today?: string): DueView[] {
+  // A repeating bill's occurrence from a month that has ended is an old estimate, not money due now.
+  const month = today?.slice(0, 7);
+  const occ = listOccurrences(db).filter((d) => d.status === "open" && !(month && d.templateId && d.month && d.month < month));
   const out: DueView[] = [];
   const undatedTaken = new Set<string>();
   for (const d of occ) {

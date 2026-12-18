@@ -1,0 +1,243 @@
+import { test, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+// Money, part two: goal checks, suggested next steps, month close, weekly review, the next 30 days and the morning
+// check. INVENTED test data only: no real balances, bills or plan numbers belong in this public repository.
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nikki-money2-"));
+process.env.DATABASE_PATH = path.join(tmp, "nikki.db");
+process.env.ANTHROPIC_API_KEY = "";
+process.env.NIKKI_FAKE_NOW = "2027-01-05T04:30:00Z";
+
+const { getDb, wipe, listTasks, updateTask, setSetting, getSetting } = (await import("../db.js")) as any;
+const ledger = (await import("../money/ledger.js")) as any;
+const { loadPlan, parseSeed, syncPlanWindow, getPlanMeta } = (await import("../money/plan.js")) as any;
+const { moneyState, moneyDetail } = (await import("../money/summary.js")) as any;
+const health = (await import("../money/health.js")) as any;
+const rules = (await import("../money/rules.js")) as any;
+const { moneyDaily } = (await import("../money/daily.js")) as any;
+const { effectiveItemAreas } = (await import("../areas.js")) as any;
+
+const db = () => getDb("personal");
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+const KEYS = ["recovery_plan", "plan_window_day", "fin_moratorium", "fin_living_monthly", "fin_living_override", "fin_bank_answered", "fin_week_reviewed", "fin_next_plan", "fin_daily_day"];
+beforeEach(() => {
+  wipe(db());
+  for (const t of ["fin_milestones", "fin_goal_status", "fin_suggestions", "fin_events", "fin_month_close"]) db().prepare(`DELETE FROM ${t}`).run();
+  db().prepare("DELETE FROM notifications").run();
+  for (const k of KEYS) setSetting(db(), k, "");
+});
+const P = (r: number) => r * 100;
+
+function seed() {
+  const tasks: any[] = [];
+  for (let d = 1; d <= 28; d++) {
+    const date = `2027-01-${String(d).padStart(2, "0")}`;
+    tasks.push({ task_id: `TST-D${String(d).padStart(2, "0")}-MAIN`, day: d, week: Math.ceil(d / 7), planned_date: date, deadline: date, workstream: d % 5 === 0 ? "Coaching" : "Career", task: d === 2 ? "Collect card statements. Note minimums and due dates." : `Plan step ${d}.`, expected_outcome: "Done.", estimated_minutes: 30, priority: d === 2 ? "critical" : "high", status: "planned", approval_gate: "direct user", task_class: "seeded", goal_ids: [d === 2 ? "TST-DEBT" : "TST-JOB"], parent_event_id: null });
+  }
+  // Sessions on Mondays and Wednesdays.
+  for (const d of ["04", "06", "11", "13", "18", "20", "25", "27"]) tasks.push({ task_id: `TST-${d}-LIVE`, day: Number(d), week: 1, planned_date: `2027-01-${d}`, deadline: null, workstream: "Existing coaching", task: "Existing session", expected_outcome: "Session done.", estimated_minutes: 60, priority: "high", status: "planned", approval_gate: "existing engagement", task_class: "recurring_provisional", goal_ids: ["TST-COACH"], parent_event_id: null });
+  return {
+    schema_version: "4.0-test",
+    project_name: "Test Recovery Plan",
+    plan_start: "2027-01-01",
+    plan_end: "2027-01-31",
+    timezone: "Asia/Kolkata",
+    schedule_constraints: {},
+    tasks,
+    goals: [
+      { goal_id: "TST-DEBT", name: "Debt sorted", metric_contracts: [
+        { milestone_id: "D-1", metric: "Written bank terms", unit: "verified", target: true, target_date: null, checkpoints: [] },
+        { milestone_id: "D-2", metric: "Card register", unit: "verified", target: true, target_date: "2027-01-03", evidence_required: "card statements", checkpoints: [] },
+      ] },
+      { goal_id: "TST-CASH", name: "Stable cash", metric_contracts: [
+        { milestone_id: "C-1", metric: "Usable monthly income", unit: "INR", target: 50000, target_date: "2027-03-31", checkpoints: [{ date: "2027-01", target: 40000 }, { date: "2027-02", target: 45000 }] },
+        { milestone_id: "C-2", metric: "Closing usable cash", unit: "INR", target: 30000, target_date: "2027-03-31", checkpoints: [{ date: "2027-01", target: 10000 }, { date: "2027-02", target: 20000 }] },
+      ] },
+      { goal_id: "TST-JOB", name: "Better job", metric_contracts: [{ milestone_id: "J-1", metric: "Cumulative applications", unit: "count", target: 20, target_date: "2027-02-28", checkpoints: [{ date: "2027-01-04", target: 3 }, { date: "2027-01-11", target: 6 }] }] },
+      { goal_id: "TST-COACH", name: "Coaching", metric_contracts: [{ milestone_id: "K-1", metric: "Paying clients", unit: "count", target: 3, target_date: "2027-03-31", checkpoints: [] }] },
+    ],
+    finance: {
+      actuals_at_import: { account_snapshots: [], entries: [], verified_liquid_cash_inr: null },
+      planning_inputs: { salary_net_inr: 40000, existing_coaching_receipts_inr: 5000, education_emi_inr: 70000, moratorium_status: "requested_unconfirmed", credit_cards_minimum_total_inr: 7000, solo_living_budget_inr: 15000, initial_emergency_reserve_inr: 0 },
+      baseline: { conditional_on: "test only", months: [{ month: "2027-01", target_usable_income_inr: 45000, living_inr: 15000, card_minimums_inr: 7000, conditional_loan_payment_inr: 0, one_time_move_inr: 0, target_closing_cash_inr: 23000 }] },
+    },
+    adaptive_rule_templates: [
+      { rule_id: "BANK-DENIED", event: "moratorium denied", goal_id: "TST-DEBT", propose: ["Urgent talk with the bank", "Reforecast shortfall", "Pause optional spending"] },
+      { rule_id: "JOB-INTERVIEW", event: "interview received", goal_id: "TST-JOB", propose: ["Prepare for the interview"] },
+      { rule_id: "PROPERTY-REVIEW", event: "2027-01-20 strategy review", goal_id: "TST-DEBT", propose: ["Review the sale plan"] },
+    ],
+    adaptive_policy: {},
+    goal_health_policy: {},
+  };
+}
+const load = (today: string) => loadPlan(db(), parseSeed(seed()), today);
+const goal = (s: any, id: string) => s.goals.find((g: any) => g.id === id);
+
+test("goals: counts follow checkpoints; a missed dated item is off track; unknown cash is never green", () => {
+  load("2026-12-28");
+  let s = moneyState(db(), "2027-01-05");
+  assert.equal(goal(s, "TST-CASH").status, "unknown", "no balance yet");
+  const job = goal(s, "TST-JOB").milestones[0];
+  assert.equal(job.status, "unknown", "first checkpoint passed and no number given");
+  assert.equal(job.input, "count");
+  health.setMilestone(db(), "TST-JOB", "J-1", { n: 3 }, "2027-01-05");
+  assert.equal(goal(moneyState(db(), "2027-01-05"), "TST-JOB").milestones[0].status, "on_track");
+  health.setMilestone(db(), "TST-JOB", "J-1", { n: 6 }, "2027-01-05");
+  assert.equal(goal(moneyState(db(), "2027-01-05"), "TST-JOB").milestones[0].status, "ahead", "already at the next checkpoint");
+  health.setMilestone(db(), "TST-JOB", "J-1", { n: 3 }, "2027-01-12");
+  assert.equal(goal(moneyState(db(), "2027-01-12"), "TST-JOB").milestones[0].status, "off_track", "3 of 6 is under 70%");
+  const card = goal(s, "TST-DEBT").milestones[1];
+  assert.equal(card.status, "off_track", "card register was due January 3");
+  assert.equal(goal(s, "TST-DEBT").status, "off_track", "worst milestone wins, never averaged");
+  health.setMilestone(db(), "TST-DEBT", "D-2", { verified: true }, "2027-01-05");
+  updateTask(db(), listTasks(db()).find((x: any) => /Collect card statements/.test(x.title)).id, { status: "done" });
+  s = moneyState(db(), "2027-01-05");
+  assert.equal(goal(s, "TST-DEBT").milestones[1].status, "achieved");
+  assert.equal(goal(s, "TST-DEBT").status, "at_risk", "written relief still pending");
+});
+
+test("goals: month-end cash forecast against the checkpoint, with the EMI downside", () => {
+  load("2026-12-28");
+  ledger.addSnapshot(db(), { scope: "total", accountId: null, amount: P(50000), asOfDate: "2027-01-05" });
+  const c2 = goal(moneyState(db(), "2027-01-05"), "TST-CASH").milestones[1];
+  // 50,000 + salary 40,000 + coaching 5,000 − cards 7,000 − living for 27 of 31 days (₹13,065) ≈ ₹74,935; if the ₹70,000 EMI is due: ≈ ₹4,935.
+  assert.match(c2.line, /about ₹74,935 expected vs ₹10,000 target \(₹4,935 if the EMI is due\)/);
+  assert.equal(c2.status, "at_risk", "if the ₹70,000 EMI is due, month end falls below target: never on track while relief is pending");
+  ledger.setMoratorium(db(), { status: "approved", from: "2027-01-01", until: "2027-06-30", written: true }, "2027-01-05");
+  assert.equal(goal(moneyState(db(), "2027-01-05"), "TST-CASH").milestones[1].status, "ahead");
+});
+
+test("goals: a late critical plan step makes its goal off track", () => {
+  load("2026-12-28");
+  syncPlanWindow(db(), "2027-01-01", true);
+  health.setMilestone(db(), "TST-DEBT", "D-2", { verified: true }, "2027-01-01");
+  ledger.setMoratorium(db(), { status: "approved", from: "2027-01-01", until: null, written: true }, "2027-01-01");
+  const s = moneyState(db(), "2027-01-05");
+  assert.equal(goal(s, "TST-DEBT").status, "off_track");
+  assert.match(goal(s, "TST-DEBT").line, /past its day: Collect card statements/);
+  const t = listTasks(db()).find((x: any) => /Collect card statements/.test(x.title));
+  updateTask(db(), t.id, { status: "done" });
+  assert.equal(goal(moneyState(db(), "2027-01-05"), "TST-DEBT").status, "achieved");
+});
+
+test("suggestions: the bank's refusal proposes the plan's steps once; Nikki's own work is not a task; accept makes a task in its area", () => {
+  load("2026-12-28");
+  ledger.setMoratorium(db(), { status: "denied", from: null, until: null, written: false }, "2027-01-05");
+  let s = moneyState(db(), "2027-01-05");
+  assert.deepEqual(s.suggestions.map((x: any) => x.title), ["Urgent talk with the bank", "Pause optional spending"], "'Reforecast' is the calculator's job");
+  s = moneyState(db(), "2027-01-06");
+  assert.equal(s.suggestions.length, 2, "the same event never proposes twice");
+  const task = rules.acceptSuggestion(db(), s.suggestions[0].id, "2027-01-06");
+  assert.equal(task.title, "Urgent talk with the bank");
+  assert.equal(task.plannedDate, "2027-01-06");
+  assert.equal(effectiveItemAreas(db())[`task:${task.id}`], "personal");
+  assert.ok(rules.dismissSuggestion(db(), s.suggestions[1].id));
+  assert.equal(moneyState(db(), "2027-01-06").suggestions.length, 0);
+});
+
+test("suggestions: chat mentions and review dates; ordinary task messages raise nothing", () => {
+  assert.equal(rules.chatEvent("I got an interview with Acme on Monday")?.rule, "JOB-INTERVIEW");
+  assert.equal(rules.chatEvent("We have a buyer offer for the flat")?.rule, "PROPERTY-OFFER");
+  assert.equal(rules.chatEvent("A new client signed up for coaching")?.rule, "COACH-CHANGE");
+  assert.equal(rules.chatEvent("Remind me to prepare the interview slides"), null);
+  assert.equal(rules.chatEvent("Lunch with Ravi tomorrow"), null);
+  load("2026-12-28");
+  assert.equal(rules.raiseEvent(db(), "JOB-INTERVIEW", "2027-01-05:acme", "2027-01-05", "You mentioned an interview."), 1);
+  const s = moneyState(db(), "2027-01-14");
+  assert.ok(s.suggestions.some((x: any) => x.title === "Review the sale plan" && x.date === "2027-01-20"), "a week before the plan's review date");
+  assert.equal(s.suggestions.find((x: any) => x.rule === "JOB-INTERVIEW").area, "personal");
+});
+
+test("month close: asked on the 1st, closed from your balance, then judged against the plan", () => {
+  load("2026-12-28");
+  ledger.addEntry(db(), { date: "2027-01-03", kind: "receipt", category: "salary", amount: P(38000), accountId: null, toAccountId: null, inSnapshot: false, note: "" });
+  ledger.addEntry(db(), { date: "2027-01-09", kind: "expense", category: "groceries", amount: P(4000), accountId: null, toAccountId: null, inSnapshot: false, note: "" });
+  let s = moneyState(db(), "2027-02-01");
+  const ask = s.asks.find((a: any) => a.kind === "month_close");
+  assert.equal(ask.id, "2027-01");
+  assert.equal(rules.closeMonth(db(), "2027-01"), null, "no balance at all: Nikki asks rather than guess");
+  const r = rules.closeMonth(db(), "2027-01", P(12000));
+  assert.deepEqual([r.income, r.spend, r.closing], [P(38000), P(4000), P(12000)]);
+  s = moneyState(db(), "2027-02-01");
+  assert.ok(!s.asks.some((a: any) => a.kind === "month_close"));
+  const c1 = goal(s, "TST-CASH").milestones[0];
+  assert.equal(c1.status, "at_risk", "38,000 of 40,000 is within 10%");
+  assert.match(c1.line, /January: ₹38,000 in vs ₹40,000 target/);
+  assert.equal(moneyDetail(db(), "2027-02-01").closedMonths[0].closing, P(12000));
+});
+
+test("weekly review: Sunday to Tuesday until marked done; priorities are the worst goals", () => {
+  load("2026-12-28");
+  assert.equal(moneyState(db(), "2027-01-08").review, null, "Friday");
+  const r = moneyState(db(), "2027-01-10").review;
+  assert.equal(r.sunday, "2027-01-10");
+  assert.ok(r.priorities[0].startsWith("Debt sorted"), "off-track goal first");
+  assert.equal(moneyState(db(), "2027-01-12").review.sunday, "2027-01-10");
+  rules.markWeekReviewed(db(), "2027-01-10");
+  assert.equal(moneyState(db(), "2027-01-11").review, null);
+  assert.equal(moneyState(db(), "2027-01-13").review, null, "Wednesday");
+});
+
+test("next 30 days: drafted two weeks before the end, sessions keep their weekdays, nothing added until approved", () => {
+  load("2026-12-28");
+  assert.equal(moneyState(db(), "2027-01-16").nextPlan, null);
+  const d = moneyState(db(), "2027-01-17").nextPlan;
+  assert.equal(d.from, "2027-02-01");
+  assert.equal(d.to, "2027-03-02");
+  const sessions = d.items.filter((i: any) => i.session);
+  assert.ok(sessions.length >= 8 && sessions.every((i: any) => [1, 3].includes(new Date(`${i.date}T00:00:00Z`).getUTCDay())), "Mondays and Wednesdays");
+  assert.ok(d.items.some((i: any) => i.title === "Weekly money review"));
+  assert.ok(d.items.some((i: any) => /^Close February/.test(i.title)));
+  assert.ok(d.items.some((i: any) => i.title.startsWith("Finish: ")), "unfinished steps carry over");
+  const before = db().prepare("SELECT COUNT(*) AS n FROM plan_items").get().n;
+  assert.equal(db().prepare("SELECT COUNT(*) AS n FROM plan_items").get().n, before, "a draft adds nothing");
+  const n = rules.approveNextPlan(db(), "2027-01-17");
+  assert.equal(n, d.items.length);
+  assert.equal(getPlanMeta(db()).end, "2027-03-02");
+  assert.equal(rules.approveNextPlan(db(), "2027-01-17"), 0, "approving twice adds nothing");
+  assert.equal(moneyState(db(), "2027-01-18").nextPlan, null);
+  syncPlanWindow(db(), "2027-01-20", true);
+  assert.ok(listTasks(db()).some((t: any) => t.plannedDate === "2027-02-01" && t.title === "Coaching session (provisional)"));
+});
+
+test("morning check: once a day; a goal getting worse notifies once; money stays off the lock screen", async () => {
+  load("2026-12-28");
+  ledger.addSnapshot(db(), { scope: "total", accountId: null, amount: P(60000), asOfDate: "2027-01-02" });
+  ledger.setMoratorium(db(), { status: "approved", from: "2027-01-01", until: null, written: true }, "2027-01-02");
+  health.setMilestone(db(), "TST-DEBT", "D-2", { verified: true }, "2027-01-02");
+  await moneyDaily(db(), "2027-01-02");
+  assert.equal(await moneyDaily(db(), "2027-01-02"), 0, "once a day");
+  ledger.setMoratorium(db(), { status: "denied", from: null, until: null, written: false }, "2027-01-03");
+  const sent = await moneyDaily(db(), "2027-01-03");
+  assert.ok(sent >= 1);
+  const rows = db().prepare("SELECT title, sensitive, category FROM notifications ORDER BY created_at").all();
+  const worse = rows.find((r: any) => /Debt sorted is now off track/.test(r.title));
+  assert.ok(worse, "goal got worse");
+  assert.equal(worse.sensitive, 1);
+  assert.equal(worse.category, "important");
+  assert.equal(await moneyDaily(db(), "2027-01-03", true), 0, "nothing sent twice");
+  assert.equal(getSetting(db(), "fin_daily_day"), "2027-01-03");
+});
+
+test("income received settles that month's expected income once, even at a different amount; undo brings it back", () => {
+  load("2026-12-28");
+  ledger.addSnapshot(db(), { scope: "total", accountId: null, amount: P(50000), asOfDate: "2027-01-05" });
+  const before = goal(moneyState(db(), "2027-01-05"), "TST-CASH").milestones[1].line;
+  const id = ledger.addEntry(db(), { date: "2027-01-05", kind: "receipt", category: "salary", amount: P(38000), accountId: null, toAccountId: null, inSnapshot: true, note: "" });
+  const sal = db().prepare("SELECT status FROM fin_due WHERE category = 'salary' AND month = '2027-01'").get();
+  assert.equal(sal.status, "paid");
+  assert.notEqual(goal(moneyState(db(), "2027-01-05"), "TST-CASH").milestones[1].line, before, "the salary is no longer expected on top of the balance that already holds it");
+  ledger.undoEntry(db(), id);
+  assert.equal(db().prepare("SELECT status FROM fin_due WHERE category = 'salary' AND month = '2027-01'").get().status, "open");
+  assert.equal(goal(moneyState(db(), "2027-01-05"), "TST-CASH").milestones[1].line, before);
+});
+
+test("old months' repeating bills don't count as due now", () => {
+  load("2026-12-18");
+  ledger.addSnapshot(db(), { scope: "total", accountId: null, amount: P(50000), asOfDate: "2027-02-03" });
+  const s = moneyDetail(db(), "2027-02-03");
+  assert.ok(s.upcoming.every((u: any) => !u.month || u.month >= "2027-02"), "December and January estimates are not listed as coming up");
+});

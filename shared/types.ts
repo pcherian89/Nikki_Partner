@@ -617,17 +617,56 @@ export const MISSING_ATTACHMENT = "This email says something is attached, but no
 // ---------- Money and the recovery plan ----------
 
 export type GoalStatus = "achieved" | "off_track" | "blocked" | "unknown" | "at_risk" | "on_track" | "ahead" | "upcoming";
+export interface MilestoneView {
+  id: string;
+  metric: string;
+  status: GoalStatus;
+  line: string;
+  /** What evidence counts (from the plan). */
+  evidence: string;
+  targetDate: string | null;
+  /** How you update it: a number (count), "done" with evidence (verified), or nothing (Nikki works it out). */
+  input: "count" | "verified" | null;
+  value: number | null;
+  verified: boolean;
+  asOf: string | null;
+}
 export interface GoalStatusView {
   id: string;
   name: string;
   status: GoalStatus;
   line: string;
+  milestones?: MilestoneView[];
 }
 export interface MoneyAsk {
-  kind: "balance" | "bank" | "salary_day" | "card_day";
+  kind: "balance" | "bank" | "salary_day" | "card_day" | "month_close";
   text: string;
   /** For a day-of-month question: the repeating bill or income it sets. */
   id?: string;
+}
+export interface MoneySuggestion {
+  id: string;
+  rule: string;
+  title: string;
+  why: string;
+  area: string | null;
+  goalId: string | null;
+  date: string | null;
+}
+export interface WeekReview {
+  sunday: string;
+  cashNow: number | null;
+  cashWeekAgo: number | null;
+  bills: { title: string; amount: number; date: string }[];
+  goals: { name: string; status: GoalStatus }[];
+  priorities: string[];
+}
+export interface NextPlanDraft {
+  from: string;
+  to: string;
+  status: "proposed" | "approved" | "skipped";
+  made: string;
+  items: { date: string; title: string; area: string; goalId: string | null; session: boolean }[];
 }
 export interface MoneyState {
   active: boolean;
@@ -647,6 +686,12 @@ export interface MoneyState {
   goals: GoalStatusView[];
   asks: MoneyAsk[];
   moratorium: "approved" | "pending" | "denied" | "unknown";
+  /** Next steps Nikki proposes after something changed; each becomes a task only if you accept. */
+  suggestions: MoneySuggestion[];
+  /** Sunday to Tuesday, until you mark it done. */
+  review: WeekReview | null;
+  /** Two weeks before the plan ends: the next 30 days for your approval. */
+  nextPlan: NextPlanDraft | null;
 }
 export interface MoneyDetail extends MoneyState {
   accounts: { id: string; alias: string; kind: string; balance: { amount: number; asOfDate: string; snapshotId: string } | null }[];
@@ -657,6 +702,7 @@ export interface MoneyDetail extends MoneyState {
   livingMonthly: number;
   loanRelief: { status: string; from: string | null; until: string | null; written: boolean };
   baseline: { conditionalOn: string; months: { month: string; income: number; closing: number }[] } | null;
+  closedMonths: { month: string; income: number; spend: number; debtPaid: number; closing: number }[];
   planProgress: { total: number; done: number; onList: number; sessions: number; nextUp: { id: string; title: string; date: string | null }[] } | null;
   windowDay: string | null;
 }
