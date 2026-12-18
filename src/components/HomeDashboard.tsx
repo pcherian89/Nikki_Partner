@@ -9,6 +9,8 @@ import { AwayCard, focusCommitment, HOME_REFRESH } from "./Handling";
 import { ActionSheet, MoveSheet, nextMonday, type MoveChoice } from "./MoveSheet";
 import { useMoveTask } from "./Today";
 import { AREA_EVENT, AreaView } from "./AreaView";
+import { MoneySection } from "./MoneySection";
+import { MoneyView } from "./MoneyView";
 
 /**
  * Home: how the day looks, what needs you, what's next and what Nikki did, in a few seconds.
@@ -96,9 +98,13 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
   const [doneOpen, setDoneOpen] = useState(false);
   const [showAllAttention, setShowAllAttention] = useState(false);
   const [areaView, setAreaView] = useState<string | null>(null);
+  const [moneyOpen, setMoneyOpen] = useState(false);
   // The Home tab (or Nikki's name) takes you from an area page back to Home.
   useEffect(() => {
-    const back = () => setAreaView(null);
+    const back = () => {
+      setAreaView(null);
+      setMoneyOpen(false);
+    };
     window.addEventListener("nikki:home-tab", back);
     return () => window.removeEventListener("nikki:home-tab", back);
   }, []);
@@ -366,6 +372,8 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
           </nav>
         )}
 
+        <MoneySection state={state} actions={actions} onOpen={() => setMoneyOpen(true)} />
+
         <section className="dash-card focus" aria-label="Needs your decision">
           <div className="dash-card-head">
             <span>
@@ -403,6 +411,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
     );
   }
 
+  if (moneyOpen) return <MoneyView state={state} actions={actions} />;
   if (areaView) return <AreaView id={areaView} actions={actions} onBack={() => { setAreaView(null); void load(); }} />;
   if (SIMPLE) return simpleHome();
   const next = d?.next;

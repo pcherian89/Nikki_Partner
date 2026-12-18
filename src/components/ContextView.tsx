@@ -1,4 +1,5 @@
 import { NotificationsCard } from "./Reminders";
+import { PlanFileLoader } from "./MoneyView";
 import { SafetySections } from "./Safety";
 import { AccountsCard } from "./Accounts";
 import { StrategyCard } from "./Strategy";
@@ -225,6 +226,12 @@ export function ContextView({ state, actions }: { state: AppState; actions: AppA
             />
           </label>
         </div>
+        {!demo && (
+          <div className="plan-file">
+            <p className="muted small">A plan file (your recovery plan): checked first, then loaded into your tasks, goals and Money page. Your actual balances are never taken from a file.</p>
+            <PlanFileLoader actions={actions} />
+          </div>
+        )}
         <div className="danger-zone">
           <label className="field">
             <span>To delete all data in this workspace, type DELETE</span>

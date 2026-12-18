@@ -1,0 +1,144 @@
+import { useState } from "react";
+import type { AppState, MoneyAsk } from "../../shared/types";
+import type { AppActions } from "../App";
+import { dayWord, monthWord, rupees, typedRupees } from "../money";
+
+/**
+ * Home's Money section: only the numbers, at a glance. Cash, what's safe to spend, this month in and out, a one-line
+ * count of how the goals are doing and how many answers Nikki needs. Bills, goals and Nikki's questions in full live on
+ * the Money page ("Open Money"). Before anything is loaded or told, it says so instead of showing ₹0, which would wrongly
+ * mean you have no money.
+ */
+export function MoneySection({ state, onOpen }: { state: AppState; actions: AppActions; onOpen: () => void }) {
+  const m = state.money;
+  if (!m || state.workspace !== "personal") return null;
+  const today = state.today;
+  if (!m.active) {
+    return (
+      <section className="dash-card money" aria-label="Money">
+        <div className="dash-card-head">
+          <span>
+            <h2 className="dash-title">Money</h2>
+            <p className="dash-sub">Nothing yet. Load your plan file and tell Nikki your balance, and your numbers appear here.</p>
+          </span>
+          <button className="chip-link" onClick={onOpen}>Open Money</button>
+        </div>
+      </section>
+    );
+  }
+  const s = m.safe;
+  const short = s ? s.shortfall > 0 : false;
+  const emiShort = s?.ifEmiDue?.shortfall ?? 0;
+  const safeTone = !s ? "none" : short ? "bad" : emiShort > 0 ? "warn" : "good";
+  const count = (k: string[]) => m.goals.filter((g) => k.includes(g.status)).length;
+  const bad = count(["off_track", "at_risk", "blocked"]);
+  const good = count(["on_track", "ahead", "achieved"]);
+  const rest = m.goals.length - bad - good;
+  const goalBits = [bad ? `${bad} at risk` : "", good ? `${good} on track` : "", rest ? `${rest} not yet started` : ""].filter(Boolean);
+  return (
+    <section className="dash-card money" aria-label="Money">
+      <div className="dash-card-head">
+        <h2 className="dash-title">Money</h2>
+        <button className="chip-link" onClick={onOpen}>Open Money</button>
+      </div>
+
+      <div className="money-figures">
+        <button type="button" className={`money-figure tone-cash ${m.cash ? "" : "empty"} ${m.cash?.stale ? "stale" : ""}`} onClick={onOpen}>
+          <span className="money-label">Cash</span>
+          <strong>{m.cash ? rupees(m.cash.amount) : "Not told yet"}</strong>
+          <span className="money-note">{m.cash ? `as of ${dayWord(m.cash.asOfDate, today)}${m.cash.stale ? " · out of date" : ""}` : "tell Nikki your balance"}</span>
+        </button>
+        <button type="button" className={`money-figure tone-${safeTone}`} onClick={onOpen}>
+          <span className="money-label">Safe to spend</span>
+          <strong>{s ? (short ? `Short ${rupees(s.shortfall)}` : rupees(s.spendable)) : "Not known yet"}</strong>
+          <span className="money-note">{s ? `until ${dayWord(s.horizonEnd, today)}${emiShort > 0 ? ` · short ${rupees(emiShort)} if the EMI is due` : ""}` : "needs your balance"}</span>
+        </button>
+        {m.month && (
+          <button type="button" className="money-figure tone-month" onClick={onOpen}>
+            <span className="money-label">{monthWord(m.month.month)}</span>
+            <strong>
+              <span className="money-in">{rupees(m.month.income)} in</span> · <span className="money-out">{rupees(m.month.spend)} out</span>
+            </strong>
+            <span className="money-note">{m.month.targetIncome !== null ? `plan: ${rupees(m.month.targetIncome)} in` : "no plan target this month"}</span>
+          </button>
+        )}
+      </div>
+
+      {(goalBits.length > 0 || m.asks.length > 0) && (
+        <p className="money-glance">
+          {goalBits.length > 0 && (
+            <span>
+              Goals: {bad > 0 && <b className="money-bad">{bad} at risk</b>}
+              {bad > 0 && goalBits.length > 1 ? " · " : ""}
+              {goalBits.filter((b) => !b.endsWith("at risk")).join(" · ")}
+            </span>
+          )}
+          {m.asks.length > 0 && (
+            <button type="button" className="money-needs" onClick={onOpen}>
+              Nikki needs {m.asks.length === 1 ? "1 answer" : `${m.asks.length} answers`} from you →
+            </button>
+          )}
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** Nikki's question with the answer right beside it (a balance, the bank's reply, a day of the month). */
+export function AskRow({ ask, actions }: { ask: MoneyAsk; actions: AppActions }) {
+  const [v, setV] = useState("");
+  const [busy, setBusy] = useState(false);
+  const run = async (url: string, body: unknown) => {
+    setBusy(true);
+    try {
+      const ok = await actions.mutate("POST", url, body);
+      if (ok) {
+        await actions.mutate("GET", "/api/state");
+        setV("");
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="money-ask">
+      <p className="money-ask-q">{ask.text}</p>
+      {ask.kind === "balance" && (
+        <form
+          className="row gap"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const n = typedRupees(v);
+            if (!n) return actions.toast({ text: "Type the amount, for example 80,000.", tone: "error" });
+            void run("/api/money/balance", { amount: n });
+          }}
+        >
+          <input className="input" inputMode="decimal" placeholder="₹ total in your bank accounts" value={v} onChange={(e) => setV(e.target.value)} aria-label="Bank balance in rupees" />
+          <button className="btn small primary" disabled={busy || !v.trim()}>Save</button>
+        </form>
+      )}
+      {ask.kind === "bank" && (
+        <div className="row gap wrap">
+          <button className="btn small" disabled={busy} onClick={() => void run("/api/money/relief", { status: "approved", written: true })}>Approved, in writing</button>
+          <button className="btn small ghost" disabled={busy} onClick={() => void run("/api/money/relief", { status: "approved", written: false })}>Approved, not in writing</button>
+          <button className="btn small ghost" disabled={busy} onClick={() => void run("/api/money/relief", { status: "pending" })}>Still waiting</button>
+          <button className="btn small ghost" disabled={busy} onClick={() => void run("/api/money/relief", { status: "denied" })}>Refused</button>
+        </div>
+      )}
+      {(ask.kind === "salary_day" || ask.kind === "card_day") && ask.id && (
+        <form
+          className="row gap"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const d = Number(v);
+            if (!Number.isInteger(d) || d < 1 || d > 31) return actions.toast({ text: "Type a day from 1 to 31.", tone: "error" });
+            void run("/api/money/due-day", { id: ask.id, day: d });
+          }}
+        >
+          <input className="input narrow" inputMode="numeric" placeholder="Day, e.g. 1" value={v} onChange={(e) => setV(e.target.value)} aria-label="Day of the month" />
+          <button className="btn small primary" disabled={busy || !v.trim()}>Save</button>
+        </form>
+      )}
+    </div>
+  );
+}

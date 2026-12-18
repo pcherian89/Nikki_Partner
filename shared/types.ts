@@ -378,6 +378,8 @@ export interface AppState {
   taskMeta: Record<string, TaskMeta>;
   /** Which of your areas each item belongs to, by id ("task:<id>", "commitment:<id>", "reminder:<id>", "email:…"). */
   itemAreas: Record<string, string>;
+  /** Money and the recovery plan (Home's Money section). */
+  money: MoneyState;
   /** One responsibility (final release): what is attached to a task: your promise, and the email it came from. */
   taskLinks?: Record<string, TaskLinks>;
   /** Today and the next six days, computed once for Today, Tomorrow and Week. */
@@ -611,3 +613,50 @@ export function placeholdersIn(text: string): string[] {
 export const placeholderWarning = (gaps: string[]) => `This draft still has ${gaps.length === 1 ? "a gap" : "gaps"} to fill in: ${gaps.join(", ")}. Fill ${gaps.length === 1 ? "it" : "them"} in, or ask Nikki to, before sending.`;
 export const MISSING_LINK = "This email mentions a link, but there's no link in it. Add the link, or change the text, before sending.";
 export const MISSING_ATTACHMENT = "This email says something is attached, but nothing is attached yet. Attach the file, or change the text, before sending.";
+
+// ---------- Money and the recovery plan ----------
+
+export type GoalStatus = "achieved" | "off_track" | "blocked" | "unknown" | "at_risk" | "on_track" | "ahead" | "upcoming";
+export interface GoalStatusView {
+  id: string;
+  name: string;
+  status: GoalStatus;
+  line: string;
+}
+export interface MoneyAsk {
+  kind: "balance" | "bank" | "salary_day" | "card_day";
+  text: string;
+  /** For a day-of-month question: the repeating bill or income it sets. */
+  id?: string;
+}
+export interface MoneyState {
+  active: boolean;
+  plan: { name: string; start: string; end: string } | null;
+  /** All amounts are whole paise. null cash = no balance reported yet (unknown, not zero). */
+  cash: { amount: number; asOfDate: string; stale: boolean; ageDays: number; missing: string[] } | null;
+  safe: {
+    spendable: number;
+    shortfall: number;
+    horizonEnd: string;
+    horizonReason: "next income" | "30 days";
+    ifEmiDue: { spendable: number; shortfall: number; emi: number } | null;
+    lines: { label: string; amount: number; date: string | null }[];
+  } | null;
+  nextBills: { title: string; amount: number; date: string | null; conditional: boolean }[];
+  month: { month: string; income: number; spend: number; debtPaid: number; targetIncome: number | null; targetSpend: number | null; targetClosing: number | null } | null;
+  goals: GoalStatusView[];
+  asks: MoneyAsk[];
+  moratorium: "approved" | "pending" | "denied" | "unknown";
+}
+export interface MoneyDetail extends MoneyState {
+  accounts: { id: string; alias: string; kind: string; balance: { amount: number; asOfDate: string; snapshotId: string } | null }[];
+  totalSnapshot: { amount: number; asOfDate: string; snapshotId: string } | null;
+  entries: { id: string; date: string; kind: string; category: string; amount: number; account: string | null; toAccount: string | null; note: string; inSnapshot: boolean }[];
+  upcoming: { id: string; direction: "in" | "out"; title: string; amount: number | null; date: string | null; month: string | null; confirmed: boolean; conditional: boolean }[];
+  earmarks: { id: string; name: string; amount: number }[];
+  livingMonthly: number;
+  loanRelief: { status: string; from: string | null; until: string | null; written: boolean };
+  baseline: { conditionalOn: string; months: { month: string; income: number; closing: number }[] } | null;
+  planProgress: { total: number; done: number; onList: number; sessions: number; nextUp: { id: string; title: string; date: string | null }[] } | null;
+  windowDay: string | null;
+}
