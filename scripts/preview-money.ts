@@ -2,7 +2,8 @@
  * Local preview for the Money release screenshots. Runs Nikki with EXAMPLE data and no AI. Never run on a hosted
  * deployment. Usage: PREVIEW_SEED=/path/to/plan.json npx tsx scripts/preview-money.ts  (then open http://localhost:5199)
  * Without PREVIEW_SEED a small made-up plan is used. PREVIEW_EMPTY=1 shows Money before any balance is given;
- * PREVIEW_NOPLAN=1 shows it before the plan file is loaded.
+ * PREVIEW_NOPLAN=1 shows it before the plan file is loaded. PREVIEW_SCENARIO=feb (with PREVIEW_NOW=2027-02-15T04:30:00Z)
+ * shows six weeks in: January closed, a weekly review, suggestions and the next 30-day draft (all example figures).
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -43,9 +44,31 @@ const made = {
   },
 };
 const seed = process.env.PREVIEW_SEED ? JSON.parse(fs.readFileSync(process.env.PREVIEW_SEED, "utf8")) : made;
-if (!process.env.PREVIEW_NOPLAN) loadPlan(db, parseSeed(seed), today);
+if (process.env.PREVIEW_SCENARIO === "feb") {
+  const { syncPlanWindow } = await import("../server/money/plan.js");
+  const { setMilestone } = await import("../server/money/health.js");
+  const { closeMonth, raiseEvent } = await import("../server/money/rules.js");
+  const { listTasks, updateTask } = (await import("../server/db.js")) as any;
+  loadPlan(db, parseSeed(seed), "2026-12-18");
+  for (let d = "2026-12-25"; d <= today; d = new Date(Date.parse(`${d}T00:00:00Z`) + 7 * 86_400_000).toISOString().slice(0, 10)) syncPlanWindow(db, d, true);
+  syncPlanWindow(db, today, true);
+  for (const t of listTasks(db)) if (t.plannedDate && t.plannedDate < "2027-02-12") updateTask(db, t.id, { status: "done" });
+  // Example figures only.
+  ledger.addEntry(db, { date: "2027-01-01", kind: "receipt", category: "salary", amount: 8_500_000, accountId: null, toAccountId: null, inSnapshot: false, note: "salary" });
+  ledger.addEntry(db, { date: "2027-01-20", kind: "receipt", category: "coaching", amount: 1_000_000, accountId: null, toAccountId: null, inSnapshot: false, note: "coaching" });
+  ledger.addSnapshot(db, { scope: "total", accountId: null, amount: 5_200_000, asOfDate: "2027-01-31" });
+  closeMonth(db, "2027-01");
+  ledger.setMoratorium(db, { status: "approved", from: "2027-01-01", until: "2027-06-30", written: true }, "2027-01-08");
+  ledger.addEntry(db, { date: "2027-02-01", kind: "receipt", category: "salary", amount: 8_500_000, accountId: null, toAccountId: null, inSnapshot: false, note: "salary" });
+  ledger.addSnapshot(db, { scope: "total", accountId: null, amount: 9_800_000, asOfDate: "2027-02-14" });
+  setMilestone(db, "FR27-DEBT", "DEBT-02", { verified: true }, "2027-01-03");
+  setMilestone(db, "FR27-CAREER", "CAREER-01", { n: 24 }, "2027-02-14");
+  setMilestone(db, "FR27-COACH", "COACH-01", { n: 1 }, "2027-02-14");
+  setMilestone(db, "FR27-COACH", "COACH-02", { n: 0 }, "2027-02-14");
+  raiseEvent(db, "JOB-INTERVIEW", "2027-02-14:example", today, "You mentioned an interview.");
+} else if (!process.env.PREVIEW_NOPLAN) loadPlan(db, parseSeed(seed), today);
 
-if (!process.env.PREVIEW_EMPTY && !process.env.PREVIEW_NOPLAN) {
+if (!process.env.PREVIEW_EMPTY && !process.env.PREVIEW_NOPLAN && !process.env.PREVIEW_SCENARIO) {
   // Example figures only (the brief's own illustration), never real balances.
   ledger.addSnapshot(db, { scope: "total", accountId: null, amount: 8_000_000, asOfDate: today });
   ledger.setLivingOverride(db, { amount: 1_500_000, until: "2027-01-31" });

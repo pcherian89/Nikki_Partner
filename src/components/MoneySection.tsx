@@ -34,7 +34,7 @@ export function MoneySection({ state, onOpen }: { state: AppState; actions: AppA
   const bad = count(["off_track", "at_risk", "blocked"]);
   const good = count(["on_track", "ahead", "achieved"]);
   const rest = m.goals.length - bad - good;
-  const goalBits = [bad ? `${bad} at risk` : "", good ? `${good} on track` : "", rest ? `${rest} not yet started` : ""].filter(Boolean);
+  const goalBits = [bad ? `${bad} need${bad === 1 ? "s" : ""} attention` : "", good ? `${good} on track` : "", rest ? `${rest} not yet started` : ""].filter(Boolean);
   return (
     <section className="dash-card money" aria-label="Money">
       <div className="dash-card-head">
@@ -64,18 +64,23 @@ export function MoneySection({ state, onOpen }: { state: AppState; actions: AppA
         )}
       </div>
 
-      {(goalBits.length > 0 || m.asks.length > 0) && (
+      {(goalBits.length > 0 || m.asks.length > 0 || m.suggestions.length > 0) && (
         <p className="money-glance">
           {goalBits.length > 0 && (
             <span>
-              Goals: {bad > 0 && <b className="money-bad">{bad} at risk</b>}
+              Goals: {bad > 0 && <b className="money-bad">{bad} need{bad === 1 ? "s" : ""} attention</b>}
               {bad > 0 && goalBits.length > 1 ? " · " : ""}
-              {goalBits.filter((b) => !b.endsWith("at risk")).join(" · ")}
+              {goalBits.filter((b) => !b.endsWith("attention")).join(" · ")}
             </span>
           )}
-          {m.asks.length > 0 && (
+          {(m.asks.length > 0 || m.suggestions.length > 0 || m.review || m.nextPlan) && (
             <button type="button" className="money-needs" onClick={onOpen}>
-              Nikki needs {m.asks.length === 1 ? "1 answer" : `${m.asks.length} answers`} from you →
+              {[
+                m.asks.length ? `${m.asks.length} ${m.asks.length === 1 ? "answer" : "answers"} needed` : "",
+                m.suggestions.length ? `${m.suggestions.length} ${m.suggestions.length === 1 ? "suggestion" : "suggestions"}` : "",
+                m.review ? "weekly review" : "",
+                m.nextPlan ? "next 30 days to approve" : "",
+              ].filter(Boolean).join(" · ")} →
             </button>
           )}
         </p>
@@ -88,13 +93,14 @@ export function MoneySection({ state, onOpen }: { state: AppState; actions: AppA
 export function AskRow({ ask, actions }: { ask: MoneyAsk; actions: AppActions }) {
   const [v, setV] = useState("");
   const [busy, setBusy] = useState(false);
-  const run = async (url: string, body: unknown) => {
+  const run = async (url: string, body: unknown, done: string) => {
     setBusy(true);
     try {
       const ok = await actions.mutate("POST", url, body);
       if (ok) {
         await actions.mutate("GET", "/api/state");
         setV("");
+        actions.toast({ text: done });
       }
     } finally {
       setBusy(false);
@@ -110,7 +116,7 @@ export function AskRow({ ask, actions }: { ask: MoneyAsk; actions: AppActions })
             e.preventDefault();
             const n = typedRupees(v);
             if (!n) return actions.toast({ text: "Type the amount, for example 80,000.", tone: "error" });
-            void run("/api/money/balance", { amount: n });
+            void run("/api/money/balance", { amount: n }, "Saved. Cash and safe to spend are updated.");
           }}
         >
           <input className="input" inputMode="decimal" placeholder="₹ total in your bank accounts" value={v} onChange={(e) => setV(e.target.value)} aria-label="Bank balance in rupees" />
@@ -119,11 +125,25 @@ export function AskRow({ ask, actions }: { ask: MoneyAsk; actions: AppActions })
       )}
       {ask.kind === "bank" && (
         <div className="row gap wrap">
-          <button className="btn small" disabled={busy} onClick={() => void run("/api/money/relief", { status: "approved", written: true })}>Approved, in writing</button>
-          <button className="btn small ghost" disabled={busy} onClick={() => void run("/api/money/relief", { status: "approved", written: false })}>Approved, not in writing</button>
-          <button className="btn small ghost" disabled={busy} onClick={() => void run("/api/money/relief", { status: "pending" })}>Still waiting</button>
-          <button className="btn small ghost" disabled={busy} onClick={() => void run("/api/money/relief", { status: "denied" })}>Refused</button>
+          <button className="btn small" disabled={busy} onClick={() => void run("/api/money/relief", { status: "approved", written: true }, "Noted: relief approved in writing. The EMI is left out while it holds.")}>Approved, in writing</button>
+          <button className="btn small ghost" disabled={busy} onClick={() => void run("/api/money/relief", { status: "approved", written: false }, "Noted. Nikki will ask in 3 days whether it has come in writing.")}>Approved, not in writing</button>
+          <button className="btn small ghost" disabled={busy} onClick={() => void run("/api/money/relief", { status: "pending" }, "Noted: still waiting. Nikki will ask again in 3 days.")}>Still waiting</button>
+          <button className="btn small ghost" disabled={busy} onClick={() => void run("/api/money/relief", { status: "denied" }, "Noted: relief refused. The full EMI now counts in your numbers.")}>Refused</button>
         </div>
+      )}
+      {ask.kind === "month_close" && ask.id && (
+        <form
+          className="row gap"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const n = typedRupees(v);
+            if (n === null || n === undefined) return actions.toast({ text: "Type the balance, for example 60,000.", tone: "error" });
+            void run("/api/money/close-month", { month: ask.id, closing: n }, "Month closed. Compare it with the plan under The plan.");
+          }}
+        >
+          <input className="input" inputMode="decimal" placeholder="₹ balance at month end" value={v} onChange={(e) => setV(e.target.value)} aria-label="Bank balance at the end of the month" />
+          <button className="btn small primary" disabled={busy || !v.trim()}>Close the month</button>
+        </form>
       )}
       {(ask.kind === "salary_day" || ask.kind === "card_day") && ask.id && (
         <form
@@ -132,7 +152,7 @@ export function AskRow({ ask, actions }: { ask: MoneyAsk; actions: AppActions })
             e.preventDefault();
             const d = Number(v);
             if (!Number.isInteger(d) || d < 1 || d > 31) return actions.toast({ text: "Type a day from 1 to 31.", tone: "error" });
-            void run("/api/money/due-day", { id: ask.id, day: d });
+            void run("/api/money/due-day", { id: ask.id, day: d }, "Saved. Bills and safe to spend now use that day.");
           }}
         >
           <input className="input narrow" inputMode="numeric" placeholder="Day, e.g. 1" value={v} onChange={(e) => setV(e.target.value)} aria-label="Day of the month" />

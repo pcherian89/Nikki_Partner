@@ -15,6 +15,7 @@ import { runRestoreCheck } from "../google/recovery.js";
 import { clearEmailFromChat } from "../google/accounts.js";
 import { remindOffsiteBackup } from "./offsite.js";
 import { registerHandling } from "../handling.js";
+import { registerMoneyDaily } from "../money/daily.js";
 
 registerJobHandler("system.quiet_digest", async (db) => void (await sendQuietDigest(db)));
 registerJobHandler("system.scheduled_actions", async (db) => void (await runScheduledActions(db)));
@@ -52,6 +53,7 @@ export async function bootstrapSystem(db: DB) {
   await recoverActions(db);
   seedSystemJobs(db);
   registerHandling(db); // what Nikki is handling: runs only what you set up and confirmed
+  registerMoneyDaily(db); // morning money check: goals, alerts, plan window (only once a plan is loaded)
   ensureExampleAgent(db);
   meteringSince(db); // records when Nikki's own AI measurement began (no history is back-filled)
   applyApprovedBudget(db);

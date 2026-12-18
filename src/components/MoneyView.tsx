@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { AppState, MoneyDetail } from "../../shared/types";
+import type { AppState, MilestoneView, MoneyDetail, NextPlanDraft, WeekReview } from "../../shared/types";
 import type { AppActions } from "../App";
 import { api } from "../api";
 import { dayWord, monthWord, rupees, STATUS_WORD, typedRupees } from "../money";
@@ -60,11 +60,14 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
         <p className="muted small">{d.plan ? `${d.plan.name}, ${dayWord(d.plan.start, today)} to ${dayWord(d.plan.end, today)}. ` : ""}Your record of balances, bills and spending. Nikki does the sums; she never moves money, borrows or pays anything.</p>
       </div>
 
-      {d.asks.map((a) => (
-        <section key={a.kind} className="card area-section">
-          <AskRow ask={a} actions={actions} />
+      {d.asks.length > 0 && (
+        <section className="card area-section money-asks" aria-label="Nikki needs from you">
+          {head("Nikki needs from you", "The few things she can't see herself. Each answer updates your numbers straight away.")}
+          {d.asks.map((a) => (
+            <AskRow key={a.kind} ask={a} actions={actions} />
+          ))}
         </section>
-      ))}
+      )}
 
       <section className="card area-section" aria-label="Where you stand">
         {head("Where you stand", "Cash now, and what's free once bills, living costs and money set aside are covered")}
@@ -95,22 +98,57 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
         {d.cash?.missing.length ? <p className="muted small">Not included: {d.cash.missing.join(", ")} (no balance yet).</p> : null}
       </section>
 
-      {d.goals.length > 0 && (
-        <section className="card area-section" aria-label="Goals">
-          {head("Goals", "Judged on evidence, never on tasks ticked. Nothing shows as on track without it.")}
+      {d.suggestions.length > 0 && (
+        <section className="card area-section" aria-label="Nikki suggests">
+          {head("Nikki suggests", "Next steps from your plan's rules, because something changed. Add the ones you want; each becomes a task in its area.")}
           <ul className="dash-list">
-            {d.goals.map((g) => (
-              <li key={g.id} className={`dash-row goal-row s-${g.status}`}>
+            {d.suggestions.map((x) => (
+              <li key={x.id} className="dash-row suggestion-row">
                 <span className="dash-row-main">
-                  <span className="dash-row-title">{g.name}</span>
-                  <span className="dash-row-detail">{g.line}</span>
+                  <span className="dash-row-title">{x.title}</span>
+                  <span className="dash-row-detail">{x.why}{x.date && x.date > today ? ` · for ${dayWord(x.date, today)}` : ""}</span>
                 </span>
-                <span className="goal-status">{STATUS_WORD[g.status] ?? g.status}</span>
+                <span className="row gap">
+                  <button className="btn small primary" onClick={() => void call(`/api/money/suggestions/${x.id}`, { action: "accept" }).then((ok) => ok && actions.toast({ text: "Added to your tasks." }))}>Add to tasks</button>
+                  <button className="btn small ghost" onClick={() => void call(`/api/money/suggestions/${x.id}`, { action: "dismiss" })}>Not now</button>
+                </span>
               </li>
             ))}
           </ul>
         </section>
       )}
+
+      {d.review && <WeekReviewCard r={d.review} today={today} onDone={() => void call("/api/money/review-done", { sunday: d.review!.sunday })} />}
+
+      {d.nextPlan && <NextPlanCard p={d.nextPlan} today={today} call={call} />}
+
+      {d.goals.length > 0 && (
+        <section className="card area-section" aria-label="Goals">
+          {head("Goals", "Judged on evidence, never on tasks ticked. A goal shows its worst part, so a risk is never averaged away. Tap one to update it.")}
+          <ul className="dash-list">
+            {d.goals.map((g) => (
+              <li key={g.id} className={`goal-item s-${g.status}`}>
+                <details>
+                  <summary className="dash-row goal-row">
+                    <span className="dash-row-main">
+                      <span className="dash-row-title">{g.name}</span>
+                      <span className="dash-row-detail">{g.line}</span>
+                    </span>
+                    <span className="goal-status">{STATUS_WORD[g.status] ?? g.status}</span>
+                  </summary>
+                  <ul className="milestones">
+                    {(g.milestones ?? []).map((m) => (
+                      <MilestoneRow key={m.id} goalId={g.id} m={m} call={call} />
+                    ))}
+                  </ul>
+                </details>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <SomethingChanged call={call} actions={actions} />
 
       <section className="card area-section" aria-label="Bills and income">
         {head("Bills and income coming up", "From your plan and what you've told Nikki. Expected income never counts as cash until it arrives.")}
@@ -170,12 +208,27 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
           )}
           {d.baseline && (
             <>
+              <PlanChart months={d.baseline.months} closed={d.closedMonths} />
               <p className="muted small">Original plan (locked, never edited): {d.baseline.conditionalOn}</p>
-              <ul className="money-baseline">
-                {d.baseline.months.map((b) => (
-                  <li key={b.month}><span>{monthWord(b.month)}</span><span>in {rupees(b.income)}</span><span>month end {rupees(b.closing)}</span></li>
-                ))}
-              </ul>
+              <table className="money-table">
+                <thead>
+                  <tr><th scope="col">Month</th><th scope="col">Plan: in</th><th scope="col">Actual in</th><th scope="col">Plan: month end</th><th scope="col">Actual month end</th></tr>
+                </thead>
+                <tbody>
+                  {d.baseline.months.map((b) => {
+                    const c = d.closedMonths.find((x) => x.month === b.month);
+                    return (
+                      <tr key={b.month}>
+                        <th scope="row">{monthWord(b.month)}</th>
+                        <td>{rupees(b.income)}</td>
+                        <td className={c ? (c.income >= b.income ? "good" : "bad") : "muted"}>{c ? rupees(c.income) : "–"}</td>
+                        <td>{rupees(b.closing)}</td>
+                        <td className={c ? (c.closing >= b.closing ? "good" : "bad") : "muted"}>{c ? rupees(c.closing) : "–"}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </>
           )}
         </section>
@@ -355,5 +408,173 @@ export function PlanFileLoader({ actions, onLoaded }: { actions: AppActions; onL
         </div>
       )}
     </div>
+  );
+}
+
+/** One milestone: what it measures, its status and why, and (when it's yours to report) a way to update it. */
+function MilestoneRow({ goalId, m, call }: { goalId: string; m: MilestoneView; call: (url: string, body?: unknown) => Promise<boolean> }) {
+  const [v, setV] = useState("");
+  return (
+    <li className={`milestone s-${m.status}`}>
+      <span className="dash-row-main">
+        <span className="dash-row-title">{m.metric}</span>
+        <span className="dash-row-detail">{m.line}</span>
+      </span>
+      <span className="goal-status">{STATUS_WORD[m.status] ?? m.status}</span>
+      {m.input === "count" && (
+        <form
+          className="row gap milestone-input"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const n = Number(v);
+            if (!Number.isInteger(n) || n < 0) return;
+            void call("/api/money/milestone", { goalId, id: m.id, n }).then(() => setV(""));
+          }}
+        >
+          <input className="input narrow" inputMode="numeric" placeholder={m.value !== null ? String(m.value) : "How many?"} value={v} onChange={(e) => setV(e.target.value)} aria-label={`${m.metric}: how many so far`} />
+          <button className="btn small" disabled={!v.trim()}>Save</button>
+          <button type="button" className="btn small ghost" onClick={() => void call("/api/money/milestone", { goalId, id: m.id, n: (m.value ?? 0) + 1 })}>+1</button>
+        </form>
+      )}
+      {m.input === "verified" && (
+        <span className="row gap milestone-input">
+          {m.verified ? (
+            <button className="btn small ghost" onClick={() => void call("/api/money/milestone", { goalId, id: m.id, verified: false })}>Undo done</button>
+          ) : (
+            <button className="btn small" onClick={() => void call("/api/money/milestone", { goalId, id: m.id, verified: true })}>Done, I have it</button>
+          )}
+        </span>
+      )}
+    </li>
+  );
+}
+
+/** Things the plan has rules for: tell Nikki and she proposes the next steps. */
+function SomethingChanged({ call, actions }: { call: (url: string, body?: unknown) => Promise<boolean>; actions: AppActions }) {
+  const [note, setNote] = useState("");
+  const send = (rule: string) =>
+    void call("/api/money/event", { rule, note: note.trim() || undefined }).then((ok) => {
+      if (ok) {
+        setNote("");
+        actions.toast({ text: "Noted. Nikki's suggestions are at the top of this page." });
+      }
+    });
+  return (
+    <section className="card area-section" aria-label="Something changed">
+      {head2("Something changed?", "Tell Nikki and she suggests the plan's next steps. You can also just say it in chat.")}
+      <input className="input" placeholder="A few words (optional), e.g. interview with Acme on Monday" value={note} onChange={(e) => setNote(e.target.value)} aria-label="What changed" maxLength={200} />
+      <div className="row gap wrap">
+        <button className="btn small ghost" onClick={() => send("JOB-INTERVIEW")}>Interview</button>
+        <button className="btn small ghost" onClick={() => send("JOB-OFFER")}>Job offer</button>
+        <button className="btn small ghost" onClick={() => send("COACH-CHANGE")}>Coaching client change</button>
+        <button className="btn small ghost" onClick={() => send("PROPERTY-OFFER")}>Property offer</button>
+        <button className="btn small ghost" onClick={() => send("MOVE-GAP")}>Move costs changed</button>
+      </div>
+    </section>
+  );
+}
+
+function head2(title: string, sub: string) {
+  return (
+    <span>
+      <h3 className="h3">{title}</h3>
+      <p className="section-sub">{sub}</p>
+    </span>
+  );
+}
+
+/** Sunday's five minutes: cash this week, bills in the next 7 days, how the goals stand, three priorities. */
+function WeekReviewCard({ r, today, onDone }: { r: WeekReview; today: string; onDone: () => void }) {
+  const change = r.cashNow !== null && r.cashWeekAgo !== null ? r.cashNow - r.cashWeekAgo : null;
+  return (
+    <section className="card area-section week-review" aria-label="Weekly review">
+      {head2("Your weekly review", "Five minutes: where cash went, what's due, and the three things that matter most this week.")}
+      <ul className="money-lines">
+        <li><span>Cash now</span><span>{r.cashNow !== null ? rupees(r.cashNow) : "not known"}</span></li>
+        <li><span>Change since last Sunday</span><span>{change === null ? "not known" : `${change >= 0 ? "+" : "−"}${rupees(Math.abs(change))}`}</span></li>
+        {r.bills.map((b, i) => (
+          <li key={i}><span>Due {dayWord(b.date, today)}: {b.title}</span><span>{rupees(b.amount)}</span></li>
+        ))}
+        {!r.bills.length && <li><span>No bills with a date in the next 7 days</span><span></span></li>}
+      </ul>
+      {r.priorities.length > 0 && (
+        <>
+          <p className="small"><strong>This week's priorities</strong></p>
+          <ol className="small review-priorities">
+            {r.priorities.map((p, i) => <li key={i}>{p}</li>)}
+          </ol>
+        </>
+      )}
+      <div className="row gap"><button className="btn small primary" onClick={onDone}>Review done</button></div>
+    </section>
+  );
+}
+
+/** The next 30 days, drafted from where things stand. Nothing is added until you approve. */
+function NextPlanCard({ p, today, call }: { p: NextPlanDraft; today: string; call: (url: string, body?: unknown) => Promise<boolean> }) {
+  const [all, setAll] = useState(false);
+  const sessions = p.items.filter((i) => i.session).length;
+  const rest = p.items.filter((i) => !i.session);
+  const shown = all ? rest : rest.slice(0, 8);
+  return (
+    <section className="card area-section next-plan" aria-label="Next 30 days">
+      {head2(`Next 30 days: ${dayWord(p.from, today)} to ${dayWord(p.to, today)}`, "Drafted by Nikki from where things stand. Approve it and it joins your plan; your original plan stays as it was.")}
+      <p className="small">{p.items.length} steps, including {sessions} coaching sessions on the same weekdays as now.</p>
+      <ul className="dash-list">
+        {shown.map((i, n) => (
+          <li key={n} className="dash-row"><span className="dash-row-main"><span className="dash-row-title">{i.title}</span><span className="dash-row-detail">{dayWord(i.date, today)}</span></span></li>
+        ))}
+      </ul>
+      {rest.length > 8 && <button className="btn small ghost" onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show all ${rest.length}`}</button>}
+      <div className="row gap">
+        <button className="btn small primary" onClick={() => void call("/api/money/next-plan", { action: "approve" })}>Approve the next 30 days</button>
+        <button className="btn small ghost" onClick={() => void call("/api/money/next-plan", { action: "skip" })}>Not now</button>
+      </div>
+    </section>
+  );
+}
+
+/** Month-end cash: the plan (dashed grey, for reference) and what actually happened (orange). Hover a point for its value. */
+function PlanChart({ months, closed }: { months: { month: string; closing: number }[]; closed: { month: string; closing: number }[] }) {
+  const [hover, setHover] = useState<number | null>(null);
+  if (months.length < 2) return null;
+  const W = 640, H = 200, L = 64, R = 16, T = 16, B = 28;
+  const max = Math.max(...months.map((m) => m.closing), ...closed.map((c) => c.closing), 1);
+  const x = (i: number) => L + (i * (W - L - R)) / (months.length - 1);
+  const y = (v: number) => T + (H - T - B) * (1 - Math.max(0, v) / max);
+  const plan = months.map((m, i) => `${i ? "L" : "M"}${x(i)},${y(m.closing)}`).join(" ");
+  const actualPts = months.map((m, i) => ({ i, c: closed.find((c) => c.month === m.month) })).filter((p) => p.c);
+  const actual = actualPts.map((p, n) => `${n ? "L" : "M"}${x(p.i)},${y(p.c!.closing)}`).join(" ");
+  const ticks = [0, max / 2, max];
+  return (
+    <figure className="money-chart">
+      <figcaption className="small">
+        Month-end cash: <span className="key plan">plan</span> <span className="key actual">actual</span>
+      </figcaption>
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Month-end cash, plan and actual. The table below has every figure.">
+        {ticks.map((t, i) => (
+          <g key={i}>
+            <line x1={L} x2={W - R} y1={y(t)} y2={y(t)} className="grid" />
+            <text x={L - 8} y={y(t) + 4} textAnchor="end" className="axis">{rupees(Math.round(t / 100) * 100)}</text>
+          </g>
+        ))}
+        {months.map((m, i) => (
+          <text key={m.month} x={x(i)} y={H - 8} textAnchor="middle" className="axis">{monthWord(m.month).slice(0, 3)}</text>
+        ))}
+        <path d={plan} className="line plan" />
+        {actual && <path d={actual} className="line actual" />}
+        {actualPts.map((p) => <circle key={p.i} cx={x(p.i)} cy={y(p.c!.closing)} r={5} className="dot actual" />)}
+        {months.map((m, i) => (
+          <rect key={m.month} x={x(i) - (W - L - R) / (months.length - 1) / 2} y={T} width={(W - L - R) / (months.length - 1)} height={H - T - B} fill="transparent" onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)} onFocus={() => setHover(i)} tabIndex={-1} />
+        ))}
+        {hover !== null && <line x1={x(hover)} x2={x(hover)} y1={T} y2={H - B} className="crosshair" />}
+      </svg>
+      {hover !== null && (
+        <p className="chart-tip small">
+          {monthWord(months[hover].month)}: plan {rupees(months[hover].closing)}
+          {closed.find((c) => c.month === months[hover].month) ? ` · actual ${rupees(closed.find((c) => c.month === months[hover].month)!.closing)}` : " · not closed yet"}
+        </p>
+      )}
+    </figure>
   );
 }

@@ -2,14 +2,15 @@ import type { DB } from "../db.js";
 import { getSetting } from "../db.js";
 import type { MoneyState, GoalStatusView, MoneyAsk, MoneyDetail } from "../../shared/types.js";
 import { rupees } from "./amount.js";
-import { monthActuals, reconciledCash, safeToSpend, type CashResult, type Moratorium, type SafeResult } from "./calc.js";
-import { duesForCalc, ensureOccurrences, getLivingMonthly, getLivingOverride, getMoratorium, listAccounts, listEarmarks, listEntries, listOccurrences, listSnapshots, listTemplates } from "./ledger.js";
+import { addDaysIso, monthActuals, reconciledCash, safeToSpend, type CashResult, type Moratorium, type SafeResult } from "./calc.js";
+import { bankAnsweredOn, duesForCalc, ensureOccurrences, getLivingMonthly, getLivingOverride, getMoratorium, listAccounts, listEarmarks, listEntries, listOccurrences, listSnapshots, listTemplates } from "./ledger.js";
 import { getPlanMeta, listPlanItems } from "./plan.js";
+import { evaluateGoals } from "./health.js";
+import { listClosedMonths, listSuggestions, monthToClose, nextPlanDraft, noticeEvents, weekReview } from "./rules.js";
 
 /**
  * Everything the Money section on Home and the Money page show, computed in one place by the calculator. The status
- * of each goal here is the first, simple version (Release 1): honest about what isn't known yet, and never green
- * without evidence. The full goal checks come in Release 2.
+ * of each goal comes from the goal checks (health.ts): judged on evidence, never green without it.
  */
 
 const monthName = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleString("en-GB", { month: "long", timeZone: "UTC" });
@@ -22,61 +23,45 @@ function compute(db: DB, today: string) {
   const entries = listEntries(db);
   const cash = reconciledCash(accounts, snaps, entries, today);
   const moratorium = getMoratorium(db);
-  const dues = duesForCalc(db);
+  const dues = duesForCalc(db, today);
   const safe = safeToSpend({ cash, dues, earmarks: listEarmarks(db), today, livingMonthly: getLivingMonthly(db), livingOverride: getLivingOverride(db), moratorium });
   return { accounts, snaps, entries, cash, moratorium, dues, safe };
 }
 
-interface Contract { metric_contracts?: { milestone_id: string; metric: string; unit: string; target: unknown; target_date: string | null; checkpoints?: { date: string; target: unknown }[] }[] }
-
-function goalStatuses(db: DB, today: string, cash: CashResult, safe: SafeResult, m: Moratorium): GoalStatusView[] {
-  const rows = db.prepare("SELECT id, name, contract FROM fin_goals ORDER BY position").all() as { id: string; name: string; contract: string }[];
-  const meta = getPlanMeta(db);
-  return rows.map((g) => {
-    const c = JSON.parse(g.contract) as Contract;
-    const first = c.metric_contracts?.[0];
-    const nextCheckpoint = first?.checkpoints?.find((cp) => cp.date >= today.slice(0, cp.date.length));
-    if (/DEBT$/.test(g.id)) {
-      if (m.status === "denied") return { id: g.id, name: g.name, status: "off_track", line: "Loan relief refused: the full EMI is due. Talk to the bank and an adviser now." };
-      if (m.status === "approved" && m.written) return { id: g.id, name: g.name, status: "on_track", line: `Written relief${m.until ? ` until ${shortDate(m.until)}` : ""}. Keep every card payment covered.` };
-      if (m.status === "approved") return { id: g.id, name: g.name, status: "at_risk", line: "Relief approved but not yet in writing. Get the written terms and next EMI date." };
-      return { id: g.id, name: g.name, status: "at_risk", line: "Written EMI relief not confirmed yet. Follow up with the bank." };
-    }
-    if (/CASH$/.test(g.id)) {
-      if (cash.amount === null) return { id: g.id, name: g.name, status: "unknown", line: "Needs your current balance." };
-      if (cash.stale) return { id: g.id, name: g.name, status: "unknown", line: `Your balance is ${cash.ageDays} days old. Tell Nikki today's balance.` };
-      if (safe.shortfall > 0) return { id: g.id, name: g.name, status: "at_risk", line: `${rupees(safe.shortfall)} short of covering bills and your reserve before ${shortDate(safe.horizonEnd)}.` };
-      if (nextCheckpoint && typeof nextCheckpoint.target === "number") return { id: g.id, name: g.name, status: "upcoming", line: `Next check: end of ${monthName(nextCheckpoint.date.slice(0, 7))}, target ${rupees(Math.round(nextCheckpoint.target * 100))} ${first?.metric?.toLowerCase() ?? ""}.`.trim() };
-      return { id: g.id, name: g.name, status: "upcoming", line: "Tracking from your balances." };
-    }
-    const started = meta ? today >= meta.start : false;
-    const target = first ? `${first.metric}${typeof first.target === "number" ? `: ${first.target}` : ""}${first.target_date ? ` by ${shortDate(first.target_date)}` : ""}` : "";
-    return { id: g.id, name: g.name, status: started ? "unknown" : "upcoming", line: started ? `Needs evidence. ${target}`.trim() : `Starts with the plan. ${target}`.trim() };
-  });
-}
+/** Days Nikki waits before asking about the bank again after "still waiting". */
+const BANK_REASK_DAYS = 3;
 
 function asks(db: DB, today: string, cash: CashResult, m: Moratorium, hasPlan: boolean): MoneyAsk[] {
   const out: MoneyAsk[] = [];
+  const toClose = monthToClose(db, today);
+  if (toClose) out.push({ kind: "month_close", text: `Close ${monthName(toClose)}: what was your total bank balance at the end of the month?`, id: toClose });
   if (cash.amount === null) out.push({ kind: "balance", text: "What's your bank balance today? It can be one account or all of them together." });
   else if (cash.stale) out.push({ kind: "balance", text: `Your last balance is from ${shortDate(cash.asOfDate!)}. What is it today?` });
-  if (hasPlan && (m.status === "pending" || m.status === "unknown")) out.push({ kind: "bank", text: "Has the bank replied about the EMI moratorium?" });
+  // After you answer "still waiting" (or "approved, not in writing"), Nikki asks again after BANK_REASK_DAYS days.
+  const answered = bankAnsweredOn(db);
+  const askBank = !answered || addDaysIso(answered, BANK_REASK_DAYS) <= today;
+  if (!askBank) {
+    /* answered recently */
+  } else if (hasPlan && (m.status === "pending" || m.status === "unknown")) out.push({ kind: "bank", text: "Has the bank replied about the EMI moratorium?" });
   else if (m.status === "approved" && !m.written) out.push({ kind: "bank", text: "Do you have the bank's approval in writing yet?" });
   const salary = listTemplates(db).find((t) => t.direction === "in" && t.category === "salary");
   if (salary && !salary.dayOfMonth) out.push({ kind: "salary_day", text: "Which day of the month does your salary usually arrive?", id: salary.id });
   const due = listTemplates(db).find((t) => t.direction === "out" && t.category === "card_minimum" && !t.dayOfMonth);
   if (due) out.push({ kind: "card_day", text: "Roughly which day of the month are your card payments due?", id: due.id });
-  void today;
   return out;
 }
 
 export function moneyState(db: DB, today: string): MoneyState {
   const meta = getPlanMeta(db);
   const hasRecords = !!(db.prepare("SELECT 1 FROM fin_snapshots LIMIT 1").get() || db.prepare("SELECT 1 FROM fin_due LIMIT 1").get());
-  if (!meta && !hasRecords) return { active: false, plan: null, cash: null, safe: null, nextBills: [], month: null, goals: [], asks: [], moratorium: "unknown" };
+  if (!meta && !hasRecords) return { active: false, plan: null, cash: null, safe: null, nextBills: [], month: null, goals: [], asks: [], moratorium: "unknown", suggestions: [], review: null, nextPlan: null };
   const { cash, moratorium, dues, safe } = compute(db, today);
   const month = today.slice(0, 7);
   const act = monthActuals(listEntries(db), month);
   const target = baselineMonth(db, month);
+  const goals = evaluateGoals(db, { today, cash, safe, moratorium });
+  // Something changed (the bank's answer, a shortfall, a review date)? Propose next steps once per event.
+  noticeEvents(db, today, safe, goals);
   const nextBills = dues
     .filter((d) => d.direction === "out" && (d.amount ?? 0) - d.paid > 0 && !(d.condition === "moratorium" && moratorium.status === "approved"))
     .sort((a, b) => (a.dueDate ?? "9999") < (b.dueDate ?? "9999") ? -1 : 1)
@@ -89,9 +74,12 @@ export function moneyState(db: DB, today: string): MoneyState {
     safe: safe.known ? { spendable: safe.spendable, shortfall: safe.shortfall, horizonEnd: safe.horizonEnd, horizonReason: safe.horizonReason, ifEmiDue: safe.ifEmiDue, lines: safe.lines } : null,
     nextBills,
     month: { month, income: act.income, spend: act.spend, debtPaid: act.debtPaid, targetIncome: target?.income ?? null, targetSpend: target ? target.living + target.cards : null, targetClosing: target?.closing ?? null },
-    goals: goalStatuses(db, today, cash, safe, moratorium),
+    goals,
     asks: asks(db, today, cash, moratorium, !!meta),
     moratorium: moratorium.status,
+    suggestions: listSuggestions(db),
+    review: weekReview(db, today, goals),
+    nextPlan: nextPlanDraft(db, today, goals),
   };
 }
 
@@ -127,7 +115,7 @@ export function moneyDetail(db: DB, today: string): MoneyDetail {
     totalSnapshot: total ? { amount: total.amount, asOfDate: total.asOfDate, snapshotId: total.id } : null,
     entries: [...prev, ...entries].reverse().map((e) => ({ id: e.id, date: e.date, kind: e.kind, category: e.category, amount: e.amount, account: accounts.find((a) => a.id === e.accountId)?.alias ?? null, toAccount: accounts.find((a) => a.id === e.toAccountId)?.alias ?? null, note: e.note, inSnapshot: e.inSnapshot })),
     upcoming: listOccurrences(db)
-      .filter((d) => d.status === "open" && (!d.dueDate || d.dueDate >= today))
+      .filter((d) => d.status === "open" && (!d.dueDate || d.dueDate >= today) && !(d.templateId && d.month && d.month < today.slice(0, 7)))
       .map((d) => ({ id: d.id, direction: d.direction, title: d.title, amount: d.amount === null ? null : d.amount - d.paid, date: d.dueDate, month: d.month, confirmed: d.confirmed, conditional: d.condition === "moratorium" })),
     earmarks: listEarmarks(db).map((e) => ({ id: e.id, name: e.name, amount: e.amount })),
     livingMonthly: getLivingMonthly(db),
@@ -139,6 +127,7 @@ export function moneyDetail(db: DB, today: string): MoneyDetail {
         }
       : null,
     plan: s.plan,
+    closedMonths: listClosedMonths(db),
     planProgress: items.length
       ? { total: items.length, done: items.filter((i) => i.status === "done").length, onList: items.filter((i) => i.status === "scheduled").length, sessions: items.filter((i) => i.session).length, nextUp: items.filter((i) => i.status === "planned").slice(0, 5).map((i) => ({ id: i.id, title: i.title, date: i.plannedDate })) }
       : null,

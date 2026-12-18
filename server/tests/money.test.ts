@@ -26,7 +26,7 @@ const db = () => getDb("personal");
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 beforeEach(() => {
   wipe(db());
-  for (const k of ["recovery_plan", "plan_window_day", "fin_moratorium", "fin_living_monthly", "fin_living_override"]) setSetting(db(), k, "");
+  for (const k of ["recovery_plan", "plan_window_day", "fin_moratorium", "fin_living_monthly", "fin_living_override", "fin_bank_answered"]) setSetting(db(), k, "");
   process.env.NIKKI_FAKE_NOW = "2026-12-20T04:30:00Z";
 });
 const P = (r: number) => r * 100;
@@ -232,6 +232,17 @@ test("plan: planning figures become bills and income with unknown dates, never a
   assert.equal(db().prepare("SELECT COUNT(*) AS n FROM fin_snapshots").get().n, 0);
 });
 
+test("bank question: 'still waiting' is remembered; Nikki asks again 3 days later, not before", () => {
+  loadPlan(db(), parseSeed(fakeSeed()), TODAY);
+  ledger.setMoratorium(db(), { status: "pending", from: null, until: null, written: false }, TODAY);
+  const kinds = (day: string) => moneyState(db(), day).asks.map((a: any) => a.kind);
+  assert.ok(!kinds(TODAY).includes("bank"), "answered today: not asked again");
+  assert.ok(!kinds("2026-12-22").includes("bank"));
+  assert.ok(kinds("2026-12-23").includes("bank"), "asked again after 3 days");
+  ledger.setMoratorium(db(), { status: "approved", from: TODAY, until: null, written: true }, TODAY);
+  assert.ok(!kinds("2026-12-30").includes("bank"), "approved in writing: never asked again");
+});
+
 // ---------- talking about money ----------
 
 const say = async (text: string) => (await runTurn({ db: db(), ws: "personal", text, kind: "chat", timezone: "Asia/Kolkata" } as any)).message;
@@ -291,7 +302,9 @@ test("chat: loan relief news updates the debt goal; a property offer is never ca
   await say("Yes, update it");
   const s = moneyState(db(), TODAY);
   assert.equal(s.moratorium, "approved");
-  assert.equal(s.goals.find((g: any) => g.id === "TST-DEBT").status, "on_track");
+  const debt = s.goals.find((g: any) => g.id === "TST-DEBT");
+  assert.equal(debt.milestones[0].status, "achieved", "written relief meets the 'written terms' milestone");
+  assert.notEqual(debt.status, "at_risk");
   assert.equal(chat.isMoneyMessage("I have a buyer offering ₹1.25 crore for the property"), false, "an offer goes to the planner, never into cash");
   assert.equal(chat.parseMoney(db(), "I have a buyer offering ₹1.25 crore", TODAY), null);
   assert.equal(chat.isMoneyMessage("My card limit is 2 lakh"), false);
