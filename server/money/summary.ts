@@ -2,8 +2,8 @@ import type { DB } from "../db.js";
 import { getSetting } from "../db.js";
 import type { MoneyState, GoalStatusView, MoneyAsk, MoneyDetail } from "../../shared/types.js";
 import { rupees } from "./amount.js";
-import { monthActuals, reconciledCash, safeToSpend, type CashResult, type Moratorium, type SafeResult } from "./calc.js";
-import { duesForCalc, ensureOccurrences, getLivingMonthly, getLivingOverride, getMoratorium, listAccounts, listEarmarks, listEntries, listOccurrences, listSnapshots, listTemplates } from "./ledger.js";
+import { addDaysIso, monthActuals, reconciledCash, safeToSpend, type CashResult, type Moratorium, type SafeResult } from "./calc.js";
+import { bankAnsweredOn, duesForCalc, ensureOccurrences, getLivingMonthly, getLivingOverride, getMoratorium, listAccounts, listEarmarks, listEntries, listOccurrences, listSnapshots, listTemplates } from "./ledger.js";
 import { getPlanMeta, listPlanItems } from "./plan.js";
 
 /**
@@ -55,17 +55,24 @@ function goalStatuses(db: DB, today: string, cash: CashResult, safe: SafeResult,
   });
 }
 
+/** Days Nikki waits before asking about the bank again after "still waiting". */
+const BANK_REASK_DAYS = 3;
+
 function asks(db: DB, today: string, cash: CashResult, m: Moratorium, hasPlan: boolean): MoneyAsk[] {
   const out: MoneyAsk[] = [];
   if (cash.amount === null) out.push({ kind: "balance", text: "What's your bank balance today? It can be one account or all of them together." });
   else if (cash.stale) out.push({ kind: "balance", text: `Your last balance is from ${shortDate(cash.asOfDate!)}. What is it today?` });
-  if (hasPlan && (m.status === "pending" || m.status === "unknown")) out.push({ kind: "bank", text: "Has the bank replied about the EMI moratorium?" });
+  // After you answer "still waiting" (or "approved, not in writing"), Nikki asks again after BANK_REASK_DAYS days.
+  const answered = bankAnsweredOn(db);
+  const askBank = !answered || addDaysIso(answered, BANK_REASK_DAYS) <= today;
+  if (!askBank) {
+    /* answered recently */
+  } else if (hasPlan && (m.status === "pending" || m.status === "unknown")) out.push({ kind: "bank", text: "Has the bank replied about the EMI moratorium?" });
   else if (m.status === "approved" && !m.written) out.push({ kind: "bank", text: "Do you have the bank's approval in writing yet?" });
   const salary = listTemplates(db).find((t) => t.direction === "in" && t.category === "salary");
   if (salary && !salary.dayOfMonth) out.push({ kind: "salary_day", text: "Which day of the month does your salary usually arrive?", id: salary.id });
   const due = listTemplates(db).find((t) => t.direction === "out" && t.category === "card_minimum" && !t.dayOfMonth);
   if (due) out.push({ kind: "card_day", text: "Roughly which day of the month are your card payments due?", id: due.id });
-  void today;
   return out;
 }
 

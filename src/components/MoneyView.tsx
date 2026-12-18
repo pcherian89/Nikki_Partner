@@ -60,11 +60,14 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
         <p className="muted small">{d.plan ? `${d.plan.name}, ${dayWord(d.plan.start, today)} to ${dayWord(d.plan.end, today)}. ` : ""}Your record of balances, bills and spending. Nikki does the sums; she never moves money, borrows or pays anything.</p>
       </div>
 
-      {d.asks.map((a) => (
-        <section key={a.kind} className="card area-section">
-          <AskRow ask={a} actions={actions} />
+      {d.asks.length > 0 && (
+        <section className="card area-section money-asks" aria-label="Nikki needs from you">
+          {head("Nikki needs from you", "The few things she can't see herself. Each answer updates your numbers straight away.")}
+          {d.asks.map((a) => (
+            <AskRow key={a.kind} ask={a} actions={actions} />
+          ))}
         </section>
-      ))}
+      )}
 
       <section className="card area-section" aria-label="Where you stand">
         {head("Where you stand", "Cash now, and what's free once bills, living costs and money set aside are covered")}

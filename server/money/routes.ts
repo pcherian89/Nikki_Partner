@@ -71,7 +71,7 @@ moneyRouter.post(
   h((req, res) => {
     const b = parse(z.object({ status: z.enum(["approved", "pending", "denied"]), until: Day.nullable().optional(), written: z.boolean().default(false) }), req.body);
     const cur = getMoratorium(db());
-    setMoratorium(db(), { status: b.status, from: b.status === "approved" ? (cur.from ?? today()) : null, until: b.status === "approved" ? (b.until ?? null) : null, written: b.status === "approved" && b.written });
+    setMoratorium(db(), { status: b.status, from: b.status === "approved" ? (cur.from ?? today()) : null, until: b.status === "approved" ? (b.until ?? null) : null, written: b.status === "approved" && b.written }, today());
     res.json({ money: detail() });
   }),
 );

@@ -308,7 +308,7 @@ export function applyProposal(db: DB, p: MoneyProposal, today: string): MoneyRep
         break;
       case "relief": {
         const cur = getMoratorium(db);
-        setMoratorium(db, { status: p.status, from: p.status === "approved" ? (cur.from ?? today) : null, until: p.status === "approved" ? p.until : null, written: p.status === "approved" ? p.written : false });
+        setMoratorium(db, { status: p.status, from: p.status === "approved" ? (cur.from ?? today) : null, until: p.status === "approved" ? p.until : null, written: p.status === "approved" ? p.written : false }, today);
         done = p.status === "approved" ? `Updated: loan relief approved${p.until ? ` until ${nice(p.until, today)}` : ""}.${p.written ? "" : " It counts fully once you have it in writing."}` : p.status === "denied" ? "Updated: the bank refused the relief, so the full EMI is now counted as due." : "Noted: still waiting for the bank. I'll keep the EMI risk visible.";
         break;
       }

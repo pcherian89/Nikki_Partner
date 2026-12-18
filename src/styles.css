@@ -5026,3 +5026,4 @@ button.money-figure:hover { background: rgba(var(--hue), 0.15); }
 .dash-card.money { border-color: rgba(var(--hue), 0.3); }
 .dash-card.money .dash-title { color: rgb(var(--hue)); }
 :root[data-theme="light"] .dash-card.money .dash-title { color: #c2410c; }
+.money-asks .money-ask:first-of-type { border-top: 0; padding-top: 4px; }

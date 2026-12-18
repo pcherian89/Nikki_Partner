@@ -88,13 +88,14 @@ export function MoneySection({ state, onOpen }: { state: AppState; actions: AppA
 export function AskRow({ ask, actions }: { ask: MoneyAsk; actions: AppActions }) {
   const [v, setV] = useState("");
   const [busy, setBusy] = useState(false);
-  const run = async (url: string, body: unknown) => {
+  const run = async (url: string, body: unknown, done: string) => {
     setBusy(true);
     try {
       const ok = await actions.mutate("POST", url, body);
       if (ok) {
         await actions.mutate("GET", "/api/state");
         setV("");
+        actions.toast({ text: done });
       }
     } finally {
       setBusy(false);
@@ -110,7 +111,7 @@ export function AskRow({ ask, actions }: { ask: MoneyAsk; actions: AppActions })
             e.preventDefault();
             const n = typedRupees(v);
             if (!n) return actions.toast({ text: "Type the amount, for example 80,000.", tone: "error" });
-            void run("/api/money/balance", { amount: n });
+            void run("/api/money/balance", { amount: n }, "Saved. Cash and safe to spend are updated.");
           }}
         >
           <input className="input" inputMode="decimal" placeholder="₹ total in your bank accounts" value={v} onChange={(e) => setV(e.target.value)} aria-label="Bank balance in rupees" />
@@ -119,10 +120,10 @@ export function AskRow({ ask, actions }: { ask: MoneyAsk; actions: AppActions })
       )}
       {ask.kind === "bank" && (
         <div className="row gap wrap">
-          <button className="btn small" disabled={busy} onClick={() => void run("/api/money/relief", { status: "approved", written: true })}>Approved, in writing</button>
-          <button className="btn small ghost" disabled={busy} onClick={() => void run("/api/money/relief", { status: "approved", written: false })}>Approved, not in writing</button>
-          <button className="btn small ghost" disabled={busy} onClick={() => void run("/api/money/relief", { status: "pending" })}>Still waiting</button>
-          <button className="btn small ghost" disabled={busy} onClick={() => void run("/api/money/relief", { status: "denied" })}>Refused</button>
+          <button className="btn small" disabled={busy} onClick={() => void run("/api/money/relief", { status: "approved", written: true }, "Noted: relief approved in writing. The EMI is left out while it holds.")}>Approved, in writing</button>
+          <button className="btn small ghost" disabled={busy} onClick={() => void run("/api/money/relief", { status: "approved", written: false }, "Noted. Nikki will ask in 3 days whether it has come in writing.")}>Approved, not in writing</button>
+          <button className="btn small ghost" disabled={busy} onClick={() => void run("/api/money/relief", { status: "pending" }, "Noted: still waiting. Nikki will ask again in 3 days.")}>Still waiting</button>
+          <button className="btn small ghost" disabled={busy} onClick={() => void run("/api/money/relief", { status: "denied" }, "Noted: relief refused. The full EMI now counts in your numbers.")}>Refused</button>
         </div>
       )}
       {(ask.kind === "salary_day" || ask.kind === "card_day") && ask.id && (
@@ -132,7 +133,7 @@ export function AskRow({ ask, actions }: { ask: MoneyAsk; actions: AppActions })
             e.preventDefault();
             const d = Number(v);
             if (!Number.isInteger(d) || d < 1 || d > 31) return actions.toast({ text: "Type a day from 1 to 31.", tone: "error" });
-            void run("/api/money/due-day", { id: ask.id, day: d });
+            void run("/api/money/due-day", { id: ask.id, day: d }, "Saved. Bills and safe to spend now use that day.");
           }}
         >
           <input className="input narrow" inputMode="numeric" placeholder="Day, e.g. 1" value={v} onChange={(e) => setV(e.target.value)} aria-label="Day of the month" />

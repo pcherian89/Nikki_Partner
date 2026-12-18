@@ -263,6 +263,11 @@ export function setEarmark(db: DB, e: { id?: string; name: string; amount: numbe
 
 // ---------- settings: loan relief, living costs ----------
 
+/** The day you last answered "has the bank replied?" (or null). */
+export function bankAnsweredOn(db: DB): string | null {
+  return getSetting(db, "fin_bank_answered") || null;
+}
+
 export function getMoratorium(db: DB): Moratorium {
   const raw = getSetting(db, "fin_moratorium");
   if (!raw) return { status: "unknown", from: null, until: null, written: false };
@@ -273,8 +278,10 @@ export function getMoratorium(db: DB): Moratorium {
   }
 }
 
-export function setMoratorium(db: DB, m: Moratorium) {
+/** Saves the loan relief state. `answeredOn` (your answer's date) lets Nikki wait a few days before asking again. */
+export function setMoratorium(db: DB, m: Moratorium, answeredOn?: string) {
   setSetting(db, "fin_moratorium", JSON.stringify(m));
+  if (answeredOn) setSetting(db, "fin_bank_answered", answeredOn);
   logActivity(db, "user", "money.loan_relief", null, { status: m.status });
 }
 
