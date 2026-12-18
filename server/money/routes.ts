@@ -103,9 +103,11 @@ moneyRouter.post(
 
 // ---------- the plan file ----------
 
-moneyRouter.post("/api/plan/preview", h((req, res) => res.json({ summary: summarise(db(), parseSeed(req.body), today()) })));
+const planJson = express.json({ limit: "2mb" });
+moneyRouter.post("/api/plan/preview", planJson, h((req, res) => res.json({ summary: summarise(db(), parseSeed(req.body), today()) })));
 moneyRouter.post(
   "/api/plan/load",
+  planJson,
   h((req, res) => {
     const r = loadPlan(db(), parseSeed(req.body), today());
     res.json({ result: r, money: detail() });
