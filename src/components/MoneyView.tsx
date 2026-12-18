@@ -54,7 +54,7 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
   const s = d.safe;
 
   return (
-    <div className="dash area-view money-view" data-area="personal">
+    <div className="dash area-view money-view" data-area="money">
       <div className="area-head">
         <h1 className="h2">Money</h1>
         <p className="muted small">{d.plan ? `${d.plan.name}, ${dayWord(d.plan.start, today)} to ${dayWord(d.plan.end, today)}. ` : ""}Your record of balances, bills and spending. Nikki does the sums; she never moves money, borrows or pays anything.</p>
@@ -276,6 +276,22 @@ function DeleteMoney({ call }: { call: (url: string, body?: unknown) => Promise<
 interface PlanSummary { name: string; start: string; end: string; items: number; dailyActions: number; sessions: number; goals: number; rules: number; baselineMonths: number; baselineAddsUp: boolean; baselineProblems: string[]; actualsInFile: number; alreadyLoaded: number; newItems: number; firstWindow: number; broughtForward: string[] }
 
 /** Choose the plan file, see what's in it, then confirm. Also on Context → Data. */
+/** Plan calls try once more after a dropped connection (both are safe to repeat: loading never duplicates). */
+async function planCall<T>(url: string, body: unknown): Promise<T> {
+  try {
+    return await api<T>("POST", url, body);
+  } catch (err) {
+    if ((err as { code?: string }).code !== "offline") throw err;
+    await new Promise((r) => setTimeout(r, 1500));
+    try {
+      return await api<T>("POST", url, body);
+    } catch (again) {
+      if ((again as { code?: string }).code !== "offline") throw again;
+      throw new Error("Nikki couldn't receive the plan file just now. Wait a minute and choose it again; nothing was saved.");
+    }
+  }
+}
+
 export function PlanFileLoader({ actions, onLoaded }: { actions: AppActions; onLoaded?: () => void }) {
   const [data, setData] = useState<unknown>(null);
   const [sum, setSum] = useState<PlanSummary | null>(null);
@@ -293,7 +309,7 @@ export function PlanFileLoader({ actions, onLoaded }: { actions: AppActions; onL
             if (!file) return;
             try {
               const parsed = JSON.parse(await file.text());
-              const r = await api<{ summary: PlanSummary }>("POST", "/api/plan/preview", parsed);
+              const r = await planCall<{ summary: PlanSummary }>("/api/plan/preview", parsed);
               setData(parsed);
               setSum(r.summary);
             } catch (err) {
@@ -319,7 +335,7 @@ export function PlanFileLoader({ actions, onLoaded }: { actions: AppActions; onL
               onClick={async () => {
                 setBusy(true);
                 try {
-                  await api("POST", "/api/plan/load", data);
+                  await planCall("/api/plan/load", data);
                   actions.toast({ text: "Plan loaded. The next 14 days are on your task list." });
                   setSum(null);
                   setData(null);

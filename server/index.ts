@@ -91,8 +91,9 @@ app.disable("x-powered-by");
 // Hosts like Railway terminate HTTPS in front of the app; trust that so req.secure works.
 app.set("trust proxy", 1);
 const smallJson = express.json({ limit: "256kb" });
-// Data import gets its own, larger limit (see /api/import).
-app.use((req, res, next) => (req.path === "/api/import" ? next() : smallJson(req, res, next)));
+// Data import and plan files get their own, larger limit (see /api/import and server/money/routes.ts).
+const OWN_LIMIT = new Set(["/api/import", "/api/plan/preview", "/api/plan/load"]);
+app.use((req, res, next) => (OWN_LIMIT.has(req.path) ? next() : smallJson(req, res, next)));
 
 // ---------- security: headers, same-origin check, device sessions (server/security) ----------
 

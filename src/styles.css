@@ -5002,12 +5002,13 @@ body.area-open .nikki-figure { display: none; }
 button.money-figure { cursor: pointer; }
 button.money-figure:hover { background: rgba(var(--hue), 0.15); }
 .money-figure .money-label { color: rgb(var(--hue)); }
-.money-figure.tone-cash { --hue: 56, 189, 248; }
+.money-figure.tone-cash { --hue: 203, 213, 225; }
+.money-figure.tone-cash .money-label { color: rgb(251, 146, 60); }
 .money-figure.tone-good { --hue: 163, 230, 53; }
 .money-figure.tone-warn { --hue: 242, 198, 109; }
 .money-figure.tone-bad { --hue: 240, 138, 126; }
 .money-figure.tone-bad strong { color: rgb(var(--hue)); }
-.money-figure.tone-month { --hue: 167, 139, 250; }
+.money-figure.tone-month { --hue: 203, 213, 225; }
 .money-figure.tone-none, .money-figure.empty { --hue: 148, 163, 184; }
 .money-figure.empty strong, .money-figure.tone-none strong { color: var(--text-2); font-size: 17px; }
 .money-in { color: rgb(74, 222, 128); }
@@ -5019,3 +5020,9 @@ button.money-figure:hover { background: rgba(var(--hue), 0.15); }
 :root[data-theme="light"] .money-in { color: #15803d; }
 :root[data-theme="light"] .money-out, :root[data-theme="light"] .money-figure.tone-bad strong { color: #c2410c; }
 @media (max-width: 640px) { .money-figure.tone-month { grid-column: 1 / -1; } }
+
+/* Money has its own colour (orange), used by no area: the Money page accents, the Home card's title and edge. */
+.area-view[data-area="money"], .dash-card.money { --hue: 251, 146, 60; }
+.dash-card.money { border-color: rgba(var(--hue), 0.3); }
+.dash-card.money .dash-title { color: rgb(var(--hue)); }
+:root[data-theme="light"] .dash-card.money .dash-title { color: #c2410c; }
