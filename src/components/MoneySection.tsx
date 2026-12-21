@@ -4,7 +4,7 @@ import type { AppActions } from "../App";
 import { dayWord, monthWord, rupees, typedRupees } from "../money";
 
 /**
- * Home's Money section: only the numbers, at a glance. Cash, what's safe to spend, this month in and out, a one-line
+ * Home's Money section: only the numbers, at a glance. Cash, what's spare until your next income, this month in and out, a one-line
  * count of how the goals are doing and how many answers Nikki needs. Bills, goals and Nikki's questions in full live on
  * the Money page ("Open Money"). Before anything is loaded or told, it says so instead of showing ₹0, which would wrongly
  * mean you have no money.
@@ -49,9 +49,9 @@ export function MoneySection({ state, onOpen }: { state: AppState; actions: AppA
           <span className="money-note">{m.cash ? `as of ${dayWord(m.cash.asOfDate, today)}${m.cash.stale ? " · out of date" : ""}` : "tell Nikki your balance"}</span>
         </button>
         <button type="button" className={`money-figure tone-${safeTone}`} onClick={onOpen}>
-          <span className="money-label">Safe to spend</span>
+          <span className="money-label">{s ? `Spare until ${dayWord(s.horizonEnd, today)}` : "Spare"}</span>
           <strong>{s ? (short ? `Short ${rupees(s.shortfall)}` : rupees(s.spendable)) : "Not known yet"}</strong>
-          <span className="money-note">{s ? `until ${dayWord(s.horizonEnd, today)}${emiShort > 0 ? ` · short ${rupees(emiShort)} if the EMI is due` : ""}` : "needs your balance"}</span>
+          <span className="money-note">{s ? (emiShort > 0 ? `short ${rupees(emiShort)} if the bank doesn't pause the EMI` : short ? "you need more than you have" : "what you can spend on extras") : "needs your balance"}</span>
         </button>
         {m.month && (
           <button type="button" className="money-figure tone-month" onClick={onOpen}>
@@ -115,7 +115,7 @@ export function AskRow({ ask, actions }: { ask: MoneyAsk; actions: AppActions })
             e.preventDefault();
             const n = typedRupees(v);
             if (!n) return actions.toast({ text: "Type the amount, for example 80,000.", tone: "error" });
-            void run("/api/money/balance", { amount: n }, "Saved. Cash and safe to spend are updated.");
+            void run("/api/money/balance", { amount: n }, "Saved. Your numbers are updated.");
           }}
         >
           <input className="input" inputMode="decimal" placeholder="₹ total in your bank accounts" value={v} onChange={(e) => setV(e.target.value)} aria-label="Bank balance in rupees" />
@@ -157,7 +157,7 @@ export function AskRow({ ask, actions }: { ask: MoneyAsk; actions: AppActions })
             e.preventDefault();
             const d = Number(v);
             if (!Number.isInteger(d) || d < 1 || d > 31) return actions.toast({ text: "Type a day from 1 to 31.", tone: "error" });
-            void run("/api/money/due-day", { id: ask.id, day: d }, "Saved. Bills and safe to spend now use that day.");
+            void run("/api/money/due-day", { id: ask.id, day: d }, "Saved. Your bills now use that day.");
           }}
         >
           <input className="input narrow" inputMode="numeric" placeholder="Day, e.g. 1" value={v} onChange={(e) => setV(e.target.value)} aria-label="Day of the month" />

@@ -70,57 +70,58 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
       )}
 
       <section className="card area-section" aria-label="Where you stand">
-        {head("Where you stand", "Cash now, and what's free once bills, living costs and money set aside are covered")}
+        {head("Where you stand", s ? `What you have, minus what you'll need before your next income on ${dayWord(s.horizonEnd, today)}` : "What you have, minus what you'll need before your next income")}
         <div className="money-figures">
           <div className={`money-figure tone-cash ${d.cash ? "" : "empty"} ${d.cash?.stale ? "stale" : ""}`}>
-            <span className="money-label">Cash</span>
+            <span className="money-label">You have</span>
             <strong>{d.cash ? rupees(d.cash.amount) : "Not known yet"}</strong>
-            <span className="money-note">{d.cash ? `as of ${dayWord(d.cash.asOfDate, today)}${d.cash.stale ? ", out of date" : ""}` : "Add your balance above"}</span>
+            <span className="money-note">{d.cash ? `on ${dayWord(d.cash.asOfDate, today)}${d.cash.stale ? ", out of date" : ""}` : "Add your balance above"}</span>
           </div>
           <div className={`money-figure tone-${!s ? "none" : s.shortfall > 0 ? "bad" : (s.ifEmiDue?.shortfall ?? 0) > 0 ? "warn" : "good"}`}>
-            <span className="money-label">Safe to spend</span>
+            <span className="money-label">{s ? `Spare until ${dayWord(s.horizonEnd, today)}` : "Spare"}</span>
             <strong>{s ? (s.shortfall > 0 ? `Short ${rupees(s.shortfall)}` : rupees(s.spendable)) : "Unknown"}</strong>
-            <span className="money-note">{s ? `until ${dayWord(s.horizonEnd, today)} (${s.horizonReason === "next income" ? "your next income" : "30 days; your salary date isn't known"})` : "needs your balance"}</span>
+            <span className="money-note">{s ? (s.shortfall > 0 ? "you need more than you have" : "what you can spend on extras") : "needs your balance"}</span>
           </div>
         </div>
         {s && (
           <ul className="money-lines">
-            <li><span>Cash</span><span>{rupees(d.cash!.amount)}</span></li>
+            <li><span>You have</span><span>{rupees(d.cash!.amount)}</span></li>
             {s.lines.map((l, i) => (
-              <li key={i}><span>− {l.label}{l.date ? ` (${dayWord(l.date, today)})` : ""}</span><span>{rupees(l.amount)}</span></li>
+              <li key={i}>
+                <span>
+                  − {/^Everyday living/.test(l.label) ? `Everyday living until ${dayWord(s.horizonEnd, today)}${s.living ? ` (${rupees(s.living.budget)} by your plan${s.living.spent > 0 ? `, less ${rupees(s.living.spent)} already spent` : ""})` : ""}` : `${l.label}${l.date ? ` (due ${dayWord(l.date, today)})` : ""}`}
+                </span>
+                <span>{rupees(l.amount)}</span>
+              </li>
             ))}
-            <li className="total"><span>Free to spend</span><span>{s.shortfall > 0 ? `short ${rupees(s.shortfall)}` : rupees(s.spendable)}</span></li>
+            <li className="total"><span>{s.shortfall > 0 ? "You're short by" : "Spare"}</span><span>{s.shortfall > 0 ? rupees(s.shortfall) : rupees(s.spendable)}</span></li>
             {s.ifEmiDue && (
-              <li className="warn"><span>If the education loan EMI ({rupees(s.ifEmiDue.emi)}) is due after all</span><span>{s.ifEmiDue.shortfall > 0 ? `short ${rupees(s.ifEmiDue.shortfall)}` : rupees(s.ifEmiDue.spendable)}</span></li>
+              <li className="warn"><span>If the bank doesn't pause the education loan EMI ({rupees(s.ifEmiDue.emi)}), you'd be</span><span>{s.ifEmiDue.shortfall > 0 ? `short ${rupees(s.ifEmiDue.shortfall)}` : `${rupees(s.ifEmiDue.spendable)} spare`}</span></li>
             )}
           </ul>
         )}
         {d.cash?.missing.length ? <p className="muted small">Not included: {d.cash.missing.join(", ")} (no balance yet).</p> : null}
       </section>
 
-      {(s?.living || d.spendByCategory.length > 0) && (
-        <section className="card area-section" aria-label="Spending">
-          {head("Spending", "Your living budget until your next income, and where this month's money went. Tell Nikki each spend, for example “spent 400 on lunch”.")}
-          {s?.living && s.living.budget > 0 && (
-            <div className="money-budget">
-              <div className="row between small">
-                <span>
-                  {s.living.since === today ? "Living costs today" : /^yesterday$/i.test(dayWord(s.living.since, today)) ? "Living costs since yesterday's balance" : `Living costs since your balance on ${dayWord(s.living.since, today)}`}
-                </span>
-                <span>
-                  {rupees(s.living.spent)} of {rupees(s.living.budget)}
-                </span>
-              </div>
-              <div className={`money-bar${s.living.over > 0 ? " over" : ""}`} role="img" aria-label={`${rupees(s.living.spent)} spent of ${rupees(s.living.budget)}`}>
-                <span style={{ width: `${Math.min(100, Math.round((s.living.spent / s.living.budget) * 100))}%` }} />
-              </div>
-              <p className="muted small">
-                {s.living.over > 0
-                  ? `${rupees(s.living.over)} over budget until ${dayWord(s.horizonEnd, today)}. Hold anything that can wait.`
-                  : `${rupees(s.living.left)} left until ${dayWord(s.horizonEnd, today)}${s.living.perDay ? `, about ${rupees(s.living.perDay)} a day` : ""}.`}
-              </p>
+      {s?.living && s.living.budget > 0 && (
+        <section className="card area-section" aria-label="Everyday spending">
+          {head("Everyday spending", `Food, fuel, shopping and other day-to-day costs. Your plan allows ${rupees(d.livingMonthly)} a month. Tell Nikki each spend in the chat, like “spent 400 on lunch”, and it shows here.`)}
+          <div className="money-budget">
+            <div className="row between small">
+              <span>Spent since {dayWord(s.living.since, today)}</span>
+              <span>
+                {rupees(s.living.spent)} of {rupees(s.living.budget)}
+              </span>
             </div>
-          )}
+            <div className={`money-bar${s.living.over > 0 ? " over" : ""}`} role="img" aria-label={`${rupees(s.living.spent)} spent of ${rupees(s.living.budget)}`}>
+              <span style={{ width: `${Math.min(100, Math.round((s.living.spent / s.living.budget) * 100))}%` }} />
+            </div>
+            <p className="muted small">
+              {s.living.over > 0
+                ? `${rupees(s.living.over)} more than your plan allows until ${dayWord(s.horizonEnd, today)}. Hold anything that can wait.`
+                : `${rupees(s.living.left)} left until ${dayWord(s.horizonEnd, today)}${s.living.perDay ? `, about ${rupees(s.living.perDay)} a day` : ""}.`}
+            </p>
+          </div>
           {d.spendByCategory.length > 0 ? (
             <ul className="money-cats" aria-label="This month by category">
               {d.spendByCategory.map((c) => (
@@ -132,27 +133,11 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
               ))}
             </ul>
           ) : (
-            <p className="muted small">Nothing spent this month that you've told Nikki about yet.</p>
+            <p className="muted small">No spends recorded yet this month.</p>
           )}
         </section>
       )}
 
-      {d.suggestions.length > 0 && (
-        <section className="card area-section" aria-label="Nikki added to your tasks">
-          {head("Nikki added to your tasks", "Next steps from your plan, added because something changed. They're on your task list in the right area; remove any you don't need.")}
-          <ul className="dash-list">
-            {d.suggestions.map((x) => (
-              <li key={x.id} className={`dash-row suggestion-row ${x.done ? "done" : ""}`}>
-                <span className="dash-row-main">
-                  <span className="dash-row-title">{x.done ? "✓ " : ""}{x.title}</span>
-                  <span className="dash-row-detail">Why: {x.why}{x.date ? ` · ${x.done ? "done" : `on your list for ${dayWord(x.date, today)}`}` : ""}</span>
-                </span>
-                {!x.done && <button className="btn small ghost" onClick={() => void call(`/api/money/suggestions/${x.id}`, { action: "remove" }).then((ok) => ok && actions.toast({ text: "Removed from your tasks." }))}>Remove</button>}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
 
       {d.review && <WeekReviewCard r={d.review} today={today} onDone={() => void call("/api/money/review-done", { sunday: d.review!.sunday })} />}
 
@@ -506,12 +491,12 @@ function SomethingChanged({ call, actions }: { call: (url: string, body?: unknow
     void call("/api/money/event", { rule, note: note.trim() || undefined }).then((ok) => {
       if (ok) {
         setNote("");
-        actions.toast({ text: "Noted. Nikki's suggestions are at the top of this page." });
+        actions.toast({ text: "Noted. Nikki added the next steps to your tasks for today." });
       }
     });
   return (
     <section className="card area-section" aria-label="Something changed">
-      {head2("Something changed?", "Tell Nikki and she suggests the plan's next steps. You can also just say it in chat.")}
+      {head2("Something changed?", "Tell Nikki and she adds the plan's next steps to your tasks. You can also just say it in chat.")}
       <input className="input" placeholder="A few words (optional), e.g. interview with Acme on Monday" value={note} onChange={(e) => setNote(e.target.value)} aria-label="What changed" maxLength={200} />
       <div className="row gap wrap">
         <button className="btn small ghost" onClick={() => send("JOB-INTERVIEW")}>Interview</button>

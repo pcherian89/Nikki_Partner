@@ -320,7 +320,7 @@ test("after a spend Nikki says where you are against the budget", async () => {
   ledger.addSnapshot(db(), { scope: "total", accountId: null, amount: P(50000), asOfDate: "2027-01-04" });
   const r = await moneyAnswer(db(), "spent 600 on lunch", "2027-01-05");
   // 21 days from the balance to salary: ₹10,500 budget.
-  assert.match(r.text, /Living costs since yesterday's balance: ₹600 of ₹10,500 until January 25, so ₹9,900 left, about ₹495 a day\./);
+  assert.match(r.text, /Everyday spending since yesterday: ₹600 of the ₹10,500 your plan allows until January 25, so ₹9,900 left, about ₹495 a day\./);
 });
 
 test("plan tasks you haven't done move to today instead of folding into 'from earlier'; a later day you chose stays", () => {
@@ -347,8 +347,8 @@ test("the morning money note lands in chat once a day: cash, budget, today's pla
   const notes = db().prepare("SELECT text FROM messages WHERE role = 'assistant' AND text LIKE 'Your money today%'").all() as { text: string }[];
   assert.equal(notes.length, 1);
   const t = notes[0].text;
-  assert.match(t, /• Cash ₹50,000 \(as of yesterday\)/);
-  assert.match(t, /• Living budget left until January 25: /);
+  assert.match(t, /• You had ₹50,000 yesterday\. Until January 25 you need about /);
+  assert.match(t, /• Everyday spending left until January 25: /);
   assert.match(t, /• From your plan today: Collect card statements; /, "the critical one first; unfinished ones from earlier days moved to today");
   assert.match(t, /• I need from you: Has the bank replied/);
   assert.match(t, /Tell me what you spend as you go/);
@@ -359,4 +359,21 @@ test("before the plan starts the note says when, and what comes first", async ()
   const { morningNote } = (await import("../money/daily.js")) as any;
   const t = morningNote(db(), "2026-12-21", moneyState(db(), "2026-12-21"));
   assert.match(t, /• (From your plan today: |Your plan starts January 1\. First up: )/);
+});
+
+test("a shortfall adds no vague tasks; ones added before are removed once, finished ones kept", () => {
+  load("2026-12-28");
+  ledger.addSnapshot(db(), { scope: "total", accountId: null, amount: P(1000), asOfDate: "2027-01-05" });
+  const s = moneyState(db(), "2027-01-05");
+  assert.ok(s.safe.shortfall > 0);
+  assert.equal(db().prepare("SELECT COUNT(*) AS n FROM fin_suggestions WHERE rule_id = 'CASH-SHORTFALL'").get().n, 0);
+  // Two left over from before.
+  rules.raiseEvent(db(), "CASH-SHORTFALL", "2027-01", "2027-01-05", "old");
+  const ids = db().prepare("SELECT task_id FROM fin_suggestions WHERE rule_id = 'CASH-SHORTFALL'").all().map((r: any) => r.task_id);
+  assert.equal(ids.length, 2);
+  db().prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(ids[0]);
+  rules.moneyTidyV3(db(), "2027-01-05");
+  const live = (id: string) => db().prepare("SELECT deleted, status FROM tasks WHERE id = ?").get(id);
+  assert.equal(live(ids[0]).status, "done");
+  assert.equal(live(ids[1]).deleted, 1);
 });

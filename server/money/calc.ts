@@ -234,7 +234,7 @@ export function safeToSpend(o: {
   const override = o.livingOverride && o.livingOverride.until >= today ? o.livingOverride.amount : null;
   const budget = override ?? Math.round((o.livingMonthly * Math.max(0, dayDiff(since, horizonEnd))) / 30);
   const living = override ?? Math.max(0, budget - spent);
-  if (living > 0) lines.push({ label: "Living costs until then", amount: living, date: null });
+  if (living > 0) lines.push({ label: "Everyday living until then", amount: living, date: null });
   const livingInfo = override === null && o.livingMonthly > 0 ? { since, budget, spent, left: Math.max(0, budget - spent), perDay: days > 0 ? Math.floor(Math.max(0, budget - spent) / days / 100) * 100 : 0, over: Math.max(0, spent - budget) } : null;
   for (const e of o.earmarks) if (e.amount > 0) lines.push({ label: `Set aside: ${e.name}`, amount: e.amount, date: null });
   const committed = lines.reduce((s, l) => s + l.amount, 0);

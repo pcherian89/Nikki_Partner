@@ -362,22 +362,24 @@ export function budgetLine(s: MoneyState, today: string): string {
   if (!l || !s.safe || l.budget <= 0) return "";
   const until = nice(s.safe.horizonEnd, today);
   const when = nice(l.since, today);
-  const from = l.since === today ? "Living costs today" : when === "yesterday" ? "Living costs since yesterday's balance" : `Living costs since your balance on ${when}`;
-  if (l.over > 0) return `${from}: ${rupees(l.spent)}, which is ${rupees(l.over)} over the ${rupees(l.budget)} budget until ${until}. Hold anything that can wait until after ${until}.`;
-  return `${from}: ${rupees(l.spent)} of ${rupees(l.budget)} until ${until}, so ${rupees(l.left)} left${l.perDay ? `, about ${rupees(l.perDay)} a day` : ""}.`;
+  const from = l.since === today ? "Everyday spending today" : when === "yesterday" ? "Everyday spending since yesterday" : `Everyday spending since ${when}`;
+  if (l.over > 0) return `${from}: ${rupees(l.spent)}, which is ${rupees(l.over)} more than the ${rupees(l.budget)} your plan allows until ${until}. Hold anything that can wait until after ${until}.`;
+  return `${from}: ${rupees(l.spent)} of the ${rupees(l.budget)} your plan allows until ${until}, so ${rupees(l.left)} left${l.perDay ? `, about ${rupees(l.perDay)} a day` : ""}.`;
 }
 
-/** One or two sentences on where money stands now, from the calculator. */
+/** Where money stands, in plain words: what you have, what you'll need before your next income, and what's left. */
 export function pictureLine(s: MoneyState, today: string): string {
-  if (!s.cash) return "I still need your current bank balance to work out what's safe to spend.";
-  const asOf = s.cash.asOfDate === today ? "today" : `as of ${nice(s.cash.asOfDate, today)}${s.cash.stale ? ", which is out of date" : ""}`;
-  let line = `Cash ${rupees(s.cash.amount)} (${asOf}).`;
+  if (!s.cash) return "I still need your current bank balance to work out what's spare.";
+  const w = nice(s.cash.asOfDate, today);
+  const asOf = `${w === "today" || w === "yesterday" ? w : `on ${w}`}${s.cash.stale ? " (that's out of date)" : ""}`;
+  let line = `You had ${rupees(s.cash.amount)} ${asOf}.`;
   if (s.safe) {
     const until = nice(s.safe.horizonEnd, today);
-    if (s.safe.ifEmiDue) {
-      line += s.safe.spendable > 0 ? ` Safe to spend until ${until}: ${rupees(s.safe.spendable)} if the EMI relief holds; ` : ` Until ${until} nothing is free to spend even if the EMI relief holds${s.safe.shortfall ? ` (short ${rupees(s.safe.shortfall)})` : ""}; `;
-      line += s.safe.ifEmiDue.shortfall > 0 ? `if the EMI is due, you'd be ${rupees(s.safe.ifEmiDue.shortfall)} short.` : `${rupees(s.safe.ifEmiDue.spendable)} even if the EMI is due.`;
-    } else line += s.safe.shortfall > 0 ? ` You're ${rupees(s.safe.shortfall)} short of covering bills, living costs and money set aside until ${until}.` : ` Safe to spend until ${until}: ${rupees(s.safe.spendable)}.`;
+    const need = s.safe.lines.reduce((a, l) => a + l.amount, 0);
+    const what = s.safe.lines.map((l) => (/^Everyday living/.test(l.label) ? "everyday living" : l.label.replace(/^Set aside: /, "").replace(/^\w/, (c) => c.toLowerCase()))).join(", ");
+    line += need ? ` Until ${until} you need about ${rupees(need)}${what ? ` (${what})` : ""}` : ` Nothing is due before ${until}`;
+    line += s.safe.shortfall > 0 ? `, so you're ${rupees(s.safe.shortfall)} short.` : need ? `, so ${rupees(s.safe.spendable)} is spare.` : `, so all of it is spare.`;
+    if (s.safe.ifEmiDue) line += s.safe.ifEmiDue.shortfall > 0 ? ` If the bank doesn't pause the education loan EMI (${rupees(s.safe.ifEmiDue.emi)}), you'd be ${rupees(s.safe.ifEmiDue.shortfall)} short.` : ` Even with the education loan EMI you'd have ${rupees(s.safe.ifEmiDue.spendable)} spare.`;
   }
   return line;
 }
