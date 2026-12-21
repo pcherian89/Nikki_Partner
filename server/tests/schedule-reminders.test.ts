@@ -63,7 +63,9 @@ test("'every Mon, Wed and Fri, fitness class at 5': all sessions saved under Fit
   fakeReply({ message: "Added.", meetings: [s("2026-10-21"), s("2026-10-23"), s("2026-10-26"), s("2026-10-28")] });
   await chat("Every Monday Wednesday and Friday take fitness class for Jahnvi Ma'am at 5 pm");
   const ms = db().prepare("SELECT id, date FROM meetings WHERE title LIKE 'Fitness class%' ORDER BY date").all() as { id: string; date: string }[];
-  assert.equal(ms.length, 4);
+  // "Every Monday, Wednesday and Friday" repeats: Nikki keeps four weeks of sessions, not just the four the AI listed.
+  assert.equal(ms.length, 12);
+  assert.deepEqual(ms.slice(0, 5).map((m) => m.date), ["2026-10-21", "2026-10-23", "2026-10-26", "2026-10-28", "2026-10-30"]);
   const st = await state();
   for (const m of ms) assert.equal(st.itemAreas[`meeting:${m.id}`], "fitness", `session ${m.date} under Coaching`);
   // A reminder 30 minutes before each session within the next two days: today and Friday.
@@ -152,4 +154,25 @@ test("a meeting heads-up closes by itself once the meeting starts; old ones from
   syncScheduleReminders(db(), TZ);
   assert.equal(status(heads.id), "cancelled");
   assert.equal(status("r_mine"), "due");
+});
+
+test("classes saved before repeats existed keep going four weeks ahead; a cancelled one isn't put back; 'stop repeating' ends it", async () => {
+  const { syncMeetingSeries } = await import("../meetingSeries.js");
+  at("2026-10-21T08:00:00Z"); // Wednesday
+  for (const [id, d] of [["y1", "2026-10-12"], ["y2", "2026-10-14"], ["y3", "2026-10-16"]])
+    db().prepare("INSERT INTO meetings (id, date, title, start, end, created_at, deleted, source) VALUES (?, ?, 'Yoga class', '17:00', '17:45', '2026-10-10T08:00:00Z', 0, 'manual')").run(id, d);
+  // A one-off meeting with the same time on two days is not a series.
+  for (const [id, d] of [["o1", "2026-10-13"], ["o2", "2026-10-15"]])
+    db().prepare("INSERT INTO meetings (id, date, title, start, end, created_at, deleted, source) VALUES (?, ?, 'Budget review', '10:00', '11:00', '2026-10-10T08:00:00Z', 0, 'manual')").run(id, d);
+  const added = syncMeetingSeries(db(), "2026-10-21");
+  const yoga = () => (db().prepare("SELECT date FROM meetings WHERE title = 'Yoga class' AND deleted = 0 AND date >= '2026-10-21' ORDER BY date").all() as { date: string }[]).map((r) => r.date);
+  assert.equal(added, 12);
+  assert.deepEqual(yoga().slice(0, 4), ["2026-10-21", "2026-10-23", "2026-10-26", "2026-10-28"]);
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM meetings WHERE title = 'Budget review'").get() as { n: number }).n, 2);
+  db().prepare("UPDATE meetings SET deleted = 1 WHERE title = 'Yoga class' AND date = '2026-10-23'").run();
+  assert.equal(syncMeetingSeries(db(), "2026-10-21"), 0, "the Friday you cancelled stays cancelled");
+  await chat("stop repeating yoga");
+  assert.match((await recall()).text, /“Yoga class” no longer repeats after today/);
+  assert.deepEqual(yoga(), ["2026-10-21"]);
+  assert.equal(syncMeetingSeries(db(), "2026-10-22"), 0);
 });

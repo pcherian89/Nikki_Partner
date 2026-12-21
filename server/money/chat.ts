@@ -349,7 +349,22 @@ export function applyProposal(db: DB, p: MoneyProposal, today: string): MoneyRep
     }
   })();
   const s = moneyState(db, today);
-  return { text: `${done} ${pictureLine(s, today)}`.trim(), meta: entryId ? { money: true, entryId } : { money: true } };
+  const budget = p.type === "entry" && p.kind === "expense" ? budgetLine(s, today) : "";
+  return { text: `${done} ${pictureLine(s, today)} ${budget}`.trim(), meta: entryId ? { money: true, entryId } : { money: true } };
+}
+
+/**
+ * After a spend: where you are against the living budget (your plan's monthly amount, counted from your last balance
+ * to your next income), so every spend gets an answer, not just a receipt.
+ */
+export function budgetLine(s: MoneyState, today: string): string {
+  const l = s.safe?.living;
+  if (!l || !s.safe || l.budget <= 0) return "";
+  const until = nice(s.safe.horizonEnd, today);
+  const when = nice(l.since, today);
+  const from = l.since === today ? "Living costs today" : when === "yesterday" ? "Living costs since yesterday's balance" : `Living costs since your balance on ${when}`;
+  if (l.over > 0) return `${from}: ${rupees(l.spent)}, which is ${rupees(l.over)} over the ${rupees(l.budget)} budget until ${until}. Hold anything that can wait until after ${until}.`;
+  return `${from}: ${rupees(l.spent)} of ${rupees(l.budget)} until ${until}, so ${rupees(l.left)} left${l.perDay ? `, about ${rupees(l.perDay)} a day` : ""}.`;
 }
 
 /** One or two sentences on where money stands now, from the calculator. */

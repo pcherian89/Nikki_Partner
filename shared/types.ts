@@ -682,13 +682,17 @@ export interface MoneyState {
     horizonReason: "next income" | "30 days";
     ifEmiDue: { spendable: number; shortfall: number; emi: number } | null;
     lines: { label: string; amount: number; date: string | null }[];
+    /** Living budget from the last balance to horizonEnd: spent so far, left, per day, and how far over. */
+    living: { since: string; budget: number; spent: number; left: number; perDay: number; over: number } | null;
   } | null;
+  /** This month's spending by category (expenses you told Nikki about), largest first. */
+  spendByCategory: { category: string; amount: number }[];
   nextBills: { title: string; amount: number; date: string | null; conditional: boolean }[];
   month: { month: string; income: number; spend: number; debtPaid: number; targetIncome: number | null; targetSpend: number | null; targetClosing: number | null } | null;
   goals: GoalStatusView[];
   asks: MoneyAsk[];
   moratorium: "approved" | "pending" | "denied" | "unknown";
-  /** Next steps Nikki proposes after something changed; each becomes a task only if you accept. */
+  /** Next steps Nikki added to your tasks after something changed (last 7 days). */
   suggestions: MoneySuggestion[];
   /** Sunday to Tuesday, until you mark it done. */
   review: WeekReview | null;

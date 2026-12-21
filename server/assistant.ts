@@ -1,4 +1,5 @@
 import { syncScheduleReminders } from "./scheduleReminders.js";
+import { listSeries, seriesFromWords, stopSeries, syncMeetingSeries } from "./meetingSeries.js";
 import { answerAccount, answerProposal, answerUndo, isMoneyMessage, moneyAnswer, type MoneyProposal } from "./money/chat.js";
 import { chatEvent, raiseEvent } from "./money/rules.js";
 import { getPlanMeta } from "./money/plan.js";
@@ -593,7 +594,15 @@ async function runTurnInner(input: TurnInput): Promise<{ message: ChatMessage; p
       const message = addMessage(db, { role: "assistant", text, meta: { kind: input.kind, understood: "delegation" } as ChatMessage["meta"] });
       return { message, proposal: null };
     }
-    // Money: a balance, something spent or received, "can I afford…?". Code reads it; nothing is saved until your yes.
+    // "Stop repeating the fitness class": ends a weekly series (meetingSeries.ts). Code only.
+    const stopM = /^\s*(?:please\s+)?(?:stop|end|don'?t keep)\s+repeating\s+(.*?)[.!]?\s*$/i.exec(input.text);
+    if (stopM) {
+      const s = stopSeries(db, stopM[1], today);
+      addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+      const message = addMessage(db, { role: "assistant", text: s ? `Done: “${s.title}” no longer repeats after today. Earlier sessions stay on your schedule.` : listSeries(db).length ? `I couldn't tell which one. Repeating now: ${listSeries(db).filter((x) => !x.until || x.until >= today).map((x) => `“${x.title}”`).join(", ")}.` : "Nothing is set to repeat at the moment.", meta: { kind: input.kind } as ChatMessage["meta"] });
+      return { message, proposal: null };
+    }
+    // Money: a balance, something spent or received, "can I afford…?". Code reads it. Plain spends are saved with Undo.
     const moneyMeta = lastNikki?.meta as { moneyProposal?: MoneyProposal; moneyAwait?: { proposal: MoneyProposal }; moneyUndo?: string } | undefined;
     const moneyReply =
       (moneyMeta?.moneyUndo ? answerUndo(db, moneyMeta.moneyUndo, input.text, today) : null) ??
@@ -916,7 +925,7 @@ async function runTurnInner(input: TurnInput): Promise<{ message: ChatMessage; p
       }
     }
 
-    return persistTurn(db, { resp, resolved, demoMeta, weekly, pending, baseVersion, date: now.date, kind: input.kind, tz: input.timezone, viewer: input.viewer ?? { clientId: null, prevSeenAt: null } });
+    return persistTurn(db, { resp, resolved, demoMeta, weekly, pending, baseVersion, date: now.date, kind: input.kind, tz: input.timezone, said: input.text, viewer: input.viewer ?? { clientId: null, prevSeenAt: null } });
   } catch (err) {
     // Remove the user's message so a retry doesn't duplicate it; the client keeps the text.
     deleteMessage(db, userMsg.id);
@@ -938,6 +947,7 @@ function persistTurn(
     date: string;
     kind: TurnInput["kind"];
     tz: string;
+    said?: string;
     viewer: Viewer;
   },
 ) {
@@ -953,6 +963,8 @@ function persistTurn(
       const area = resolved.newTaskAreas.get(`meeting:${m.id}`);
       if (area) setItemArea(db, `meeting:${m.id}`, area);
     }
+    // "Every Mon, Wed and Fri": the sessions become a weekly series that Nikki keeps four weeks ahead.
+    if (resolved.newMeetings.length && a.said && seriesFromWords(db, a.said, resolved.newMeetings)) syncMeetingSeries(db, a.date);
     if (resolved.newMeetings.length) syncScheduleReminders(db, a.tz);
     // The app runs the requested actions itself; the receipts, not the model's wording, are the record.
     const receipts = runActions(db, resolved.actions, { tz: a.tz, viewer: a.viewer });

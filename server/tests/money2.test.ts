@@ -287,3 +287,76 @@ test("still waiting on the bank adds no follow-up while a bank step is already o
   moneyState(db(), "2026-12-21");
   assert.equal(db().prepare("SELECT COUNT(*) AS n FROM fin_suggestions WHERE rule_id = 'BANK-PENDING'").get().n, 0);
 });
+
+// ---------- finance manager (21 Dec) ----------
+
+function salaryOn(day: number) {
+  const sal = ledger.listTemplates(db()).find((t: any) => t.category === "salary");
+  ledger.updateTemplate(db(), sal.id, { dayOfMonth: day, confirmed: true }, "2027-01");
+}
+
+test("a spend you tell Nikki comes out of the living budget once: safe to spend only drops when you go over", () => {
+  load("2026-12-28");
+  salaryOn(25);
+  ledger.addSnapshot(db(), { scope: "total", accountId: null, amount: P(50000), asOfDate: "2027-01-05" });
+  const before = moneyState(db(), "2027-01-05");
+  assert.deepEqual(before.safe.living, { since: "2027-01-05", budget: P(10000), spent: 0, left: P(10000), perDay: P(500), over: 0 }, "₹15,000 a month for the 20 days to salary");
+  ledger.addEntry(db(), { date: "2027-01-05", kind: "expense", category: "food", amount: P(600), accountId: null, toAccountId: null, inSnapshot: false, note: "lunch" });
+  const after = moneyState(db(), "2027-01-05");
+  assert.equal(after.cash.amount, P(49400));
+  assert.equal(after.safe.spendable, before.safe.spendable, "an everyday spend inside the budget isn't counted twice");
+  assert.equal(after.safe.living.left, P(9400));
+  ledger.addEntry(db(), { date: "2027-01-05", kind: "expense", category: "shopping", amount: P(10000), accountId: null, toAccountId: null, inSnapshot: false, note: "phone" });
+  const over = moneyState(db(), "2027-01-05");
+  assert.equal(over.safe.living.over, P(600));
+  assert.equal(over.safe.spendable, before.safe.spendable - P(600), "only the part over budget lowers what's free");
+  assert.deepEqual(over.spendByCategory, [{ category: "shopping", amount: P(10000) }, { category: "food", amount: P(600) }]);
+});
+
+test("after a spend Nikki says where you are against the budget", async () => {
+  const { moneyAnswer } = (await import("../money/chat.js")) as any;
+  load("2026-12-28");
+  salaryOn(25);
+  ledger.addSnapshot(db(), { scope: "total", accountId: null, amount: P(50000), asOfDate: "2027-01-04" });
+  const r = await moneyAnswer(db(), "spent 600 on lunch", "2027-01-05");
+  // 21 days from the balance to salary: ₹10,500 budget.
+  assert.match(r.text, /Living costs since yesterday's balance: ₹600 of ₹10,500 until January 25, so ₹9,900 left, about ₹495 a day\./);
+});
+
+test("plan tasks you haven't done move to today instead of folding into 'from earlier'; a later day you chose stays", () => {
+  load("2027-01-01");
+  syncPlanWindow(db(), "2027-01-01", true);
+  const t2 = db().prepare("SELECT t.id FROM plan_items p JOIN tasks t ON t.id = p.task_id WHERE p.day = 2 AND p.item_class = 'seeded'").get() as { id: string };
+  const t3 = db().prepare("SELECT t.id FROM plan_items p JOIN tasks t ON t.id = p.task_id WHERE p.day = 3 AND p.item_class = 'seeded'").get() as { id: string };
+  const t4 = db().prepare("SELECT t.id FROM plan_items p JOIN tasks t ON t.id = p.task_id WHERE p.day = 4 AND p.item_class = 'seeded'").get() as { id: string };
+  db().prepare("UPDATE tasks SET planned_date = '2027-01-09' WHERE id = ?").run(t3.id); // you moved it
+  db().prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(t4.id);
+  syncPlanWindow(db(), "2027-01-05", true);
+  const day = (id: string) => (db().prepare("SELECT planned_date FROM tasks WHERE id = ?").get(id) as { planned_date: string }).planned_date;
+  assert.equal(day(t2.id), "2027-01-05");
+  assert.equal(day(t3.id), "2027-01-09");
+  assert.equal(day(t4.id), "2027-01-04", "done ones stay where they were");
+});
+
+test("the morning money note lands in chat once a day: cash, budget, today's plan tasks, the answer Nikki needs", async () => {
+  load("2027-01-01");
+  salaryOn(25);
+  ledger.addSnapshot(db(), { scope: "total", accountId: null, amount: P(50000), asOfDate: "2027-01-04" });
+  await moneyDaily(db(), "2027-01-05", true);
+  await moneyDaily(db(), "2027-01-05", true);
+  const notes = db().prepare("SELECT text FROM messages WHERE role = 'assistant' AND text LIKE 'Your money today%'").all() as { text: string }[];
+  assert.equal(notes.length, 1);
+  const t = notes[0].text;
+  assert.match(t, /• Cash ₹50,000 \(as of yesterday\)/);
+  assert.match(t, /• Living budget left until January 25: /);
+  assert.match(t, /• From your plan today: Collect card statements; /, "the critical one first; unfinished ones from earlier days moved to today");
+  assert.match(t, /• I need from you: Has the bank replied/);
+  assert.match(t, /Tell me what you spend as you go/);
+});
+
+test("before the plan starts the note says when, and what comes first", async () => {
+  load("2026-12-21");
+  const { morningNote } = (await import("../money/daily.js")) as any;
+  const t = morningNote(db(), "2026-12-21", moneyState(db(), "2026-12-21"));
+  assert.match(t, /• (From your plan today: |Your plan starts January 1\. First up: )/);
+});

@@ -4978,6 +4978,13 @@ body.area-open .nikki-figure { display: none; }
 .money-lines li { grid-template-columns: 1fr auto; }
 .money-lines li.total { border-top: 1px solid var(--line); padding-top: 6px; font-weight: 700; }
 .money-lines li.warn { color: var(--warn); font-weight: 600; }
+.money-budget { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.money-bar { display: block; height: 8px; border-radius: 999px; background: color-mix(in srgb, rgb(251, 146, 60) 16%, transparent); overflow: hidden; }
+.money-bar > span { display: block; height: 100%; border-radius: 999px; background: rgb(251, 146, 60); }
+.money-bar.over > span { background: var(--warn); }
+.money-bar.thin { height: 6px; align-self: center; }
+.money-cats { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.money-cats li { display: grid; grid-template-columns: 9rem 1fr auto; gap: 12px; font-size: 13.5px; align-items: center; font-variant-numeric: tabular-nums; }
 .money-goals { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .money-goals .goal { display: inline-flex; gap: 6px; align-items: center; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line); font-size: 12.5px; background: var(--surface-2); }
 .goal-name { color: var(--text); }

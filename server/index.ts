@@ -71,6 +71,7 @@ import { dayHistory } from "./history.js";
 import { ackPush, deliverByPush, sendTest, subscribe as pushSubscribe, unsubscribe as pushUnsubscribe, vapidPublicKey } from "./push.js";
 import { cancelReminder, completeReminder, createReminder, editReminder, snoozeReminder, tickReminders } from "./reminders.js";
 import { syncScheduleReminders } from "./scheduleReminders.js";
+import { syncMeetingSeries } from "./meetingSeries.js";
 import { ActionRequest, runAction, setTaskFields, undoAction } from "./commands.js";
 import { linkTask, setMilestoneStatus, setProjectStatus } from "./projects.js";
 import { addMemory, removeMemory, updateMemory } from "./memory.js";
@@ -1052,11 +1053,18 @@ if (isMain) {
     }
   }, 15 * 60 * 1000).unref();
   // Fire reminders when their time comes, whether or not the app is open. Delivery to closed apps is by push (opt-in).
+  const seriesDay: Record<string, string> = {};
   const fireReminders = async () => {
     for (const ws of ["personal", "demo"] as const) {
       const db = getDb(ws);
       try {
         const tzNow = resolveTimezone(getProfile(db), getSetting(db, "last_timezone") ?? undefined);
+        // Weekly classes and meetings stay four weeks ahead (once a day, and right after a restart).
+        const d = localNow(tzNow).date;
+        if (seriesDay[ws] !== d) {
+          syncMeetingSeries(db, d);
+          seriesDay[ws] = d;
+        }
         syncScheduleReminders(db, tzNow);
         await tickReminders(db, tzNow, ws === "personal" ? deliverByPush(db) : undefined);
       } catch (e) {
