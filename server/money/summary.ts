@@ -42,8 +42,16 @@ function asks(db: DB, today: string, cash: CashResult, m: Moratorium, hasPlan: b
   const askBank = !answered || addDaysIso(answered, BANK_REASK_DAYS) <= today;
   if (!askBank) {
     /* answered recently */
-  } else if (hasPlan && (m.status === "pending" || m.status === "unknown")) out.push({ kind: "bank", text: "Has the bank replied about the EMI moratorium?" });
+  } else if (hasPlan && (m.status === "pending" || m.status === "unknown")) out.push({ kind: "bank", text: "Has the bank replied about pausing your education loan EMI (the moratorium)?" });
   else if (m.status === "approved" && !m.written) out.push({ kind: "bank", text: "Do you have the bank's approval in writing yet?" });
+  // A bill whose day has passed and isn't marked paid: ask, rather than keep counting it as due (asked again after 3 days).
+  for (const d of listOccurrences(db)) {
+    if (d.direction !== "out" || d.status !== "open" || !d.dueDate || d.dueDate >= today || d.dueDate < addDaysIso(today, -45)) continue;
+    if (d.condition === "moratorium" && m.status === "approved") continue;
+    const asked = getSetting(db, `bill_asked:${d.id}`);
+    if (asked && addDaysIso(asked, 3) > today) continue;
+    out.push({ kind: "bill_paid", text: `Did you pay ${d.title} (${rupees((d.amount ?? 0) - d.paid)}, due ${shortDate(d.dueDate)})? Until you say so, Nikki counts it as still due.`, id: d.id });
+  }
   const salary = listTemplates(db).find((t) => t.direction === "in" && t.category === "salary");
   if (salary && !salary.dayOfMonth) out.push({ kind: "salary_day", text: "Which day of the month does your salary usually arrive?", id: salary.id });
   const due = listTemplates(db).find((t) => t.direction === "out" && t.category === "card_minimum" && !t.dayOfMonth);
@@ -77,7 +85,7 @@ export function moneyState(db: DB, today: string): MoneyState {
     goals,
     asks: asks(db, today, cash, moratorium, !!meta),
     moratorium: moratorium.status,
-    suggestions: listSuggestions(db),
+    suggestions: listSuggestions(db, today),
     review: weekReview(db, today, goals),
     nextPlan: nextPlanDraft(db, today, goals),
   };

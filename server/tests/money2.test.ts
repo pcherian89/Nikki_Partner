@@ -11,7 +11,9 @@ process.env.DATABASE_PATH = path.join(tmp, "nikki.db");
 process.env.ANTHROPIC_API_KEY = "";
 process.env.NIKKI_FAKE_NOW = "2027-01-05T04:30:00Z";
 
-const { getDb, wipe, listTasks, updateTask, setSetting, getSetting } = (await import("../db.js")) as any;
+const dbMod = (await import("../db.js")) as any;
+const { getDb, wipe, listTasks, updateTask, setSetting, getSetting } = dbMod;
+const getDbHelpers = () => dbMod;
 const ledger = (await import("../money/ledger.js")) as any;
 const { loadPlan, parseSeed, syncPlanWindow, getPlanMeta } = (await import("../money/plan.js")) as any;
 const { moneyState, moneyDetail } = (await import("../money/summary.js")) as any;
@@ -22,7 +24,7 @@ const { effectiveItemAreas } = (await import("../areas.js")) as any;
 
 const db = () => getDb("personal");
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-const KEYS = ["recovery_plan", "plan_window_day", "fin_moratorium", "fin_living_monthly", "fin_living_override", "fin_bank_answered", "fin_week_reviewed", "fin_next_plan", "fin_daily_day"];
+const KEYS = ["recovery_plan", "plan_window_day", "fin_moratorium", "fin_living_monthly", "fin_living_override", "fin_bank_answered", "fin_week_reviewed", "fin_next_plan", "fin_daily_day", "fin_tidy_v2"];
 beforeEach(() => {
   wipe(db());
   for (const t of ["fin_milestones", "fin_goal_status", "fin_suggestions", "fin_events", "fin_month_close"]) db().prepare(`DELETE FROM ${t}`).run();
@@ -123,19 +125,51 @@ test("goals: a late critical plan step makes its goal off track", () => {
   assert.equal(goal(moneyState(db(), "2027-01-05"), "TST-DEBT").status, "achieved");
 });
 
-test("suggestions: the bank's refusal proposes the plan's steps once; Nikki's own work is not a task; accept makes a task in its area", () => {
+test("next steps: the bank's refusal adds plain-worded tasks in their area, once; removing one deletes its task", () => {
   load("2026-12-28");
   ledger.setMoratorium(db(), { status: "denied", from: null, until: null, written: false }, "2027-01-05");
   let s = moneyState(db(), "2027-01-05");
-  assert.deepEqual(s.suggestions.map((x: any) => x.title), ["Urgent talk with the bank", "Pause optional spending"], "'Reforecast' is the calculator's job");
+  assert.deepEqual(s.suggestions.map((x: any) => x.title).sort(), ["Pause any spending that can wait, and rethink the timing of the move", "Talk to the bank (and an adviser) urgently about paying the EMI"]);
+  const tasks = () => listTasks(db()).filter((t: any) => /bank \(and an adviser\)|Pause any spending/.test(t.title));
+  assert.equal(tasks().length, 2, "added straight to the task list");
+  assert.equal(tasks()[0].plannedDate, "2027-01-05");
+  assert.equal(effectiveItemAreas(db())[`task:${tasks()[0].id}`], "personal");
+  assert.match(tasks()[0].notes, /^Why: The bank refused/);
+  moneyState(db(), "2027-01-06");
+  rules.raiseEvent(db(), "BANK-DENIED", "again", "2027-01-06", "The bank refused the relief.");
+  assert.equal(tasks().length, 2, "a step still open on the list is never added twice");
+  assert.ok(rules.removeAdded(db(), s.suggestions[0].id));
+  assert.equal(tasks().length, 1);
   s = moneyState(db(), "2027-01-06");
-  assert.equal(s.suggestions.length, 2, "the same event never proposes twice");
-  const task = rules.acceptSuggestion(db(), s.suggestions[0].id, "2027-01-06");
-  assert.equal(task.title, "Urgent talk with the bank");
-  assert.equal(task.plannedDate, "2027-01-06");
-  assert.equal(effectiveItemAreas(db())[`task:${task.id}`], "personal");
-  assert.ok(rules.dismissSuggestion(db(), s.suggestions[1].id));
-  assert.equal(moneyState(db(), "2027-01-06").suggestions.length, 0);
+  assert.equal(s.suggestions.length, 1);
+});
+
+test("old suggestions waiting for a tap become tasks once, and the plan's reserve stops counting until set aside", () => {
+  load("2026-12-28");
+  db().prepare("INSERT INTO fin_events (id, rule_id, event_key, note, date, created_at) VALUES ('e1', 'BANK-PENDING', 'BANK-PENDING:2027-01-04', '', '2027-01-05', '2027-01-05')").run();
+  db().prepare("INSERT INTO fin_suggestions (id, rule_id, dedupe_key, title, why, status, created_at) VALUES ('s1', 'BANK-PENDING', 'BANK-PENDING:2027-01-04:0', 'Track missing papers', 'x', 'proposed', '2027-01-05')").run();
+  ledger.setEarmark(db(), { id: "plan:TST:reserve", name: "Emergency reserve", amount: P(30000) });
+  db().prepare("UPDATE fin_earmarks SET updated_at = created_at WHERE id = 'plan:TST:reserve'").run();
+  rules.moneyTidyV2(db(), "2027-01-05");
+  assert.equal(db().prepare("SELECT COUNT(*) AS n FROM fin_suggestions WHERE status = 'proposed'").get().n, 0);
+  assert.equal(db().prepare("SELECT COUNT(*) AS n FROM fin_events WHERE event_key = 'BANK-PENDING:2027-01-04'").get().n, 0, "the event can add its steps again, in plain words");
+  assert.equal(ledger.listEarmarks(db()).length, 0, "a reserve you haven't built isn't subtracted from your cash");
+  ledger.setReserveAside(db(), "TST", P(5000));
+  assert.equal(ledger.listEarmarks(db())[0].amount, P(5000));
+});
+
+test("a bill past its day is asked about; 'paid' after your last balance lowers cash; 'not yet' waits 3 days", () => {
+  load("2026-12-28");
+  const card = ledger.listTemplates(db()).find((t: any) => t.category === "card_minimum");
+  ledger.updateTemplate(db(), card.id, { dayOfMonth: 3, confirmed: true }, "2027-01");
+  ledger.addSnapshot(db(), { scope: "total", accountId: null, amount: P(50000), asOfDate: "2027-01-02" });
+  let s = moneyState(db(), "2027-01-05");
+  const ask = s.asks.find((a: any) => a.kind === "bill_paid");
+  assert.match(ask.text, /Did you pay .*₹7,000, due January 3/);
+  ledger.markBillPaid(db(), ask.id, "2027-01-05");
+  s = moneyState(db(), "2027-01-05");
+  assert.equal(s.cash.amount, P(43000), "paid on the 3rd, after the balance of the 2nd");
+  assert.ok(!s.asks.some((a: any) => a.kind === "bill_paid"));
 });
 
 test("suggestions: chat mentions and review dates; ordinary task messages raise nothing", () => {
@@ -145,10 +179,12 @@ test("suggestions: chat mentions and review dates; ordinary task messages raise 
   assert.equal(rules.chatEvent("Remind me to prepare the interview slides"), null);
   assert.equal(rules.chatEvent("Lunch with Ravi tomorrow"), null);
   load("2026-12-28");
-  assert.equal(rules.raiseEvent(db(), "JOB-INTERVIEW", "2027-01-05:acme", "2027-01-05", "You mentioned an interview."), 1);
-  const s = moneyState(db(), "2027-01-14");
-  assert.ok(s.suggestions.some((x: any) => x.title === "Review the sale plan" && x.date === "2027-01-20"), "a week before the plan's review date");
-  assert.equal(s.suggestions.find((x: any) => x.rule === "JOB-INTERVIEW").area, "personal");
+  assert.equal(rules.raiseEvent(db(), "JOB-INTERVIEW", "2027-01-05:acme", "2027-01-05", "You mentioned an interview."), 2);
+  moneyState(db(), "2027-01-14");
+  const review = listTasks(db()).find((t: any) => /property sale plan/.test(t.title));
+  assert.equal(review.plannedDate, "2027-01-20", "added a week ahead, on the plan's review date");
+  const prep = listTasks(db()).find((t: any) => t.title === "Prepare for the interview");
+  assert.equal(effectiveItemAreas(db())[`task:${prep.id}`], "personal");
 });
 
 test("month close: asked on the 1st, closed from your balance, then judged against the plan", () => {
@@ -240,4 +276,14 @@ test("old months' repeating bills don't count as due now", () => {
   ledger.addSnapshot(db(), { scope: "total", accountId: null, amount: P(50000), asOfDate: "2027-02-03" });
   const s = moneyDetail(db(), "2027-02-03");
   assert.ok(s.upcoming.every((u: any) => !u.month || u.month >= "2027-02"), "December and January estimates are not listed as coming up");
+});
+
+test("still waiting on the bank adds no follow-up while a bank step is already open on the list", () => {
+  load("2026-12-18");
+  ledger.setMoratorium(db(), { status: "pending", from: null, until: null, written: false }, "2026-12-19");
+  syncPlanWindow(db(), "2026-12-21", true);
+  const { createTask } = getDbHelpers();
+  createTask(db(), { title: "Call the lender about the relief" });
+  moneyState(db(), "2026-12-21");
+  assert.equal(db().prepare("SELECT COUNT(*) AS n FROM fin_suggestions WHERE rule_id = 'BANK-PENDING'").get().n, 0);
 });

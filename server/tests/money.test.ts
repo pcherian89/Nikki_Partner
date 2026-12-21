@@ -245,6 +245,36 @@ test("bank question: 'still waiting' is remembered; Nikki asks again 3 days late
 
 // ---------- talking about money ----------
 
+test("chat: plain spending is saved straight away with Undo; cash goes down; Undo puts it back", async () => {
+  loadPlan(db(), parseSeed(fakeSeed()), TODAY);
+  ledger.addSnapshot(db(), { scope: "total", accountId: null, amount: P(10000), asOfDate: "2026-12-19" });
+  const m = await say("spent 500 on fuel");
+  assert.match(m.text, /^Recorded ₹500 spent on fuel, today\./);
+  assert.deepEqual((m.meta as any).quickReplies, ["Undo"]);
+  assert.equal(moneyState(db(), TODAY).cash.amount, P(9500));
+  const u = await say("Undo");
+  assert.match(u.text, /^Undone/);
+  assert.equal(moneyState(db(), TODAY).cash.amount, P(10000));
+});
+
+test("chat: two spends in one message are both saved (with or without 'spent'), one Undo removes both", async () => {
+  loadPlan(db(), parseSeed(fakeSeed()), TODAY);
+  ledger.addSnapshot(db(), { scope: "total", accountId: null, amount: P(10000), asOfDate: "2026-12-19" });
+  let m = await say("Spent 600 on beers and 850 on netlify");
+  assert.match(m.text, /^Recorded 2 spends today: ₹600 on beers and ₹850 on netlify \(₹1,450 in all\)/);
+  assert.equal(moneyState(db(), TODAY).cash.amount, P(8550));
+  const cats = db().prepare("SELECT category FROM fin_entries ORDER BY amount_paise").all().map((r: any) => r.category);
+  assert.deepEqual(cats, ["food", "subscriptions"]);
+  m = await say("Undo");
+  assert.match(m.text, /^Undone: those 2 entries are removed/);
+  assert.equal(moneyState(db(), TODAY).cash.amount, P(10000));
+  m = await say("300 on coffee and 1,200 on groceries");
+  assert.match(m.text, /^Recorded 2 spends/);
+  assert.equal(moneyState(db(), TODAY).cash.amount, P(8500));
+  m = await say("450 on lunch");
+  assert.match(m.text, /^Recorded ₹450 spent on lunch/);
+});
+
 const say = async (text: string) => (await runTurn({ db: db(), ws: "personal", text, kind: "chat", timezone: "Asia/Kolkata" } as any)).message;
 
 test("chat: a balance, then salary already in it, then an expense: shown first, saved on yes, cash right", async () => {
@@ -289,9 +319,10 @@ test("chat: can I afford it? answers from the calculator with both loan outcomes
   ledger.setLivingOverride(db(), { amount: P(9000), until: "2027-01-31" });
   // The EMI and card minimums from the plan, with dates unknown, both count inside the window.
   const m = await say("Can I afford ₹15,000 for a trip?");
-  assert.match(m.text, /you have ₹4,000 you could spend/);
-  assert.match(m.text, /₹66,000 short of keeping your reserve/);
-  assert.match(m.text, /I wouldn't commit to ₹15,000 for trip|I wouldn't commit to ₹15,000/);
+  // No reserve has been set aside yet (the plan's reserve is a target), so it isn't subtracted.
+  assert.match(m.text, /you have ₹34,000 you could spend/);
+  assert.match(m.text, /₹36,000 short of covering what's due/);
+  assert.match(m.text, /I wouldn't commit to ₹15,000 for the trip/);
   assert.match(m.text, /Is your next EMI date confirmed\?/);
 });
 

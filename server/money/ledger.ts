@@ -269,6 +269,29 @@ export function listEarmarks(db: DB): (Earmark & { purpose: string; releaseCondi
   }));
 }
 
+/**
+ * You said a bill is paid. If its day is on or before your latest balance, that balance already shows the payment, so
+ * it is just marked paid; if it's after, it's recorded as money out on its day so your cash goes down.
+ */
+export function markBillPaid(db: DB, id: string, today: string) {
+  const d = db.prepare("SELECT * FROM fin_due WHERE id = ? AND status = 'open' AND direction = 'out'").get(id) as DueRow | undefined;
+  if (!d) return false;
+  const left = (d.amount_paise ?? 0) - d.paid_paise;
+  const last = (db.prepare("SELECT MAX(as_of_date) AS d FROM fin_snapshots WHERE status = 'active'").get() as { d: string | null }).d;
+  const day = d.due_date && d.due_date <= today ? d.due_date : today;
+  if (left > 0 && last && day > last) addEntry(db, { date: day, kind: "debt_payment", category: d.category, amount: left, accountId: null, toAccountId: null, inSnapshot: false, note: d.title, dueId: id });
+  else db.prepare("UPDATE fin_due SET paid_paise = COALESCE(amount_paise, paid_paise), status = 'paid', updated_at = ? WHERE id = ?").run(clockIso(), id);
+  return true;
+}
+
+/** Money you've actually put aside for a reserve (0 takes it out of the sums; the plan's target stays). */
+export function setReserveAside(db: DB, planId: string, amount: number) {
+  const id = `plan:${planId}:reserve`;
+  const row = db.prepare("SELECT name FROM fin_earmarks WHERE id = ?").get(id) as { name: string } | undefined;
+  setEarmark(db, { id, name: row?.name ?? "Emergency reserve", amount, purpose: "Protected; not for spending.", releaseCondition: "Only for a genuine emergency." });
+  if (amount <= 0) db.prepare("UPDATE fin_earmarks SET status = 'target' WHERE id = ?").run(id);
+}
+
 export function setEarmark(db: DB, e: { id?: string; name: string; amount: number; purpose?: string; releaseCondition?: string }) {
   const id = e.id ?? newId("ear");
   const now = clockIso();

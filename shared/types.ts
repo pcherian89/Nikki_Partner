@@ -626,7 +626,7 @@ export interface MilestoneView {
   evidence: string;
   targetDate: string | null;
   /** How you update it: a number (count), "done" with evidence (verified), or nothing (Nikki works it out). */
-  input: "count" | "verified" | null;
+  input: "count" | "verified" | "amount" | null;
   value: number | null;
   verified: boolean;
   asOf: string | null;
@@ -639,7 +639,7 @@ export interface GoalStatusView {
   milestones?: MilestoneView[];
 }
 export interface MoneyAsk {
-  kind: "balance" | "bank" | "salary_day" | "card_day" | "month_close";
+  kind: "balance" | "bank" | "salary_day" | "card_day" | "month_close" | "bill_paid";
   text: string;
   /** For a day-of-month question: the repeating bill or income it sets. */
   id?: string;
@@ -652,6 +652,8 @@ export interface MoneySuggestion {
   area: string | null;
   goalId: string | null;
   date: string | null;
+  taskId: string | null;
+  done: boolean;
 }
 export interface WeekReview {
   sunday: string;

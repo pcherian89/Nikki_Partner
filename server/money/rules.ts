@@ -1,4 +1,4 @@
-import { clockIso, createTask, getSetting, newId, setSetting, type DB } from "../db.js";
+import { clockIso, createTask, deleteTask, getSetting, newId, setSetting, type DB } from "../db.js";
 import { setItemArea } from "../areas.js";
 import { logActivity } from "../system/activity.js";
 import type { GoalStatusView, MoneySuggestion, NextPlanDraft, WeekReview } from "../../shared/types.js";
@@ -9,9 +9,9 @@ import { getPlanMeta, syncPlanWindow, type PlanMeta } from "./plan.js";
 import { monthEnd } from "./health.js";
 
 /**
- * When something changes, Nikki proposes the next steps (from the plan's follow-up rules) as suggestions you accept
- * with a tap (it becomes an ordinary task in the right area) or dismiss. Each event proposes once: the same event never
- * proposes twice. Nikki never acts outside the app on her own. Lines in a rule that are Nikki's own work ("reforecast",
+ * When something changes, Nikki adds the plan's next steps to your task list herself, in the right area (owner
+ * decision, 21 Dec 2026: no accept step). Remove any you don't want, like any task. Each event adds its steps once,
+ * and a step that is still open on your list is never added again. Nikki never acts outside the app on her own. Lines in a rule that are Nikki's own work ("reforecast",
  * "keep ... out of cash") are done by the calculator, not handed to you as tasks.
  *
  * Also here: the weekly review (Sundays), closing a month (actuals vs the locked baseline), and the draft of the next
@@ -21,19 +21,22 @@ import { monthEnd } from "./health.js";
 const day = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
 const monthName = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleString("en-US", { month: "long", timeZone: "UTC" });
 
-/** Generic wording used when a plan file has no rule text of its own. */
-const DEFAULT_PROPOSALS: Record<string, string[]> = {
-  "BANK-APPROVED": ["Note the relief's start and end dates, interest and the next EMI date", "Set a reminder a month before the EMI restarts"],
-  "BANK-PENDING": ["Follow up with the bank on the relief request", "Check which papers the bank still needs"],
-  "BANK-DENIED": ["Talk to the bank and an adviser about the EMI urgently", "Review spending you can pause, and the timing of the move"],
-  "CARD-REGISTER": ["Set reminders for each card's minimum payment", "Compare card interest rates before paying extra on any card"],
-  "CASH-SHORTFALL": ["Look at which spending can wait until the next income", "Ask the bank or an adviser about the bills you can't cover"],
+/**
+ * Plain wording for each rule's next steps (owner request, 21 Dec 2026: the plan file's shorthand, like "Track missing
+ * papers", wasn't clear). A rule without wording here uses the plan file's own lines.
+ */
+const PLAIN: Record<string, string[]> = {
+  "BANK-APPROVED": ["Write down the relief's start and end dates, the interest and the next EMI date", "Set a reminder a month before the EMI starts again"],
+  "BANK-PENDING": ["Call the bank about the EMI relief and ask for their answer in writing", "Ask the bank which papers they still need from you, and send them"],
+  "BANK-DENIED": ["Talk to the bank (and an adviser) urgently about paying the EMI", "Pause any spending that can wait, and rethink the timing of the move"],
+  "CARD-REGISTER": ["Set a reminder for each card's minimum payment", "Before paying extra on any card, compare their interest rates"],
+  "CASH-SHORTFALL": ["Decide which spending can wait until your next income", "If a bill can't be covered, call that lender before it's due"],
   "JOB-INTERVIEW": ["Prepare for the interview", "Research the company and the role"],
   "JOB-OFFER": ["Compare the offer: take-home pay, costs and joining date"],
-  "COACH-CHANGE": ["Decide the next step with this client and check your hours"],
-  "PROPERTY-OFFER": ["Check the buyer's funding and the ownership papers", "Get an estimate of what you'd receive after the loan is paid off"],
-  "MOVE-GAP": ["Recheck how ready the move fund is after other bills", "Talk through the move timing with your family"],
-  "PROPERTY-REVIEW": ["Review the property sale plan and the backup repayment plan"],
+  "COACH-CHANGE": ["Decide the next step with this client, and check you still have the hours"],
+  "PROPERTY-OFFER": ["Check the buyer can pay and that your ownership papers are in order", "Get an estimate of what you'd receive after the loan is paid off"],
+  "MOVE-GAP": ["Recheck how much of the move fund is ready after other bills", "Talk through the move timing with your family"],
+  "PROPERTY-REVIEW": ["Review the property sale plan and the backup plan for repaying the loan"],
 };
 const NIKKI_DOES = /^(reforecast|retain|keep|recalculate readiness|surface)/i;
 
@@ -42,7 +45,7 @@ const areaFor = (goalId: string | null) => (goalId ? AREA_FOR_GOAL[goalId.split(
 
 function ruleOf(meta: PlanMeta | null, ruleId: string): { goalId: string | null; propose: string[] } {
   const r = (meta?.rules ?? []).find((x) => x.rule_id === ruleId) as { goal_id?: string | null; propose?: string[] } | undefined;
-  const propose = (r?.propose?.length ? r.propose : DEFAULT_PROPOSALS[ruleId] ?? []).filter((p) => !NIKKI_DOES.test(p.trim()));
+  const propose = (PLAIN[ruleId] ?? (r?.propose ?? []).filter((p) => !NIKKI_DOES.test(p.trim()))).slice(0, 3);
   return { goalId: r?.goal_id ?? null, propose };
 }
 
@@ -55,27 +58,28 @@ export function raiseEvent(db: DB, ruleId: string, eventKey: string, today: stri
   const { goalId, propose } = ruleOf(meta, ruleId);
   let n = 0;
   propose.forEach((title, i) => {
-    n += db
+    // Already on your list and not done? Don't add it twice.
+    const open = db.prepare("SELECT 1 FROM fin_suggestions s JOIN tasks t ON t.id = s.task_id WHERE s.title = ? AND s.status = 'added' AND t.deleted = 0 AND t.status != 'done'").get(title);
+    if (open) return;
+    const id = newId("fsg");
+    const added = db
       .prepare("INSERT OR IGNORE INTO fin_suggestions (id, rule_id, dedupe_key, title, why, area, goal_id, planned_date, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?)")
-      .run(newId("fsg"), ruleId, `${key}:${i}`, title.slice(0, 200), why.slice(0, 300), areaFor(goalId), goalId, when ?? today, clockIso()).changes;
+      .run(id, ruleId, `${key}:${i}`, title.slice(0, 200), why.slice(0, 300), areaFor(goalId), goalId, when ?? today, clockIso()).changes;
+    if (added && acceptSuggestion(db, id, today)) n++;
   });
   logActivity(db, "system", "money.event", null, { rule: ruleId });
   return n;
 }
 
-export function listSuggestions(db: DB): MoneySuggestion[] {
-  return (db.prepare("SELECT * FROM fin_suggestions WHERE status = 'proposed' ORDER BY created_at, dedupe_key").all() as { id: string; rule_id: string; title: string; why: string; area: string | null; goal_id: string | null; planned_date: string | null }[]).map((r) => ({
-    id: r.id,
-    rule: r.rule_id,
-    title: r.title,
-    why: r.why,
-    area: r.area,
-    goalId: r.goal_id,
-    date: r.planned_date,
-  }));
+/** What Nikki added to your list in the last 7 days because something changed (shown on the Money page). */
+export function listSuggestions(db: DB, today?: string): MoneySuggestion[] {
+  const since = today ? addDaysIso(today, -7) : "0000";
+  return (db.prepare("SELECT s.*, t.status AS tstatus, t.deleted AS tdel, t.planned_date AS tday FROM fin_suggestions s LEFT JOIN tasks t ON t.id = s.task_id WHERE s.status = 'added' AND substr(s.created_at, 1, 10) >= ? ORDER BY s.created_at DESC, s.dedupe_key").all(since) as { id: string; rule_id: string; title: string; why: string; area: string | null; goal_id: string | null; planned_date: string | null; task_id: string | null; tstatus: string | null; tdel: number | null; tday: string | null }[])
+    .filter((r) => r.task_id && !r.tdel)
+    .map((r) => ({ id: r.id, rule: r.rule_id, title: r.title, why: r.why, area: r.area, goalId: r.goal_id, date: r.tday ?? r.planned_date, taskId: r.task_id, done: r.tstatus === "done" }));
 }
 
-/** You accepted: it becomes an ordinary task on its day, in its area. */
+/** Makes the step an ordinary task on its day, in its area. */
 export function acceptSuggestion(db: DB, id: string, today: string, date?: string) {
   const s = db.prepare("SELECT * FROM fin_suggestions WHERE id = ? AND status = 'proposed'").get(id) as { id: string; title: string; why: string; area: string | null; goal_id: string | null; planned_date: string | null } | undefined;
   if (!s) return null;
@@ -83,19 +87,28 @@ export function acceptSuggestion(db: DB, id: string, today: string, date?: strin
   const goal = s.goal_id ? (db.prepare("SELECT name FROM fin_goals WHERE id = ?").get(s.goal_id) as { name: string } | undefined)?.name : null;
   const task = createTask(db, {
     title: s.title,
-    notes: [s.why, goal ? `Goal: ${goal}` : "", "Suggested by Nikki from your plan's follow-up rules."].filter(Boolean).join("\n"),
+    notes: [`Why: ${s.why}`, goal ? `Goal: ${goal}` : "", "Added by Nikki from your plan's follow-up rules. Remove it if you don't need it."].filter(Boolean).join("\n"),
     priority: "high",
     plannedDate: date ?? (s.planned_date && s.planned_date > today ? s.planned_date : today),
     projectId: meta ? `pj_${meta.planId.toLowerCase()}` : null,
     source: "nikki",
   });
   if (s.area) setItemArea(db, `task:${task.id}`, s.area);
-  db.prepare("UPDATE fin_suggestions SET status = 'accepted', task_id = ?, decided_at = ? WHERE id = ?").run(task.id, clockIso(), id);
+  db.prepare("UPDATE fin_suggestions SET status = 'added', task_id = ?, decided_at = ? WHERE id = ?").run(task.id, clockIso(), id);
   return task;
 }
 
 export function dismissSuggestion(db: DB, id: string) {
   return db.prepare("UPDATE fin_suggestions SET status = 'dismissed', decided_at = ? WHERE id = ? AND status = 'proposed'").run(clockIso(), id).changes > 0;
+}
+
+/** You didn't want a step Nikki added: its task goes (like deleting any task) and it isn't added again for that event. */
+export function removeAdded(db: DB, id: string) {
+  const s = db.prepare("SELECT task_id FROM fin_suggestions WHERE id = ? AND status = 'added'").get(id) as { task_id: string | null } | undefined;
+  if (!s) return false;
+  if (s.task_id) deleteTask(db, s.task_id);
+  db.prepare("UPDATE fin_suggestions SET status = 'removed', decided_at = ? WHERE id = ?").run(clockIso(), id);
+  return true;
 }
 
 /** Things you mention in chat that the plan has a rule for. Returns the rule, or null. */
@@ -277,8 +290,11 @@ export function noticeEvents(db: DB, today: string, safe: SafeResult, goals: Goa
   const answered = bankAnsweredOn(db);
   if (m.status === "approved" && m.written) n += raiseEvent(db, "BANK-APPROVED", `written:${m.from ?? answered ?? today}`, today, "The bank approved the relief in writing.");
   if (m.status === "denied") n += raiseEvent(db, "BANK-DENIED", answered ?? today, today, "The bank refused the relief.");
-  if ((m.status === "pending" || (m.status === "approved" && !m.written)) && answered) n += raiseEvent(db, "BANK-PENDING", weekStart(today), today, "Still no written answer from the bank.");
-  if (safe.known && safe.shortfall > 0) n += raiseEvent(db, "CASH-SHORTFALL", today.slice(0, 7), today, `You're ${rupees(safe.shortfall)} short of covering bills before ${day(safe.horizonEnd)}.`);
+  // Still waiting on the bank: add follow-ups only when nothing about the bank is already open on your list (the plan's
+  // own bank step usually is), so the same job never shows twice.
+  const bankTaskOpen = (db.prepare("SELECT title FROM tasks WHERE deleted = 0 AND status != 'done'").all() as { title: string }[]).some((t) => /\b(bank|lender|moratorium|emi)\b/i.test(t.title));
+  if ((m.status === "pending" || (m.status === "approved" && !m.written)) && answered && !bankTaskOpen) n += raiseEvent(db, "BANK-PENDING", weekStart(today), today, "The bank hasn't confirmed the EMI relief in writing yet.");
+  if (safe.known && safe.shortfall > 0) n += raiseEvent(db, "CASH-SHORTFALL", today.slice(0, 7), today, `Your cash didn't cover your bills before ${day(safe.horizonEnd)} (see Where you stand).`);
   const card = goals.flatMap((g) => g.milestones ?? []).find((x) => /^DEBT-02$/.test(x.id));
   if (card?.verified) n += raiseEvent(db, "CARD-REGISTER", "verified", today, "You confirmed your card details.");
   for (const r of meta.rules ?? []) {
@@ -289,3 +305,18 @@ export function noticeEvents(db: DB, today: string, safe: SafeResult, goals: Goa
 }
 
 export const _test = { ruleOf, areaFor, nextMonth };
+
+/**
+ * One-time tidy-up (21 Dec 2026): suggestions waiting for a tap become tasks with plain wording (no accept step any
+ * more), duplicates go, and the plan's reserve stops counting as money already set aside until you say so.
+ */
+export function moneyTidyV2(db: DB, today: string) {
+  if (getSetting(db, "fin_tidy_v2")) return;
+  db.transaction(() => {
+    const waiting = db.prepare("SELECT DISTINCT substr(dedupe_key, 1, length(dedupe_key) - 2) AS ev FROM fin_suggestions WHERE status = 'proposed'").all() as { ev: string }[];
+    db.prepare("DELETE FROM fin_suggestions WHERE status = 'proposed'").run();
+    for (const w of waiting) if (!db.prepare("SELECT 1 FROM fin_suggestions WHERE dedupe_key LIKE ?").get(`${w.ev}:%`)) db.prepare("DELETE FROM fin_events WHERE event_key = ?").run(w.ev);
+    db.prepare("UPDATE fin_earmarks SET status = 'target' WHERE id LIKE 'plan:%:reserve' AND status = 'active' AND updated_at = created_at").run();
+    setSetting(db, "fin_tidy_v2", today);
+  })();
+}

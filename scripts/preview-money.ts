@@ -66,6 +66,15 @@ if (process.env.PREVIEW_SCENARIO === "feb") {
   setMilestone(db, "FR27-COACH", "COACH-01", { n: 1 }, "2027-02-14");
   setMilestone(db, "FR27-COACH", "COACH-02", { n: 0 }, "2027-02-14");
   raiseEvent(db, "JOB-INTERVIEW", "2027-02-14:example", today, "You mentioned an interview.");
+} else if (process.env.PREVIEW_SCENARIO === "dec21") {
+  // Example figures only: a small balance, card day 12 and salary day 28 set, the bank still waiting.
+  loadPlan(db, parseSeed(seed), "2026-12-18");
+  ledger.addSnapshot(db, { scope: "total", accountId: null, amount: 412_300, asOfDate: "2026-12-18" });
+  for (const t of ledger.listTemplates(db)) {
+    if (t.category === "card_minimum") ledger.updateTemplate(db, t.id, { dayOfMonth: 12, confirmed: true }, "2026-12");
+    if (t.category === "salary") ledger.updateTemplate(db, t.id, { dayOfMonth: 28, confirmed: true }, "2026-12");
+  }
+  ledger.setMoratorium(db, { status: "pending", from: null, until: null, written: false }, "2026-12-17");
 } else if (!process.env.PREVIEW_NOPLAN) loadPlan(db, parseSeed(seed), today);
 
 if (!process.env.PREVIEW_EMPTY && !process.env.PREVIEW_NOPLAN && !process.env.PREVIEW_SCENARIO) {

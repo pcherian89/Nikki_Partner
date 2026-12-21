@@ -1,5 +1,5 @@
 import { syncScheduleReminders } from "./scheduleReminders.js";
-import { answerAccount, answerProposal, isMoneyMessage, moneyAnswer, type MoneyProposal } from "./money/chat.js";
+import { answerAccount, answerProposal, answerUndo, isMoneyMessage, moneyAnswer, type MoneyProposal } from "./money/chat.js";
 import { chatEvent, raiseEvent } from "./money/rules.js";
 import { getPlanMeta } from "./money/plan.js";
 import { AREAS, areaInWords, isArea, type AreaId } from "../shared/areas.js";
@@ -594,8 +594,9 @@ async function runTurnInner(input: TurnInput): Promise<{ message: ChatMessage; p
       return { message, proposal: null };
     }
     // Money: a balance, something spent or received, "can I afford…?". Code reads it; nothing is saved until your yes.
-    const moneyMeta = lastNikki?.meta as { moneyProposal?: MoneyProposal; moneyAwait?: { proposal: MoneyProposal } } | undefined;
+    const moneyMeta = lastNikki?.meta as { moneyProposal?: MoneyProposal; moneyAwait?: { proposal: MoneyProposal }; moneyUndo?: string } | undefined;
     const moneyReply =
+      (moneyMeta?.moneyUndo ? answerUndo(db, moneyMeta.moneyUndo, input.text, today) : null) ??
       (moneyMeta?.moneyProposal ? answerProposal(db, moneyMeta.moneyProposal, input.text, today) : null) ??
       (moneyMeta?.moneyAwait ? answerAccount(db, moneyMeta.moneyAwait.proposal, input.text, today) : null);
     let money = moneyReply;

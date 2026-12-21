@@ -99,19 +99,16 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
       </section>
 
       {d.suggestions.length > 0 && (
-        <section className="card area-section" aria-label="Nikki suggests">
-          {head("Nikki suggests", "Next steps from your plan's rules, because something changed. Add the ones you want; each becomes a task in its area.")}
+        <section className="card area-section" aria-label="Nikki added to your tasks">
+          {head("Nikki added to your tasks", "Next steps from your plan, added because something changed. They're on your task list in the right area; remove any you don't need.")}
           <ul className="dash-list">
             {d.suggestions.map((x) => (
-              <li key={x.id} className="dash-row suggestion-row">
+              <li key={x.id} className={`dash-row suggestion-row ${x.done ? "done" : ""}`}>
                 <span className="dash-row-main">
-                  <span className="dash-row-title">{x.title}</span>
-                  <span className="dash-row-detail">{x.why}{x.date && x.date > today ? ` · for ${dayWord(x.date, today)}` : ""}</span>
+                  <span className="dash-row-title">{x.done ? "✓ " : ""}{x.title}</span>
+                  <span className="dash-row-detail">Why: {x.why}{x.date ? ` · ${x.done ? "done" : `on your list for ${dayWord(x.date, today)}`}` : ""}</span>
                 </span>
-                <span className="row gap">
-                  <button className="btn small primary" onClick={() => void call(`/api/money/suggestions/${x.id}`, { action: "accept" }).then((ok) => ok && actions.toast({ text: "Added to your tasks." }))}>Add to tasks</button>
-                  <button className="btn small ghost" onClick={() => void call(`/api/money/suggestions/${x.id}`, { action: "dismiss" })}>Not now</button>
-                </span>
+                {!x.done && <button className="btn small ghost" onClick={() => void call(`/api/money/suggestions/${x.id}`, { action: "remove" }).then((ok) => ok && actions.toast({ text: "Removed from your tasks." }))}>Remove</button>}
               </li>
             ))}
           </ul>
@@ -434,6 +431,20 @@ function MilestoneRow({ goalId, m, call }: { goalId: string; m: MilestoneView; c
           <input className="input narrow" inputMode="numeric" placeholder={m.value !== null ? String(m.value) : "How many?"} value={v} onChange={(e) => setV(e.target.value)} aria-label={`${m.metric}: how many so far`} />
           <button className="btn small" disabled={!v.trim()}>Save</button>
           <button type="button" className="btn small ghost" onClick={() => void call("/api/money/milestone", { goalId, id: m.id, n: (m.value ?? 0) + 1 })}>+1</button>
+        </form>
+      )}
+      {m.input === "amount" && (
+        <form
+          className="row gap milestone-input"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const n = typedRupees(v) ?? (v.trim() === "0" ? 0 : null);
+            if (n === null) return;
+            void call("/api/money/milestone", { goalId, id: m.id, amount: n }).then(() => setV(""));
+          }}
+        >
+          <input className="input" inputMode="decimal" placeholder="₹ actually set aside" value={v} onChange={(e) => setV(e.target.value)} aria-label={`${m.metric}: amount actually set aside`} />
+          <button className="btn small" disabled={!v.trim()}>Save</button>
         </form>
       )}
       {m.input === "verified" && (

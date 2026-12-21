@@ -5,11 +5,11 @@ import { UserFacingError } from "../errors.js";
 import { localNow } from "../time.js";
 import { resolveTimezone } from "../planOps.js";
 import { logActivity } from "../system/activity.js";
-import { addEntry, addSnapshot, correctSnapshot, ensureAccount, findAccount, getMoratorium, removeSnapshot, setMoratorium, undoEntry, updateTemplate } from "./ledger.js";
-import { loadPlan, parseSeed, summarise } from "./plan.js";
+import { markBillPaid, setReserveAside, addEntry, addSnapshot, correctSnapshot, ensureAccount, findAccount, getMoratorium, removeSnapshot, setMoratorium, undoEntry, updateTemplate } from "./ledger.js";
+import { getPlanMeta, loadPlan, parseSeed, summarise } from "./plan.js";
 import { moneyDetail } from "./summary.js";
 import { setMilestone } from "./health.js";
-import { acceptSuggestion, approveNextPlan, closeMonth, dismissSuggestion, markWeekReviewed, raiseEvent, skipNextPlan } from "./rules.js";
+import { approveNextPlan, closeMonth, removeAdded, markWeekReviewed, raiseEvent, skipNextPlan } from "./rules.js";
 
 /** Money and the recovery plan. Personal space only; every change is one you made with a tap. */
 export const moneyRouter = express.Router();
@@ -108,8 +108,13 @@ moneyRouter.post(
 moneyRouter.post(
   "/api/money/milestone",
   h((req, res) => {
-    const b = parse(z.object({ goalId: z.string().min(1).max(60), id: z.string().min(1).max(60), n: z.number().int().min(0).max(100000).optional(), verified: z.boolean().optional(), note: z.string().max(200).optional() }), req.body);
+    const b = parse(z.object({ goalId: z.string().min(1).max(60), id: z.string().min(1).max(60), n: z.number().int().min(0).max(100000).optional(), verified: z.boolean().optional(), amount: z.number().min(0).max(1e9).optional(), note: z.string().max(200).optional() }), req.body);
     if (!db().prepare("SELECT 1 FROM fin_goals WHERE id = ?").get(b.goalId)) throw new UserFacingError("That goal isn't in your plan.", 404, "not_found");
+    if (b.amount !== undefined) {
+      const meta = getPlanMeta(db());
+      if (meta) setReserveAside(db(), meta.planId, Math.round(b.amount * 100));
+      return void res.json({ money: detail() });
+    }
     setMilestone(db(), b.goalId, b.id, b.verified !== undefined ? { verified: b.verified } : { n: b.n ?? 0 }, today(), b.note ?? "");
     res.json({ money: detail() });
   }),
@@ -118,11 +123,8 @@ moneyRouter.post(
 moneyRouter.post(
   "/api/money/suggestions/:id",
   h((req, res) => {
-    const b = parse(z.object({ action: z.enum(["accept", "dismiss"]), date: Day.optional() }), req.body);
-    const id = String(req.params.id);
-    if (b.action === "accept") {
-      if (!acceptSuggestion(db(), id, today(), b.date)) throw new UserFacingError("That suggestion was already handled.", 404, "not_found");
-    } else dismissSuggestion(db(), id);
+    const b = parse(z.object({ action: z.enum(["remove"]) }), req.body);
+    removeAdded(db(), String(req.params.id));
     res.json({ money: detail() });
   }),
 );
@@ -162,6 +164,18 @@ moneyRouter.post(
     const b = parse(z.object({ action: z.enum(["approve", "skip"]) }), req.body);
     if (b.action === "approve") approveNextPlan(db(), today());
     else skipNextPlan(db());
+    res.json({ money: detail() });
+  }),
+);
+
+/** "Did you pay this bill?" Yes: marked paid (recorded as money out if you paid it after your last balance). Not yet: asked again in 3 days. */
+moneyRouter.post(
+  "/api/money/bill-paid",
+  h((req, res) => {
+    const b = parse(z.object({ id: z.string().min(1).max(80), paid: z.boolean() }), req.body);
+    const d = db();
+    if (b.paid) markBillPaid(d, b.id, today());
+    else setSetting(d, `bill_asked:${b.id}`, today());
     res.json({ money: detail() });
   }),
 );

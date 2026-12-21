@@ -19,6 +19,7 @@ import {
   listTemplates,
   setLivingOverride,
   setMoratorium,
+  undoEntry,
   updateTemplate,
 } from "./ledger.js";
 import { moneyState } from "./summary.js";
@@ -63,7 +64,8 @@ const DAY_OF_MONTH = /\b(?:on (?:the )?)?(\d{1,2})(?:st|nd|rd|th)\b|\bon (?:the 
 const CATEGORIES: [string, RegExp][] = [
   ["groceries", /\b(?:grocer(?:y|ies)|supermarket|vegetables|bigbasket|blinkit|zepto|dmart)\b/i],
   ["rent", /\brent\b/i],
-  ["food", /\b(?:food|lunch|dinner|breakfast|restaurant|swiggy|zomato|coffee|snacks?)\b/i],
+  ["food", /\b(?:food|lunch|dinner|breakfast|restaurant|swiggy|zomato|coffee|snacks?|beers?|drinks?|bar|pub)\b/i],
+  ["subscriptions", /\b(?:subscriptions?|netflix|spotify|netlify|hosting|domain|prime|hotstar|youtube premium|icloud|software)\b/i],
   ["fuel", /\b(?:fuel|petrol|diesel)\b/i],
   ["transport", /\b(?:uber|ola|taxi|cab|auto|metro|bus|train|flight|ticket)\b/i],
   ["utilities", /\b(?:electricity|water bill|gas bill|internet|wifi|broadband|phone bill|mobile bill|recharge)\b/i],
@@ -73,6 +75,24 @@ const CATEGORIES: [string, RegExp][] = [
   ["travel", /\b(?:trip|holiday|hotel|travel)\b/i],
 ];
 const categoryOf = (t: string, fallback: string) => CATEGORIES.find(([, re]) => re.test(t))?.[0] ?? fallback;
+/** "700 on beers": an amount spent on something, with no verb. Never a day ("3 on Friday"). */
+const BARE_SPEND = /^\s*(?:₹|rs\.?|inr)?\s*[\d,.]+\s*(?:k|lakhs?|l|thousand)?\s+(?:on|for)\s+(?!(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|the\s+\d|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)[a-z]/i;
+const SPEND_VERB = /^\s*(?:i\s+)?(?:(?:have\s+|'ve\s+)?spent|paid for|paid|bought)\s+/i;
+
+/**
+ * Several spends in one message ("spent 700 on beers and 890 on netlify"), or one with no verb ("700 on beers").
+ * Returns each spend as its own sentence, or null when the message isn't only spends.
+ */
+export function spendParts(text: string): string[] | null {
+  const t = text.trim().replace(/[.!]+$/, "");
+  if (t.length > 300 || RECEIVED.test(t) || DEBT_PAY.test(t) || TRANSFER.test(t) || AFFORD.test(t) || STATUS.test(t) || NOT_MONEY.test(t)) return null;
+  const body = t.replace(SPEND_VERB, "");
+  if (body === t && !BARE_SPEND.test(t)) return null;
+  const parts = body.split(/\s*(?:,(?!\d)|;|&|\band\b|\bplus\b)\s*/i).filter((x) => x.trim());
+  if (!parts.length || parts.length !== allAmounts(t).length || !parts.every((x) => BARE_SPEND.test(x))) return null;
+  return parts.map((x) => `spent ${x.trim()}`);
+}
+
 const incomeCategory = (t: string) => (/\bsalary\b/i.test(t) ? "salary" : /\b(?:coaching|client|session)\b/i.test(t) ? "coaching" : /\brefund\b/i.test(t) ? "refund" : "other");
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -126,6 +146,7 @@ export function isMoneyMessage(text: string): boolean {
   if (text.length > 400 || NOT_MONEY.test(text)) return false;
   if (AFFORD.test(text) || STATUS.test(text)) return true;
   if (NOT_CASH.test(text)) return false;
+  if (spendParts(text)) return true;
   if (RELIEF.test(text) && RELIEF_NEWS.test(text)) return true;
   const amounts = allAmounts(text);
   if (!amounts.length) return /\bsalary\b[^.]*\b(?:comes|arrives|credited|paid)\b[^.]*\d{1,2}(?:st|nd|rd|th)?\b/i.test(text) || /\bcard[^.]*\bdue\b[^.]*\d{1,2}(?:st|nd|rd|th)\b/i.test(text);
@@ -285,6 +306,7 @@ export function answerAccount(db: DB, p: MoneyProposal, said: string, today: str
 
 export function applyProposal(db: DB, p: MoneyProposal, today: string): MoneyReply {
   let done = "";
+  let entryId: string | null = null;
   db.transaction(() => {
     switch (p.type) {
       case "snapshot": {
@@ -298,7 +320,7 @@ export function applyProposal(db: DB, p: MoneyProposal, today: string): MoneyRep
         const to = p.toAccount ? ensureAccount(db, p.toAccount, p.kind === "debt_payment" ? (/\bloan|emi\b/i.test(p.toAccount) ? "loan" : "card") : kindForName(p.toAccount)) : null;
         // A card or loan payment is set against that month's bill for it, if there is one.
         const due = p.kind === "debt_payment" ? listOccurrences(db).find((d) => d.status === "open" && d.direction === "out" && (d.category === (p.category === "loan" ? "loan" : "card_minimum")) && (d.month === p.date.slice(0, 7) || (!d.dueDate && d.month === p.date.slice(0, 7)))) : undefined;
-        addEntry(db, { date: p.date, kind: p.kind, category: p.category, amount: p.amount, accountId: acc?.id ?? null, toAccountId: to?.id ?? null, inSnapshot: !!p.inSnapshot, note: p.note, dueId: due?.id ?? null });
+        entryId = addEntry(db, { date: p.date, kind: p.kind, category: p.category, amount: p.amount, accountId: acc?.id ?? null, toAccountId: to?.id ?? null, inSnapshot: !!p.inSnapshot, note: p.note, dueId: due?.id ?? null });
         done = p.inSnapshot ? `Recorded once. It was already in your balance, so your cash doesn't change.` : `Recorded.`;
         break;
       }
@@ -327,7 +349,7 @@ export function applyProposal(db: DB, p: MoneyProposal, today: string): MoneyRep
     }
   })();
   const s = moneyState(db, today);
-  return { text: `${done} ${pictureLine(s, today)}`.trim(), meta: { money: true } };
+  return { text: `${done} ${pictureLine(s, today)}`.trim(), meta: entryId ? { money: true, entryId } : { money: true } };
 }
 
 /** One or two sentences on where money stands now, from the calculator. */
@@ -340,14 +362,14 @@ export function pictureLine(s: MoneyState, today: string): string {
     if (s.safe.ifEmiDue) {
       line += s.safe.spendable > 0 ? ` Safe to spend until ${until}: ${rupees(s.safe.spendable)} if the EMI relief holds; ` : ` Until ${until} nothing is free to spend even if the EMI relief holds${s.safe.shortfall ? ` (short ${rupees(s.safe.shortfall)})` : ""}; `;
       line += s.safe.ifEmiDue.shortfall > 0 ? `if the EMI is due, you'd be ${rupees(s.safe.ifEmiDue.shortfall)} short.` : `${rupees(s.safe.ifEmiDue.spendable)} even if the EMI is due.`;
-    } else line += s.safe.shortfall > 0 ? ` You're ${rupees(s.safe.shortfall)} short of covering bills, living costs and your reserve until ${until}.` : ` Safe to spend until ${until}: ${rupees(s.safe.spendable)}.`;
+    } else line += s.safe.shortfall > 0 ? ` You're ${rupees(s.safe.shortfall)} short of covering bills, living costs and money set aside until ${until}.` : ` Safe to spend until ${until}: ${rupees(s.safe.spendable)}.`;
   }
   return line;
 }
 
 export function affordAnswer(s: MoneyState, amount: number | null, what: string, today: string): string {
   const art = /^(a|an|the)\s+(.+)$/i.exec(what);
-  const thing = amount ? (art ? `${art[1].toLowerCase() === "the" ? "the" : "a"} ${rupees(amount)} ${art[2]}` : `${rupees(amount)}${what ? ` for ${what}` : ""}`) : what || "that";
+  const thing = amount ? (art ? `${art[1].toLowerCase() === "the" ? "the" : "a"} ${rupees(amount)} ${art[2]}` : `${rupees(amount)}${what ? ` for ${/^(a|an|the|my|your)\s/i.test(what) || /s$/i.test(what) ? what : `the ${what}`}` : ""}`) : what || "that";
   if (!s.cash) return `I can't tell yet, because I don't know your current balance. What's in your bank today? Once I have that, I'll work it out against your bills, living costs and reserve.`;
   if (!s.safe) return pictureLine(s, today);
   const facts = s.safe.lines.map((l) => `${l.label.replace(/^Set aside: /, "")} ${rupees(l.amount)}`).join(", ");
@@ -355,11 +377,11 @@ export function affordAnswer(s: MoneyState, amount: number | null, what: string,
   const stale = s.cash.stale ? ` Your balance is ${s.cash.ageDays} days old, so check it first.` : "";
   if (s.safe.ifEmiDue) {
     const relief = s.safe.spendable > 0 ? `If the bank has approved zero EMI payments and there are no other bills, you have ${rupees(s.safe.spendable)} you could spend until ${until}.` : `Even if the bank has approved zero EMI payments, nothing is free to spend until ${until}.`;
-    const emi = s.safe.ifEmiDue.shortfall > 0 ? ` If the EMI is still due, you can't safely spend anything: you'd be ${rupees(s.safe.ifEmiDue.shortfall)} short of keeping your reserve, and you need to talk to the lender urgently.` : ` Even with the EMI due you'd have ${rupees(s.safe.ifEmiDue.spendable)}.`;
+    const emi = s.safe.ifEmiDue.shortfall > 0 ? ` If the EMI is still due, you can't safely spend anything: you'd be ${rupees(s.safe.ifEmiDue.shortfall)} short of covering what's due, and you need to talk to the lender urgently.` : ` Even with the EMI due you'd have ${rupees(s.safe.ifEmiDue.spendable)}.`;
     const verdict = amount && amount <= Math.min(s.safe.spendable, s.safe.ifEmiDue.spendable) ? ` ${cap(thing)} fits either way.` : amount ? ` I wouldn't commit to ${thing}.` : "";
     return `${relief}${emi}${verdict} Is your next EMI date confirmed?${stale}\n\nWorked from: cash ${rupees(s.cash.amount)}; ${facts}.`;
   }
-  if (s.safe.shortfall > 0) return `Not safely. You're already ${rupees(s.safe.shortfall)} short of covering bills, living costs and your reserve until ${until}, so I wouldn't commit to ${thing}.${stale}\n\nWorked from: cash ${rupees(s.cash.amount)}; ${facts}.`;
+  if (s.safe.shortfall > 0) return `Not safely. You're already ${rupees(s.safe.shortfall)} short of covering bills, living costs and money set aside until ${until}, so I wouldn't commit to ${thing}.${stale}\n\nWorked from: cash ${rupees(s.cash.amount)}; ${facts}.`;
   if (amount === null) return `${pictureLine(s, today)}${stale}`;
   if (amount <= s.safe.spendable) return `Yes, it fits. After ${thing} you'd still have ${rupees(s.safe.spendable - amount)} free until ${until}, with bills, living costs and your reserve covered.${stale}\n\nWorked from: cash ${rupees(s.cash.amount)}; ${facts}.`;
   return `Not safely. You have ${rupees(s.safe.spendable)} free until ${until}; ${thing} would eat ${rupees(amount - s.safe.spendable)} into money for bills or your reserve.${stale}\n\nWorked from: cash ${rupees(s.cash.amount)}; ${facts}.`;
@@ -418,12 +440,64 @@ export async function aiParse(db: DB, text: string, today: string): Promise<Retu
 
 /** The whole money step for one message. null = not a money message after all (the planner answers it). */
 export async function moneyAnswer(db: DB, text: string, today: string): Promise<MoneyReply | null> {
-  let r = parseMoney(db, text, today);
+  const many = spendParts(text);
+  if (many && many.length > 1) return recordSpends(db, many, text, today);
+  let r = parseMoney(db, many ? many[0] : text, today);
+  const viaAi = !r;
   if (!r) r = await aiParse(db, text, today);
   if (!r) return null;
   if ("answer" in r) {
     const s = moneyState(db, today);
     return { text: r.answer === "afford" ? affordAnswer(s, r.amount, r.what, today) : statusAnswer(s, today), meta: { money: true } };
   }
-  return describeProposal(db, r.proposal, today);
+  // Plain spending or income you typed ("spent 500 on fuel", "got salary 85000") is saved straight away with an Undo:
+  // code read it exactly, so there's nothing to confirm. Anything the AI read, or that might already be in a balance
+  // you gave the same day, is still shown first and saved on your yes.
+  const p = r.proposal;
+  if (!viaAi && p.type === "entry" && (p.kind === "expense" || p.kind === "receipt") && !(sameDaySnapshot(db, p) && p.inSnapshot === null)) {
+    const done = applyProposal(db, p, today);
+    const what = p.kind === "receipt" ? `${rupees(p.amount)} received${p.category !== "other" ? ` (${p.category})` : ""}` : `${rupees(p.amount)} spent${p.note || p.category !== "other" ? ` on ${p.note || p.category}` : ""}`;
+    return { text: `Recorded ${what}, ${nice(p.date, today)}. ${done.text.replace(/^Recorded\.\s*/, "")}`.trim(), meta: { money: true, moneyUndo: (done.meta as { entryId?: string }).entryId, quickReplies: ["Undo"] } };
+  }
+  return describeProposal(db, p, today);
+}
+
+/** Several spends from one message, each saved as its own expense, with one Undo for all of them. */
+function recordSpends(db: DB, parts: string[], text: string, today: string): MoneyReply | null {
+  const date = dateIn(text, today);
+  const entries: Extract<MoneyProposal, { type: "entry" }>[] = [];
+  for (const part of parts) {
+    const r = parseMoney(db, part, today);
+    if (!r || !("proposal" in r) || r.proposal.type !== "entry" || r.proposal.kind !== "expense") return null;
+    entries.push({ ...r.proposal, date });
+  }
+  if (entries.some((p) => sameDaySnapshot(db, p))) return null; // might already be inside today's balance: ask one by one
+  const ids: string[] = [];
+  let last: MoneyReply | null = null;
+  for (const p of entries) {
+    last = applyProposal(db, p, today);
+    const id = (last.meta as { entryId?: string }).entryId;
+    if (id) ids.push(id);
+  }
+  const list = entries.map((p) => `${rupees(p.amount)} on ${p.note || p.category}`).join(" and ");
+  const total = entries.reduce((a, p) => a + p.amount, 0);
+  const rest = (last?.text ?? "").replace(/^Recorded\.\s*/, "");
+  return { text: `Recorded ${entries.length} spends ${nice(date, today)}: ${list} (${rupees(total)} in all). ${rest}`.trim(), meta: { money: true, moneyUndo: ids.join(","), quickReplies: ["Undo"] } };
+}
+
+/** "Undo" right after Nikki saved something you spent or received (one entry, or several from one message). */
+export function answerUndo(db: DB, entryId: string, said: string, today: string): MoneyReply | null {
+  if (!/^\s*(undo|undo (it|that|them|both|all)|remove (it|that|them|both)|that'?s wrong)\s*[.!]?\s*$/i.test(said)) return null;
+  const ids = entryId.split(",").filter(Boolean);
+  let removed = 0;
+  for (const id of ids) {
+    try {
+      undoEntry(db, id);
+      removed++;
+    } catch {
+      /* already removed */
+    }
+  }
+  if (!removed) return { text: ids.length > 1 ? "Those entries were already removed." : "That entry was already removed.", meta: {} };
+  return { text: `Undone: ${removed > 1 ? `those ${removed} entries are` : "that entry is"} removed. ${pictureLine(moneyState(db, today), today)}`.trim(), meta: { money: true } };
 }
