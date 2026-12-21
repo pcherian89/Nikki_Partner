@@ -106,6 +106,18 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
       {s?.living && s.living.budget > 0 && (
         <section className="card area-section" aria-label="Everyday spending">
           {head("Everyday spending", `Food, fuel, shopping and other day-to-day costs. Your plan allows ${rupees(d.livingMonthly)} a month. Tell Nikki each spend in the chat, like “spent 400 on lunch”, and it shows here.`)}
+          {s.limit && (
+            <div className="money-limit">
+              <span className="money-label">Your spending limit</span>
+              <strong>{s.limit.total > 0 ? `${rupees(s.limit.perDay)} a day` : "Essentials only"}</strong>
+              <span className="muted small">
+                {s.limit.total > 0
+                  ? `until ${dayWord(s.horizonEnd, today)}, ${rupees(s.limit.total)} in all. ${s.limit.tight ? `Your plan allows ${rupees(s.limit.planPerDay)} a day, but your cash is short, so stay under this.` : "This is what your plan allows."}`
+                  : `Until ${dayWord(s.horizonEnd, today)} your cash doesn't even cover the bills due, so spend only on what you can't avoid. Your plan normally allows ${rupees(s.limit.planPerDay)} a day.`}
+                {d.cash && d.cash.asOfDate !== today ? ` Based on your balance from ${dayWord(d.cash.asOfDate, today)}; give Nikki today's balance for an exact figure.` : ""}
+              </span>
+            </div>
+          )}
           <div className="money-budget">
             <div className="row between small">
               <span>Spent since {dayWord(s.living.since, today)}</span>
@@ -119,7 +131,7 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
             <p className="muted small">
               {s.living.over > 0
                 ? `${rupees(s.living.over)} more than your plan allows until ${dayWord(s.horizonEnd, today)}. Hold anything that can wait.`
-                : `${rupees(s.living.left)} left until ${dayWord(s.horizonEnd, today)}${s.living.perDay ? `, about ${rupees(s.living.perDay)} a day` : ""}.`}
+                : `${rupees(s.living.left)} of your plan's allowance left until ${dayWord(s.horizonEnd, today)}.`}
             </p>
           </div>
           {d.spendByCategory.length > 0 ? (

@@ -320,7 +320,7 @@ test("after a spend Nikki says where you are against the budget", async () => {
   ledger.addSnapshot(db(), { scope: "total", accountId: null, amount: P(50000), asOfDate: "2027-01-04" });
   const r = await moneyAnswer(db(), "spent 600 on lunch", "2027-01-05");
   // 21 days from the balance to salary: ₹10,500 budget.
-  assert.match(r.text, /Everyday spending since yesterday: ₹600 of the ₹10,500 your plan allows until January 25, so ₹9,900 left, about ₹495 a day\./);
+  assert.match(r.text, /Everyday spending since yesterday: ₹600 of the ₹10,500 your plan allows until January 25\. Spending limit: ₹495 a day until January 25 \(₹9,900 in all\)\./);
 });
 
 test("plan tasks you haven't done move to today instead of folding into 'from earlier'; a later day you chose stays", () => {
@@ -347,8 +347,8 @@ test("the morning money note lands in chat once a day: cash, budget, today's pla
   const notes = db().prepare("SELECT text FROM messages WHERE role = 'assistant' AND text LIKE 'Your money today%'").all() as { text: string }[];
   assert.equal(notes.length, 1);
   const t = notes[0].text;
-  assert.match(t, /• You had ₹50,000 yesterday\. Until January 25 you need about /);
-  assert.match(t, /• Everyday spending left until January 25: /);
+  assert.match(t, /• You have ₹50,000 \(from your balance yesterday\)\. Until January 25 you need about /);
+  assert.match(t, /• Spending limit: ₹525 a day until January 25 /);
   assert.match(t, /• From your plan today: Collect card statements; /, "the critical one first; unfinished ones from earlier days moved to today");
   assert.match(t, /• I need from you: Has the bank replied/);
   assert.match(t, /Tell me what you spend as you go/);
@@ -376,4 +376,24 @@ test("a shortfall adds no vague tasks; ones added before are removed once, finis
   const live = (id: string) => db().prepare("SELECT deleted, status FROM tasks WHERE id = ?").get(id);
   assert.equal(live(ids[0]).status, "done");
   assert.equal(live(ids[1]).deleted, 1);
+});
+
+test("spending limit: the plan's allowance per day, or less when cash is short; in the morning note and after a spend", async () => {
+  const { moneyAnswer, limitLine } = (await import("../money/chat.js")) as any;
+  load("2026-12-28");
+  salaryOn(25);
+  ledger.addSnapshot(db(), { scope: "total", accountId: null, amount: P(50000), asOfDate: "2027-01-05" });
+  let s = moneyState(db(), "2027-01-05");
+  // Card minimum ₹7,000 is due before salary; living ₹10,000 for the 20 days fits, so the plan's allowance holds.
+  assert.deepEqual(s.safe.limit, { total: P(10000), perDay: P(500), days: 20, planPerDay: P(500), tight: false });
+  assert.equal(limitLine(s, "2027-01-05"), "Spending limit: ₹500 a day until January 25 (₹10,000 in all).");
+  // Only ₹12,000 left: after the ₹7,000 bill, ₹5,000 for 20 days.
+  ledger.addSnapshot(db(), { scope: "total", accountId: null, amount: P(12000), asOfDate: "2027-01-05" });
+  s = moneyState(db(), "2027-01-05");
+  assert.equal(s.safe.limit.perDay, P(250));
+  assert.equal(s.safe.limit.tight, true);
+  assert.match(limitLine(s, "2027-01-05"), /^Spending limit: ₹250 a day until January 25 \(₹5,000 in all\)\. That's less than the ₹500 a day your plan allows, because your cash is short\.$/);
+  const r = await moneyAnswer(db(), "spent 1000 on fuel", "2027-01-06");
+  // Next day: ₹11,000 − ₹7,000 bill = ₹4,000 for 19 days.
+  assert.match(r.text, /Spending limit: ₹210 a day until January 25 \(₹4,000 in all\)/);
 });

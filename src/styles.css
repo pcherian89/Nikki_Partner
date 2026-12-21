@@ -4978,6 +4978,8 @@ body.area-open .nikki-figure { display: none; }
 .money-lines li { grid-template-columns: 1fr auto; }
 .money-lines li.total { border-top: 1px solid var(--line); padding-top: 6px; font-weight: 700; }
 .money-lines li.warn { color: var(--warn); font-weight: 600; }
+.money-limit { display: flex; flex-direction: column; gap: 2px; padding: 12px 14px; margin-bottom: 12px; border-radius: 14px; border: 1px solid color-mix(in srgb, rgb(251, 146, 60) 45%, transparent); background: color-mix(in srgb, rgb(251, 146, 60) 8%, transparent); }
+.money-limit strong { font-size: 26px; color: rgb(251, 146, 60); font-variant-numeric: tabular-nums; }
 .money-budget { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
 .money-bar { display: block; height: 8px; border-radius: 999px; background: color-mix(in srgb, rgb(251, 146, 60) 16%, transparent); overflow: hidden; }
 .money-bar > span { display: block; height: 100%; border-radius: 999px; background: rgb(251, 146, 60); }

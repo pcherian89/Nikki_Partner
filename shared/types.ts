@@ -684,6 +684,8 @@ export interface MoneyState {
     lines: { label: string; amount: number; date: string | null }[];
     /** Living budget from the last balance to horizonEnd: spent so far, left, per day, and how far over. */
     living: { since: string; budget: number; spent: number; left: number; perDay: number; over: number } | null;
+    /** Spending limit until horizonEnd: the plan's everyday allowance, or less when cash can't cover it (tight). */
+    limit: { total: number; perDay: number; days: number; planPerDay: number; tight: boolean } | null;
   } | null;
   /** This month's spending by category (expenses you told Nikki about), largest first. */
   spendByCategory: { category: string; amount: number }[];

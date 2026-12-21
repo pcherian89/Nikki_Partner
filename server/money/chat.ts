@@ -349,7 +349,7 @@ export function applyProposal(db: DB, p: MoneyProposal, today: string): MoneyRep
     }
   })();
   const s = moneyState(db, today);
-  const budget = p.type === "entry" && p.kind === "expense" ? budgetLine(s, today) : "";
+  const budget = p.type === "entry" && p.kind === "expense" ? `${budgetLine(s, today)} ${limitLine(s, today)}`.trim() : "";
   return { text: `${done} ${pictureLine(s, today)} ${budget}`.trim(), meta: entryId ? { money: true, entryId } : { money: true } };
 }
 
@@ -364,15 +364,26 @@ export function budgetLine(s: MoneyState, today: string): string {
   const when = nice(l.since, today);
   const from = l.since === today ? "Everyday spending today" : when === "yesterday" ? "Everyday spending since yesterday" : `Everyday spending since ${when}`;
   if (l.over > 0) return `${from}: ${rupees(l.spent)}, which is ${rupees(l.over)} more than the ${rupees(l.budget)} your plan allows until ${until}. Hold anything that can wait until after ${until}.`;
-  return `${from}: ${rupees(l.spent)} of the ${rupees(l.budget)} your plan allows until ${until}, so ${rupees(l.left)} left${l.perDay ? `, about ${rupees(l.perDay)} a day` : ""}.`;
+  return `${from}: ${rupees(l.spent)} of the ${rupees(l.budget)} your plan allows until ${until}.`;
+}
+
+/** Your spending limit in one sentence: per day and in total until your next income, and why when it's tight. */
+export function limitLine(s: MoneyState, today: string): string {
+  const L = s.safe?.limit;
+  if (!L || !s.safe || !s.cash) return "";
+  const until = nice(s.safe.horizonEnd, today);
+  const fresh = s.cash.asOfDate === today ? "" : ` This uses your balance from ${nice(s.cash.asOfDate, today)}; tell me today's balance for an exact figure.`;
+  if (L.total <= 0) return `Spending limit until ${until}: nothing beyond essentials, because your cash doesn't cover what's due.${fresh}`;
+  const base = `Spending limit: ${rupees(L.perDay)} a day until ${until} (${rupees(L.total)} in all).`;
+  return L.tight ? `${base} That's less than the ${rupees(L.planPerDay)} a day your plan allows, because your cash is short.${fresh}` : `${base}${fresh}`;
 }
 
 /** Where money stands, in plain words: what you have, what you'll need before your next income, and what's left. */
 export function pictureLine(s: MoneyState, today: string): string {
   if (!s.cash) return "I still need your current bank balance to work out what's spare.";
   const w = nice(s.cash.asOfDate, today);
-  const asOf = `${w === "today" || w === "yesterday" ? w : `on ${w}`}${s.cash.stale ? " (that's out of date)" : ""}`;
-  let line = `You had ${rupees(s.cash.amount)} ${asOf}.`;
+  const since = s.safe?.living?.spent ? ", less what you've told me you spent since" : "";
+  let line = s.cash.asOfDate === today && !since ? `You have ${rupees(s.cash.amount)}.` : `You have ${rupees(s.cash.amount)} (from your balance ${w === "yesterday" || w === "today" ? w : `on ${w}`}${since}${s.cash.stale ? "; that balance is out of date" : ""}).`;
   if (s.safe) {
     const until = nice(s.safe.horizonEnd, today);
     const need = s.safe.lines.reduce((a, l) => a + l.amount, 0);

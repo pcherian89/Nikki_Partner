@@ -44,14 +44,14 @@ export function MoneySection({ state, onOpen }: { state: AppState; actions: AppA
 
       <div className="money-figures">
         <button type="button" className={`money-figure tone-cash ${m.cash ? "" : "empty"} ${m.cash?.stale ? "stale" : ""}`} onClick={onOpen}>
-          <span className="money-label">Cash</span>
+          <span className="money-label">You have</span>
           <strong>{m.cash ? rupees(m.cash.amount) : "Not told yet"}</strong>
-          <span className="money-note">{m.cash ? `as of ${dayWord(m.cash.asOfDate, today)}${m.cash.stale ? " · out of date" : ""}` : "tell Nikki your balance"}</span>
+          <span className="money-note">{m.cash ? `balance from ${dayWord(m.cash.asOfDate, today)}${m.cash.stale ? " · out of date" : ""}` : "tell Nikki your balance"}</span>
         </button>
         <button type="button" className={`money-figure tone-${safeTone}`} onClick={onOpen}>
-          <span className="money-label">{s ? `Spare until ${dayWord(s.horizonEnd, today)}` : "Spare"}</span>
-          <strong>{s ? (short ? `Short ${rupees(s.shortfall)}` : rupees(s.spendable)) : "Not known yet"}</strong>
-          <span className="money-note">{s ? (emiShort > 0 ? `short ${rupees(emiShort)} if the bank doesn't pause the EMI` : short ? "you need more than you have" : "what you can spend on extras") : "needs your balance"}</span>
+          <span className="money-label">Spending limit</span>
+          <strong>{s?.limit ? (s.limit.total > 0 ? `${rupees(s.limit.perDay)} a day` : "Essentials only") : "Not known yet"}</strong>
+          <span className="money-note">{s?.limit ? `until ${dayWord(s.horizonEnd, today)}${s.limit.total > 0 ? ` · ${rupees(s.limit.total)} in all` : ""}${short ? ` · short ${rupees(s.shortfall)}` : emiShort > 0 ? ` · short ${rupees(emiShort)} if the EMI is due` : ""}` : "needs your balance"}</span>
         </button>
         {m.month && (
           <button type="button" className="money-figure tone-month" onClick={onOpen}>
