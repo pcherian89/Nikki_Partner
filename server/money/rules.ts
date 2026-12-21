@@ -294,7 +294,9 @@ export function noticeEvents(db: DB, today: string, safe: SafeResult, goals: Goa
   // own bank step usually is), so the same job never shows twice.
   const bankTaskOpen = (db.prepare("SELECT title FROM tasks WHERE deleted = 0 AND status != 'done'").all() as { title: string }[]).some((t) => /\b(bank|lender|moratorium|emi)\b/i.test(t.title));
   if ((m.status === "pending" || (m.status === "approved" && !m.written)) && answered && !bankTaskOpen) n += raiseEvent(db, "BANK-PENDING", weekStart(today), today, "The bank hasn't confirmed the EMI relief in writing yet.");
-  if (safe.known && safe.shortfall > 0) n += raiseEvent(db, "CASH-SHORTFALL", today.slice(0, 7), today, `Your cash didn't cover your bills before ${day(safe.horizonEnd)} (see Where you stand).`);
+  // A shortfall is shown as a number with plain words on Money and in the morning note; it no longer adds vague tasks
+  // ("decide which spending can wait"), which Pothen found meaningless (21 Dec).
+  if (false && safe.known && safe.shortfall > 0) n += raiseEvent(db, "CASH-SHORTFALL", today.slice(0, 7), today, `Your cash didn't cover your bills before ${day(safe.horizonEnd)} (see Where you stand).`);
   const card = goals.flatMap((g) => g.milestones ?? []).find((x) => /^DEBT-02$/.test(x.id));
   if (card?.verified) n += raiseEvent(db, "CARD-REGISTER", "verified", today, "You confirmed your card details.");
   for (const r of meta.rules ?? []) {
@@ -310,6 +312,13 @@ export const _test = { ruleOf, areaFor, nextMonth };
  * One-time tidy-up (21 Dec 2026): suggestions waiting for a tap become tasks with plain wording (no accept step any
  * more), duplicates go, and the plan's reserve stops counting as money already set aside until you say so.
  */
+/** Once: removes the vague cash-shortfall steps added earlier, unless you already finished them. */
+export function moneyTidyV3(db: DB, today: string) {
+  if (getSetting(db, "fin_tidy_v3")) return;
+  for (const r of db.prepare("SELECT s.id FROM fin_suggestions s LEFT JOIN tasks t ON t.id = s.task_id WHERE s.rule_id = 'CASH-SHORTFALL' AND s.status = 'added' AND IFNULL(t.status, '') != 'done'").all() as { id: string }[]) removeAdded(db, r.id);
+  setSetting(db, "fin_tidy_v3", today);
+}
+
 export function moneyTidyV2(db: DB, today: string) {
   if (getSetting(db, "fin_tidy_v2")) return;
   db.transaction(() => {

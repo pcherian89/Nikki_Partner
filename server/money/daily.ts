@@ -1,6 +1,6 @@
 import { addMessage, getSetting, setSetting, type DB } from "../db.js";
 import type { ChatMessage, MoneyState } from "../../shared/types.js";
-import { pictureLine } from "./chat.js";
+import { limitLine, pictureLine } from "./chat.js";
 import { localNow } from "../time.js";
 import { notify, notifyTz } from "../system/notifications.js";
 import { registerJobHandler, upsertJob } from "../system/jobs.js";
@@ -9,7 +9,7 @@ import { addDaysIso } from "./calc.js";
 import { listOccurrences } from "./ledger.js";
 import { getPlanMeta, syncPlanWindow } from "./plan.js";
 import { recordStatuses } from "./health.js";
-import { moneyTidyV2 } from "./rules.js";
+import { moneyTidyV2, moneyTidyV3 } from "./rules.js";
 import { moneyState } from "./summary.js";
 
 /**
@@ -63,6 +63,7 @@ export async function moneyDaily(db: DB, today: string, force = false): Promise<
 /** Called once a day by the job runner; also safe to call on the first app visit of the day. */
 export function registerMoneyDaily(db: DB) {
   moneyTidyV2(db, localNow(notifyTz(db)).date);
+  moneyTidyV3(db, localNow(notifyTz(db)).date);
   // Once, right after this update: plan tasks onto today and the first money note now, not tomorrow morning.
   if (!getSetting(db, "fin_manager_v1")) {
     setSetting(db, "fin_manager_v1", "1");
@@ -92,7 +93,9 @@ export function morningNote(db: DB, today: string, s: MoneyState): string | null
   const lines: string[] = [];
   lines.push(`• ${pictureLine(s, today)}`);
   const l = s.safe?.living;
-  if (l && l.budget > 0 && s.safe) lines.push(l.over > 0 ? `• Living costs are ${rupees(l.over)} over budget until ${day(s.safe.horizonEnd)}. Only what can't wait, please.` : `• Living budget left until ${day(s.safe.horizonEnd)}: ${rupees(l.left)}${l.perDay ? `, about ${rupees(l.perDay)} a day` : ""}.`);
+  const lim = limitLine(s, today);
+  if (lim) lines.push(`• ${lim}`);
+  if (l && l.budget > 0 && s.safe && l.spent > 0) lines.push(l.over > 0 ? `• Everyday spending is ${rupees(l.over)} over what your plan allows until ${day(s.safe.horizonEnd)}. Only what can't wait, please.` : `• Spent so far: ${rupees(l.spent)} of the ${rupees(l.budget)} your plan allows until ${day(s.safe.horizonEnd)}.`);
   if (todays.length) lines.push(`• From your plan today: ${todays.slice(0, 3).map((t) => t.title).join("; ")}${todays.length > 3 ? ` (and ${todays.length - 3} more in Today)` : ""}.`);
   else if (today < meta.start) {
     const first = db.prepare("SELECT title FROM tasks WHERE deleted = 0 AND status = 'open' AND project_id = ? AND planned_date >= ? ORDER BY planned_date LIMIT 1").get(project, today) as { title: string } | undefined;

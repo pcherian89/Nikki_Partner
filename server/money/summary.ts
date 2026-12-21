@@ -81,7 +81,7 @@ export function moneyState(db: DB, today: string): MoneyState {
     active: true,
     plan: meta ? { name: meta.name, start: meta.start, end: meta.end } : null,
     cash: cash.amount === null ? null : { amount: cash.amount, asOfDate: cash.asOfDate!, stale: cash.stale, ageDays: cash.ageDays ?? 0, missing: cash.missing },
-    safe: safe.known ? { spendable: safe.spendable, shortfall: safe.shortfall, horizonEnd: safe.horizonEnd, horizonReason: safe.horizonReason, ifEmiDue: safe.ifEmiDue, lines: safe.lines, living: safe.living ?? null } : null,
+    safe: safe.known ? { spendable: safe.spendable, shortfall: safe.shortfall, horizonEnd: safe.horizonEnd, horizonReason: safe.horizonReason, ifEmiDue: safe.ifEmiDue, lines: safe.lines, living: safe.living ?? null, limit: safe.limit ?? null } : null,
     spendByCategory: byCategory(listEntries(db), month),
     nextBills,
     month: { month, income: act.income, spend: act.spend, debtPaid: act.debtPaid, targetIncome: target?.income ?? null, targetSpend: target ? target.living + target.cards : null, targetClosing: target?.closing ?? null },

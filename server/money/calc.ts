@@ -183,6 +183,11 @@ export interface SafeResult {
   ifEmiDue: { spendable: number; shortfall: number; emi: number } | null;
   /** The living budget for this stretch: from your last balance to the horizon, what you've spent of it, what's left. */
   living?: { since: string; budget: number; spent: number; left: number; perDay: number; over: number } | null;
+  /**
+   * Your spending limit until the horizon: what you can spend on everyday living without running short of the bills.
+   * The plan's allowance, or less when your cash can't cover it (tight). perDay rounded down to whole rupees.
+   */
+  limit?: { total: number; perDay: number; days: number; planPerDay: number; tight: boolean } | null;
 }
 
 /** Whether a "moratorium" bill is actually due on a date, given what the bank has said. */
@@ -234,7 +239,7 @@ export function safeToSpend(o: {
   const override = o.livingOverride && o.livingOverride.until >= today ? o.livingOverride.amount : null;
   const budget = override ?? Math.round((o.livingMonthly * Math.max(0, dayDiff(since, horizonEnd))) / 30);
   const living = override ?? Math.max(0, budget - spent);
-  if (living > 0) lines.push({ label: "Living costs until then", amount: living, date: null });
+  if (living > 0) lines.push({ label: "Everyday living until then", amount: living, date: null });
   const livingInfo = override === null && o.livingMonthly > 0 ? { since, budget, spent, left: Math.max(0, budget - spent), perDay: days > 0 ? Math.floor(Math.max(0, budget - spent) / days / 100) * 100 : 0, over: Math.max(0, spent - budget) } : null;
   for (const e of o.earmarks) if (e.amount > 0) lines.push({ label: `Set aside: ${e.name}`, amount: e.amount, date: null });
   const committed = lines.reduce((s, l) => s + l.amount, 0);
@@ -244,6 +249,10 @@ export function safeToSpend(o: {
   const denied = o.moratorium.status === "denied";
   // Relief refused: the EMI is simply one of the bills. Relief pending or unknown: show both outcomes.
   const base = o.cash.amount - committed - (denied ? emi : 0);
+  const available = o.cash.amount - (committed - living) - (denied ? emi : 0);
+  const total = Math.max(0, Math.min(living, available));
+  const limitDays = Math.max(1, days);
+  const limit = { total, perDay: Math.floor(total / limitDays / 100) * 100, days: limitDays, planPerDay: Math.floor(o.livingMonthly / 30 / 100) * 100, tight: available < living };
   if (denied && emi) lines.push({ label: "Education loan EMI", amount: emi, date: null });
   const pendingEmi = !denied && emi > 0;
   return {
@@ -256,6 +265,7 @@ export function safeToSpend(o: {
     shortfall: Math.max(0, -base),
     ifEmiDue: pendingEmi ? { spendable: Math.max(0, base - emi), shortfall: Math.max(0, emi - base), emi } : null,
     living: livingInfo,
+    limit,
   };
 }
 
