@@ -272,6 +272,9 @@ export function loadPlan(db: DB, seed: SeedFile, today: string): PlanSummary & {
     const reserve = inr(pi.initial_emergency_reserve_inr);
     if (reserve && !db.prepare("SELECT 1 FROM fin_earmarks WHERE id = ?").get(`plan:${planId}:reserve`)) {
       setEarmark(db, { id: `plan:${planId}:reserve`, name: "Emergency reserve", amount: reserve, purpose: "Protected; not for spending.", releaseCondition: "Only for a genuine emergency." });
+      // The plan's reserve is a target to build, not money already set aside: it only counts once you say how much
+      // you've actually put aside (Goals → Financial stability → Initial emergency reserve).
+      db.prepare("UPDATE fin_earmarks SET status = 'target' WHERE id = ?").run(`plan:${planId}:reserve`);
     }
     if (getMoratorium(db).status === "unknown" && typeof pi.moratorium_status === "string" && /request|pending|unconfirmed/i.test(pi.moratorium_status)) {
       setMoratorium(db, { status: "pending", from: null, until: null, written: false });

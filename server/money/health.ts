@@ -163,9 +163,10 @@ function judge(db: DB, meta: PlanMeta | null, goalId: string, c: Contract, h: He
   if (kind === "reserve") {
     const target = Math.round(Number(c.target) * 100);
     const reserve = listEarmarks(db).filter((e) => /reserve/i.test(e.name)).reduce((a, e) => a + e.amount, 0);
-    if (!cashKnown) return out("unknown", noCash);
-    if (reserve >= target && cash.amount! >= reserve) return out("achieved", `${rupees(reserve)} set aside and covered by your cash.`);
-    return out("at_risk", `${rupees(Math.min(reserve, cash.amount!))} of ${rupees(target)} reserve covered by your cash.`);
+    if (!cashKnown) return out("unknown", noCash, "amount");
+    if (reserve >= target && cash.amount! >= reserve) return out("achieved", `${rupees(reserve)} set aside and covered by your cash.`, "amount");
+    if (!reserve) return out(started ? "at_risk" : "upcoming", `Nothing set aside yet; the plan builds ${rupees(target)}. Tell Nikki when you put money aside.`, "amount");
+    return out("at_risk", `${rupees(Math.min(reserve, cash.amount!))} of ${rupees(target)} set aside.`, "amount");
   }
   if (kind === "coverage") {
     if (!cashKnown) return out("unknown", noCash);

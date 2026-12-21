@@ -64,7 +64,7 @@ export function MoneySection({ state, onOpen }: { state: AppState; actions: AppA
         )}
       </div>
 
-      {(goalBits.length > 0 || m.asks.length > 0 || m.suggestions.length > 0) && (
+      {(goalBits.length > 0 || m.asks.length > 0 || m.review || m.nextPlan) && (
         <p className="money-glance">
           {goalBits.length > 0 && (
             <span>
@@ -73,11 +73,10 @@ export function MoneySection({ state, onOpen }: { state: AppState; actions: AppA
               {goalBits.filter((b) => !b.endsWith("attention")).join(" · ")}
             </span>
           )}
-          {(m.asks.length > 0 || m.suggestions.length > 0 || m.review || m.nextPlan) && (
+          {(m.asks.length > 0 || m.review || m.nextPlan) && (
             <button type="button" className="money-needs" onClick={onOpen}>
               {[
                 m.asks.length ? `${m.asks.length} ${m.asks.length === 1 ? "answer" : "answers"} needed` : "",
-                m.suggestions.length ? `${m.suggestions.length} ${m.suggestions.length === 1 ? "suggestion" : "suggestions"}` : "",
                 m.review ? "weekly review" : "",
                 m.nextPlan ? "next 30 days to approve" : "",
               ].filter(Boolean).join(" · ")} →
@@ -129,6 +128,12 @@ export function AskRow({ ask, actions }: { ask: MoneyAsk; actions: AppActions })
           <button className="btn small ghost" disabled={busy} onClick={() => void run("/api/money/relief", { status: "approved", written: false }, "Noted. Nikki will ask in 3 days whether it has come in writing.")}>Approved, not in writing</button>
           <button className="btn small ghost" disabled={busy} onClick={() => void run("/api/money/relief", { status: "pending" }, "Noted: still waiting. Nikki will ask again in 3 days.")}>Still waiting</button>
           <button className="btn small ghost" disabled={busy} onClick={() => void run("/api/money/relief", { status: "denied" }, "Noted: relief refused. The full EMI now counts in your numbers.")}>Refused</button>
+        </div>
+      )}
+      {ask.kind === "bill_paid" && ask.id && (
+        <div className="row gap wrap">
+          <button className="btn small" disabled={busy} onClick={() => void run("/api/money/bill-paid", { id: ask.id, paid: true }, "Marked paid. Your numbers are updated.")}>Yes, paid</button>
+          <button className="btn small ghost" disabled={busy} onClick={() => void run("/api/money/bill-paid", { id: ask.id, paid: false }, "OK. It still counts as due; Nikki will ask again in 3 days.")}>Not yet</button>
         </div>
       )}
       {ask.kind === "month_close" && ask.id && (

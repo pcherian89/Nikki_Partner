@@ -130,3 +130,26 @@ test("'put the Jahnvi classes under Coaching' files saved meetings, one action e
   assert.equal((await state()).itemAreas["meeting:c1"], "fitness");
   assert.match(receiptText(await recall()), /under Coaching/);
 });
+
+test("a meeting heads-up closes by itself once the meeting starts; old ones from past days are closed once; your own reminders stay", async () => {
+  const { syncScheduleReminders } = await import("../scheduleReminders.js");
+  at("2026-10-21T08:00:00Z");
+  // Left over from before this rule: a heads-up for Monday's class (fired, never ticked off) and your own reminder.
+  db().prepare("INSERT INTO meetings (id, date, title, start, end, created_at, deleted, source) VALUES ('old', '2026-10-19', 'Class', '17:00', '17:45', '2026-10-18T08:00:00Z', 0, 'manual')").run();
+  db().prepare("INSERT INTO reminders (id, title, remind_at, status, source, created_at) VALUES ('r_old', 'Class at 5 PM', '2026-10-19T15:30:00.000Z', 'due', 'nikki', '2026-10-18T08:00:00Z')").run();
+  db().prepare("INSERT INTO reminders (id, title, remind_at, status, source, created_at) VALUES ('r_mine', 'Call mum', '2026-10-19T15:30:00.000Z', 'due', 'user', '2026-10-18T08:00:00Z')").run();
+  db().prepare("INSERT INTO meetings (id, date, title, start, end, created_at, deleted, source) VALUES ('today', '2026-10-21', 'Class', '17:00', '17:45', '2026-10-21T08:00:00Z', 0, 'manual')").run();
+  syncScheduleReminders(db(), TZ);
+  const status = (id: string) => (db().prepare("SELECT status FROM reminders WHERE id = ?").get(id) as { status: string }).status;
+  assert.equal(status("r_old"), "cancelled");
+  assert.equal(status("r_mine"), "due");
+  const heads = db().prepare("SELECT id FROM reminders WHERE title = 'Class at 5 PM' AND status = 'pending'").get() as { id: string };
+  assert.ok(heads, "today's class gets its heads-up");
+  at("2026-10-21T15:31:00Z"); // 16:31 in London: it fires
+  await tickReminders(db(), TZ, async () => []);
+  assert.equal(status(heads.id), "due");
+  at("2026-10-21T16:01:00Z"); // the class has started
+  syncScheduleReminders(db(), TZ);
+  assert.equal(status(heads.id), "cancelled");
+  assert.equal(status("r_mine"), "due");
+});

@@ -7,6 +7,7 @@ import { addDaysIso } from "./calc.js";
 import { listOccurrences } from "./ledger.js";
 import { getPlanMeta, syncPlanWindow } from "./plan.js";
 import { recordStatuses } from "./health.js";
+import { moneyTidyV2 } from "./rules.js";
 import { moneyState } from "./summary.js";
 
 /**
@@ -47,7 +48,8 @@ export async function moneyDaily(db: DB, today: string, force = false): Promise<
       if (s.cash.amount < left || s.safe.shortfall > 0) await send(`bill:${b.id}`, `${b.title} due ${day(b.dueDate!)}`, `${rupees(left)} is due and your cash doesn't cover everything before then. Open Money to see what can wait.`, true);
     }
   }
-  if (s.suggestions.length) await send(`suggest:${s.suggestions.map((x) => x.id).sort().join(",")}`, `Nikki suggests ${s.suggestions.length} next step${s.suggestions.length > 1 ? "s" : ""}`, s.suggestions.slice(0, 2).map((x) => x.title).join("; "));
+  const fresh = s.suggestions.filter((x) => !x.done && x.date === today);
+  if (fresh.length) await send(`added:${fresh.map((x) => x.id).sort().join(",")}`, `Nikki added ${fresh.length} step${fresh.length > 1 ? "s" : ""} to today`, fresh.slice(0, 2).map((x) => x.title).join("; "));
   if (s.review) await send(`review:${s.review.sunday}`, "Your weekly money review is ready", s.review.priorities[0] ?? "Five minutes: cash, bills this week and your goals.");
   const close = s.asks.find((a) => a.kind === "month_close");
   if (close) await send(`close:${close.id}`, "Time to close the month", close.text);
@@ -57,6 +59,7 @@ export async function moneyDaily(db: DB, today: string, force = false): Promise<
 
 /** Called once a day by the job runner; also safe to call on the first app visit of the day. */
 export function registerMoneyDaily(db: DB) {
+  moneyTidyV2(db, localNow(notifyTz(db)).date);
   registerJobHandler("money.daily", async (d) => void (await moneyDaily(d, localNow(notifyTz(d)).date)));
   upsertJob(db, { id: "money.daily", kind: "money.daily", name: "Morning money check", schedule: { type: "daily", time: "07:30", tz: notifyTz(db) }, system: true, catchUp: "once", maxAttempts: 2 });
 }

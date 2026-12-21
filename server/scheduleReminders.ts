@@ -44,7 +44,12 @@ export function syncScheduleReminders(db: DB, tz: string): number {
     const key = `${m.date}|${norm(m.title)}|${m.start}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    if (map[key]) continue; // already has one, or you removed it
+    if (map[key]) {
+      // A heads-up is only useful before the meeting. Once it has started, the reminder closes by itself, so you are
+      // never asked to tick off a class or meeting that is over (21 Dec, Pothen).
+      if (localToUtc(m.date, m.start, tz).getTime() <= now) closeHeadsUp(db, map[key]);
+      continue; // already has one, or you removed it
+    }
     const mins = toMinutes(m.start) - SCHEDULE_REMIND_BEFORE;
     const when = mins >= 0 ? { date: m.date, time: fromMinutes(mins) } : { date: addDays(m.date, -1), time: fromMinutes(mins + 24 * 60) };
     if (localToUtc(when.date, when.time, tz).getTime() <= now) continue; // too late for a heads-up
@@ -69,9 +74,38 @@ export function syncScheduleReminders(db: DB, tz: string): number {
     const date = key.slice(0, 10);
     if (date >= today && date <= addDays(today, 2))
       db.prepare("UPDATE reminders SET status = 'cancelled', done_at = ? WHERE id = ? AND source = 'nikki' AND status = 'pending'").run(clockIso(), rid);
+    else if (date < today) closeHeadsUp(db, rid);
     delete map[key];
     changed = true;
   }
   if (changed) setSetting(db, KEY, JSON.stringify(map));
+  closeOldHeadsUps(db, tz);
   return created;
+}
+
+/** Closes a meeting heads-up that is still open (it fired, or never fired), without touching any other reminder. */
+function closeHeadsUp(db: DB, id: string) {
+  db.prepare("UPDATE reminders SET status = 'cancelled', done_at = ? WHERE id = ? AND source = 'nikki' AND task_id IS NULL AND status IN ('pending','due')").run(clockIso(), id);
+}
+
+/**
+ * Once: heads-ups for meetings that were already over before the rule above existed. Matched exactly (same title
+ * "<meeting> at <time>" and same time, 30 minutes before the meeting), so no reminder you set yourself is touched.
+ */
+function closeOldHeadsUps(db: DB, tz: string) {
+  if (getSetting(db, "schedule_reminders_closed_v1")) return;
+  const today = localNow(tz).date;
+  const now = currentInstant().getTime();
+  const past = db
+    .prepare("SELECT date, title, start FROM meetings WHERE date >= ? AND date <= ? AND start IS NOT NULL AND start <> ''")
+    .all(addDays(today, -45), today) as { date: string; title: string; start: string }[];
+  for (const m of past) {
+    if (localToUtc(m.date, m.start, tz).getTime() > now) continue;
+    const mins = toMinutes(m.start) - SCHEDULE_REMIND_BEFORE;
+    const when = mins >= 0 ? { date: m.date, time: fromMinutes(mins) } : { date: addDays(m.date, -1), time: fromMinutes(mins + 24 * 60) };
+    db.prepare(
+      "UPDATE reminders SET status = 'cancelled', done_at = ? WHERE source = 'nikki' AND task_id IS NULL AND status IN ('pending','due') AND lower(title) = lower(?) AND remind_at = ?",
+    ).run(clockIso(), `${m.title} at ${h12(m.start)}`, localToUtc(when.date, when.time, tz).toISOString());
+  }
+  setSetting(db, "schedule_reminders_closed_v1", "1");
 }
