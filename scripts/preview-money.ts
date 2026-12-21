@@ -75,6 +75,20 @@ if (process.env.PREVIEW_SCENARIO === "feb") {
     if (t.category === "salary") ledger.updateTemplate(db, t.id, { dayOfMonth: 28, confirmed: true }, "2026-12");
   }
   ledger.setMoratorium(db, { status: "pending", from: null, until: null, written: false }, "2026-12-17");
+  // The morning note, a weekly class, and two spends typed in chat (all example figures).
+  const { morningNote } = await import("../server/money/daily.js");
+  const { moneyState } = await import("../server/money/summary.js");
+  const { syncPlanWindow } = await import("../server/money/plan.js");
+  const { syncMeetingSeries } = await import("../server/meetingSeries.js");
+  for (const [id, d] of [["c1", "2026-12-14"], ["c2", "2026-12-16"], ["c3", "2026-12-18"]])
+    db.prepare("INSERT INTO meetings (id, date, title, start, end, created_at, deleted, source) VALUES (?, ?, 'Evening class', '17:00', '17:45', '2026-12-10T08:00:00Z', 0, 'manual')").run(id, d);
+  syncMeetingSeries(db, today);
+  syncPlanWindow(db, today, true);
+  morningNote(db, today, moneyState(db, today));
+  const { moneyAnswer } = await import("../server/money/chat.js");
+  addMessage(db, { role: "user", text: "Spent 450 on snacks and 300 on software", meta: { kind: "chat" } });
+  const sp = await moneyAnswer(db, "Spent 450 on snacks and 300 on software", today);
+  addMessage(db, { role: "assistant", text: sp!.text, meta: { kind: "chat", ...sp!.meta } });
 } else if (!process.env.PREVIEW_NOPLAN) loadPlan(db, parseSeed(seed), today);
 
 if (!process.env.PREVIEW_EMPTY && !process.env.PREVIEW_NOPLAN && !process.env.PREVIEW_SCENARIO) {

@@ -181,6 +181,8 @@ export interface SafeResult {
   shortfall: number;
   /** When the loan relief isn't confirmed: the same sum if the EMI is due after all. */
   ifEmiDue: { spendable: number; shortfall: number; emi: number } | null;
+  /** The living budget for this stretch: from your last balance to the horizon, what you've spent of it, what's left. */
+  living?: { since: string; budget: number; spent: number; left: number; perDay: number; over: number } | null;
 }
 
 /** Whether a "moratorium" bill is actually due on a date, given what the bank has said. */
@@ -200,6 +202,8 @@ export function safeToSpend(o: {
   livingMonthly: number;
   livingOverride: { amount: number; until: string } | null;
   moratorium: Moratorium;
+  /** Spending since your last balance. It comes out of the living budget, so it is never counted twice. */
+  spentSince?: { since: string; amount: number };
 }): SafeResult {
   const { today } = o;
   const nextIncome = o.dues
@@ -223,12 +227,19 @@ export function safeToSpend(o: {
     lines.push({ label: d.title, amount: left, date: d.dueDate });
   }
   const days = Math.max(0, dayDiff(today, horizonEnd));
-  const living = o.livingOverride && o.livingOverride.until >= today ? o.livingOverride.amount : Math.round((o.livingMonthly * days) / 30);
+  // The living budget runs from your last balance (anything spent after it was either typed in, or not yet known),
+  // so a spend you tell Nikki about comes out of the budget once: it lowers cash and the living costs still to come.
+  const since = o.spentSince && o.spentSince.since <= today ? o.spentSince.since : today;
+  const spent = o.spentSince && o.spentSince.since <= today ? o.spentSince.amount : 0;
+  const override = o.livingOverride && o.livingOverride.until >= today ? o.livingOverride.amount : null;
+  const budget = override ?? Math.round((o.livingMonthly * Math.max(0, dayDiff(since, horizonEnd))) / 30);
+  const living = override ?? Math.max(0, budget - spent);
   if (living > 0) lines.push({ label: "Living costs until then", amount: living, date: null });
+  const livingInfo = override === null && o.livingMonthly > 0 ? { since, budget, spent, left: Math.max(0, budget - spent), perDay: days > 0 ? Math.floor(Math.max(0, budget - spent) / days / 100) * 100 : 0, over: Math.max(0, spent - budget) } : null;
   for (const e of o.earmarks) if (e.amount > 0) lines.push({ label: `Set aside: ${e.name}`, amount: e.amount, date: null });
   const committed = lines.reduce((s, l) => s + l.amount, 0);
   if (o.cash.amount === null) {
-    return { known: false, horizonEnd, horizonReason: nextIncome ? "next income" : "30 days", cash: null, lines, spendable: 0, shortfall: 0, ifEmiDue: null };
+    return { known: false, horizonEnd, horizonReason: nextIncome ? "next income" : "30 days", cash: null, lines, spendable: 0, shortfall: 0, ifEmiDue: null, living: livingInfo };
   }
   const denied = o.moratorium.status === "denied";
   // Relief refused: the EMI is simply one of the bills. Relief pending or unknown: show both outcomes.
@@ -244,6 +255,7 @@ export function safeToSpend(o: {
     spendable: Math.max(0, base),
     shortfall: Math.max(0, -base),
     ifEmiDue: pendingEmi ? { spendable: Math.max(0, base - emi), shortfall: Math.max(0, emi - base), emi } : null,
+    living: livingInfo,
   };
 }
 

@@ -24,7 +24,9 @@ function compute(db: DB, today: string) {
   const cash = reconciledCash(accounts, snaps, entries, today);
   const moratorium = getMoratorium(db);
   const dues = duesForCalc(db, today);
-  const safe = safeToSpend({ cash, dues, earmarks: listEarmarks(db), today, livingMonthly: getLivingMonthly(db), livingOverride: getLivingOverride(db), moratorium });
+  const since = cash.asOfDate && cash.asOfDate <= today ? cash.asOfDate : today;
+  const spent = entries.filter((e) => e.kind === "expense" && e.date >= since && e.date <= today).reduce((a, e) => a + e.amount, 0);
+  const safe = safeToSpend({ cash, dues, earmarks: listEarmarks(db), today, livingMonthly: getLivingMonthly(db), livingOverride: getLivingOverride(db), moratorium, spentSince: { since, amount: spent } });
   return { accounts, snaps, entries, cash, moratorium, dues, safe };
 }
 
@@ -62,7 +64,7 @@ function asks(db: DB, today: string, cash: CashResult, m: Moratorium, hasPlan: b
 export function moneyState(db: DB, today: string): MoneyState {
   const meta = getPlanMeta(db);
   const hasRecords = !!(db.prepare("SELECT 1 FROM fin_snapshots LIMIT 1").get() || db.prepare("SELECT 1 FROM fin_due LIMIT 1").get());
-  if (!meta && !hasRecords) return { active: false, plan: null, cash: null, safe: null, nextBills: [], month: null, goals: [], asks: [], moratorium: "unknown", suggestions: [], review: null, nextPlan: null };
+  if (!meta && !hasRecords) return { active: false, plan: null, cash: null, safe: null, spendByCategory: [], nextBills: [], month: null, goals: [], asks: [], moratorium: "unknown", suggestions: [], review: null, nextPlan: null };
   const { cash, moratorium, dues, safe } = compute(db, today);
   const month = today.slice(0, 7);
   const act = monthActuals(listEntries(db), month);
@@ -79,7 +81,8 @@ export function moneyState(db: DB, today: string): MoneyState {
     active: true,
     plan: meta ? { name: meta.name, start: meta.start, end: meta.end } : null,
     cash: cash.amount === null ? null : { amount: cash.amount, asOfDate: cash.asOfDate!, stale: cash.stale, ageDays: cash.ageDays ?? 0, missing: cash.missing },
-    safe: safe.known ? { spendable: safe.spendable, shortfall: safe.shortfall, horizonEnd: safe.horizonEnd, horizonReason: safe.horizonReason, ifEmiDue: safe.ifEmiDue, lines: safe.lines } : null,
+    safe: safe.known ? { spendable: safe.spendable, shortfall: safe.shortfall, horizonEnd: safe.horizonEnd, horizonReason: safe.horizonReason, ifEmiDue: safe.ifEmiDue, lines: safe.lines, living: safe.living ?? null } : null,
+    spendByCategory: byCategory(listEntries(db), month),
     nextBills,
     month: { month, income: act.income, spend: act.spend, debtPaid: act.debtPaid, targetIncome: target?.income ?? null, targetSpend: target ? target.living + target.cards : null, targetClosing: target?.closing ?? null },
     goals,
@@ -89,6 +92,12 @@ export function moneyState(db: DB, today: string): MoneyState {
     review: weekReview(db, today, goals),
     nextPlan: nextPlanDraft(db, today, goals),
   };
+}
+
+function byCategory(entries: { kind: string; category: string; amount: number; date: string }[], month: string) {
+  const sums = new Map<string, number>();
+  for (const e of entries) if (e.kind === "expense" && e.date.startsWith(month)) sums.set(e.category, (sums.get(e.category) ?? 0) + e.amount);
+  return [...sums].map(([category, amount]) => ({ category, amount })).sort((a, b) => b.amount - a.amount);
 }
 
 function baselineMonth(db: DB, month: string) {

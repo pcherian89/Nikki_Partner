@@ -348,6 +348,11 @@ export function syncPlanWindow(db: DB, today: string, force = false): number {
       const next = !t || t.deleted ? "cancelled" : t.status === "done" ? "done" : "scheduled";
       if (next !== r.status) db.prepare("UPDATE plan_items SET status = ?, updated_at = ? WHERE id = ?").run(next, clockIso(), r.id);
     }
+    // Plan tasks you haven't done stay in front of you: an open one from an earlier day moves to today, instead of
+    // folding into "from earlier" (21 Dec, Pothen: Nikki should give me the plan's tasks). A day you picked yourself
+    // in the future is left alone.
+    for (const r of db.prepare("SELECT t.id FROM plan_items p JOIN tasks t ON t.id = p.task_id WHERE p.status = 'scheduled' AND t.deleted = 0 AND t.status = 'open' AND t.planned_date IS NOT NULL AND t.planned_date < ?").all(today) as { id: string }[])
+      db.prepare("UPDATE tasks SET planned_date = ?, updated_at = ? WHERE id = ?").run(today, clockIso(), r.id);
     const due = db.prepare("SELECT * FROM plan_items WHERE task_id IS NULL AND status = 'planned' AND planned_date IS NOT NULL AND planned_date <= ? ORDER BY planned_date, id").all(horizon) as ItemRow[];
     const projectTitle = (db.prepare("SELECT title FROM projects WHERE id = ?").get(`pj_${meta.planId.toLowerCase()}`) as { title: string } | undefined)?.title ?? meta.name;
     for (const r of due) {

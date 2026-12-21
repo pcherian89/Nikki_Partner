@@ -98,6 +98,45 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
         {d.cash?.missing.length ? <p className="muted small">Not included: {d.cash.missing.join(", ")} (no balance yet).</p> : null}
       </section>
 
+      {(s?.living || d.spendByCategory.length > 0) && (
+        <section className="card area-section" aria-label="Spending">
+          {head("Spending", "Your living budget until your next income, and where this month's money went. Tell Nikki each spend, for example “spent 400 on lunch”.")}
+          {s?.living && s.living.budget > 0 && (
+            <div className="money-budget">
+              <div className="row between small">
+                <span>
+                  {s.living.since === today ? "Living costs today" : /^yesterday$/i.test(dayWord(s.living.since, today)) ? "Living costs since yesterday's balance" : `Living costs since your balance on ${dayWord(s.living.since, today)}`}
+                </span>
+                <span>
+                  {rupees(s.living.spent)} of {rupees(s.living.budget)}
+                </span>
+              </div>
+              <div className={`money-bar${s.living.over > 0 ? " over" : ""}`} role="img" aria-label={`${rupees(s.living.spent)} spent of ${rupees(s.living.budget)}`}>
+                <span style={{ width: `${Math.min(100, Math.round((s.living.spent / s.living.budget) * 100))}%` }} />
+              </div>
+              <p className="muted small">
+                {s.living.over > 0
+                  ? `${rupees(s.living.over)} over budget until ${dayWord(s.horizonEnd, today)}. Hold anything that can wait.`
+                  : `${rupees(s.living.left)} left until ${dayWord(s.horizonEnd, today)}${s.living.perDay ? `, about ${rupees(s.living.perDay)} a day` : ""}.`}
+              </p>
+            </div>
+          )}
+          {d.spendByCategory.length > 0 ? (
+            <ul className="money-cats" aria-label="This month by category">
+              {d.spendByCategory.map((c) => (
+                <li key={c.category}>
+                  <span>{c.category.charAt(0).toUpperCase() + c.category.slice(1)}</span>
+                  <span className="money-bar thin"><span style={{ width: `${Math.max(4, Math.round((c.amount / d.spendByCategory[0].amount) * 100))}%` }} /></span>
+                  <span>{rupees(c.amount)}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="muted small">Nothing spent this month that you've told Nikki about yet.</p>
+          )}
+        </section>
+      )}
+
       {d.suggestions.length > 0 && (
         <section className="card area-section" aria-label="Nikki added to your tasks">
           {head("Nikki added to your tasks", "Next steps from your plan, added because something changed. They're on your task list in the right area; remove any you don't need.")}

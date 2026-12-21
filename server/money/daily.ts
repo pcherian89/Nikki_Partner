@@ -1,4 +1,6 @@
-import { getSetting, setSetting, type DB } from "../db.js";
+import { addMessage, getSetting, setSetting, type DB } from "../db.js";
+import type { ChatMessage, MoneyState } from "../../shared/types.js";
+import { pictureLine } from "./chat.js";
 import { localNow } from "../time.js";
 import { notify, notifyTz } from "../system/notifications.js";
 import { registerJobHandler, upsertJob } from "../system/jobs.js";
@@ -53,6 +55,7 @@ export async function moneyDaily(db: DB, today: string, force = false): Promise<
   if (s.review) await send(`review:${s.review.sunday}`, "Your weekly money review is ready", s.review.priorities[0] ?? "Five minutes: cash, bills this week and your goals.");
   const close = s.asks.find((a) => a.kind === "month_close");
   if (close) await send(`close:${close.id}`, "Time to close the month", close.text);
+  morningNote(db, today, s);
   if (s.nextPlan) await send(`next:${s.nextPlan.from}`, "Your next 30 days are drafted", `${s.nextPlan.items.length} steps from ${day(s.nextPlan.from)}. Approve or change them on the Money page.`);
   return sent;
 }
@@ -60,6 +63,46 @@ export async function moneyDaily(db: DB, today: string, force = false): Promise<
 /** Called once a day by the job runner; also safe to call on the first app visit of the day. */
 export function registerMoneyDaily(db: DB) {
   moneyTidyV2(db, localNow(notifyTz(db)).date);
+  // Once, right after this update: plan tasks onto today and the first money note now, not tomorrow morning.
+  if (!getSetting(db, "fin_manager_v1")) {
+    setSetting(db, "fin_manager_v1", "1");
+    const today = localNow(notifyTz(db)).date;
+    if (getPlanMeta(db)) {
+      syncPlanWindow(db, today, true);
+      morningNote(db, today, moneyState(db, today));
+    }
+  }
   registerJobHandler("money.daily", async (d) => void (await moneyDaily(d, localNow(notifyTz(d)).date)));
   upsertJob(db, { id: "money.daily", kind: "money.daily", name: "Morning money check", schedule: { type: "daily", time: "07:30", tz: notifyTz(db) }, system: true, catchUp: "once", maxAttempts: 2 });
+}
+
+/**
+ * The morning money note in your chat with Nikki, once a day (21 Dec, Pothen: Nikki should be my finance manager, not
+ * wait to be asked). Written by code from your own records, so it costs no AI: your cash and what's safe to spend,
+ * today's tasks from the plan, the one answer Nikki needs, and on Sundays the weekly review.
+ */
+export function morningNote(db: DB, today: string, s: MoneyState): string | null {
+  const meta = getPlanMeta(db);
+  if (!meta || getSetting(db, "fin_note_day") === today) return null;
+  setSetting(db, "fin_note_day", today);
+  const project = `pj_${meta.planId.toLowerCase()}`;
+  const todays = db
+    .prepare("SELECT title FROM tasks WHERE deleted = 0 AND status = 'open' AND project_id = ? AND planned_date = ? ORDER BY CASE WHEN deadline IS NOT NULL THEN 0 WHEN priority = 'high' THEN 1 ELSE 2 END, created_at, title")
+    .all(project, today) as { title: string }[];
+  const lines: string[] = [];
+  lines.push(`• ${pictureLine(s, today)}`);
+  const l = s.safe?.living;
+  if (l && l.budget > 0 && s.safe) lines.push(l.over > 0 ? `• Living costs are ${rupees(l.over)} over budget until ${day(s.safe.horizonEnd)}. Only what can't wait, please.` : `• Living budget left until ${day(s.safe.horizonEnd)}: ${rupees(l.left)}${l.perDay ? `, about ${rupees(l.perDay)} a day` : ""}.`);
+  if (todays.length) lines.push(`• From your plan today: ${todays.slice(0, 3).map((t) => t.title).join("; ")}${todays.length > 3 ? ` (and ${todays.length - 3} more in Today)` : ""}.`);
+  else if (today < meta.start) {
+    const first = db.prepare("SELECT title FROM tasks WHERE deleted = 0 AND status = 'open' AND project_id = ? AND planned_date >= ? ORDER BY planned_date LIMIT 1").get(project, today) as { title: string } | undefined;
+    lines.push(`• Your plan starts ${day(meta.start)}.${first ? ` First up: ${first.title}.` : ""}`);
+  } else lines.push("• No plan tasks today.");
+  const ask = s.asks[0];
+  if (ask) lines.push(`• I need from you: ${ask.text}`);
+  if (s.review) lines.push(`• Weekly review: ${s.review.priorities[0] ?? "five minutes on cash, this week's bills and your goals."} Open Money to go through it.`);
+  lines.push("Tell me what you spend as you go (\"spent 400 on lunch\") and I'll keep your cash up to date.");
+  const text = `Your money today\n${lines.join("\n")}`;
+  addMessage(db, { role: "assistant", text, meta: { kind: "chat", money: true } as unknown as ChatMessage["meta"] });
+  return text;
 }

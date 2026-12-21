@@ -60,7 +60,7 @@ import { LIST_FIELDS, recordDecision } from "./contextMemory.js";
 import { addDays, currentInstant, fromMinutes, isValidTimeZone, isValidTime, localDateOf, localNow, toMinutes, weekdayOf } from "./time.js";
 import { freeMinutes, validatePlanDraft, WORK_KINDS, workMinutes } from "./validate.js";
 
-const EMPTY_MONEY: AppState["money"] = { active: false, plan: null, cash: null, safe: null, nextBills: [], month: null, goals: [], asks: [], moratorium: "unknown", suggestions: [], review: null, nextPlan: null };
+const EMPTY_MONEY: AppState["money"] = { active: false, plan: null, cash: null, safe: null, spendByCategory: [], nextBills: [], month: null, goals: [], asks: [], moratorium: "unknown", suggestions: [], review: null, nextPlan: null };
 
 export function resolveTimezone(profile: Profile, headerTz: string | undefined): string {
   if (isValidTimeZone(profile.timezone)) return profile.timezone;
