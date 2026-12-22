@@ -5,6 +5,7 @@ import { rupees } from "./amount.js";
 import { addDaysIso, monthActuals, reconciledCash, safeToSpend, type CashResult, type Moratorium, type SafeResult } from "./calc.js";
 import { bankAnsweredOn, duesForCalc, ensureOccurrences, getLivingMonthly, getLivingOverride, getMoratorium, listAccounts, listEarmarks, listEntries, listOccurrences, listSnapshots, listTemplates } from "./ledger.js";
 import { getPlanMeta, listPlanItems } from "./plan.js";
+import { settleBillTasks } from "./bills.js";
 import { evaluateGoals } from "./health.js";
 import { listClosedMonths, listSuggestions, monthToClose, nextPlanDraft, noticeEvents, weekReview } from "./rules.js";
 
@@ -18,6 +19,7 @@ const shortDate = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleString("en-U
 
 function compute(db: DB, today: string) {
   ensureOccurrences(db, today);
+  settleBillTasks(db, today);
   const accounts = listAccounts(db);
   const snaps = listSnapshots(db);
   const entries = listEntries(db);

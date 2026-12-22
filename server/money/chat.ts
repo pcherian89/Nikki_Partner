@@ -4,6 +4,8 @@ import { getProvider } from "../provider/index.js";
 import { getBudget, spend } from "../system/budget.js";
 import { addDays } from "../time.js";
 import type { MoneyState } from "../../shared/types.js";
+import { syncBillTasks } from "./bills.js";
+import { notifyTz } from "../system/notifications.js";
 import { allAmounts, rupees } from "./amount.js";
 import type { AccountKind, EntryKind } from "./calc.js";
 import {
@@ -391,6 +393,7 @@ export function applyProposal(db: DB, p: MoneyProposal, today: string): MoneyRep
         break;
     }
   })();
+  if (p.type === "cards" || p.type === "due" || p.type === "template_day") syncBillTasks(db, today, notifyTz(db));
   const s = moneyState(db, today);
   const budget = p.type === "entry" && p.kind === "expense" ? `${budgetLine(s, today)} ${limitLine(s, today)}`.trim() : "";
   return { text: `${done} ${pictureLine(s, today)} ${budget}`.trim(), meta: entryId ? { money: true, entryId } : { money: true } };
