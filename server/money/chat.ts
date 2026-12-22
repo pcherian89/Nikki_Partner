@@ -19,6 +19,7 @@ import {
   listTemplates,
   setLivingOverride,
   setMoratorium,
+  setCardBill,
   undoEntry,
   updateTemplate,
 } from "./ledger.js";
@@ -38,7 +39,8 @@ export type MoneyProposal =
   | { type: "relief"; status: "approved" | "pending" | "denied"; until: string | null; written: boolean }
   | { type: "template_day"; templateId: string; title: string; day: number }
   | { type: "living_override"; amount: number; until: string }
-  | { type: "due"; title: string; amount: number; date: string; category: string };
+  | { type: "due"; title: string; amount: number; date: string; category: string }
+  | { type: "cards"; cards: { name: string; amount: number | null; day: number }[] };
 
 export interface MoneyReply {
   text: string;
@@ -153,6 +155,35 @@ export function isMoneyMessage(text: string): boolean {
   return SPENT.test(text) || RECEIVED.test(text) || DEBT_PAY.test(text) || TRANSFER.test(text) || /\bbalance\b/i.test(text) || /\b(?:living (?:costs?|expenses)|due on|bill)\b/i.test(text) || /\bi (?:have|'ve got|have got)\b[^.]*\b(?:in (?:the |my )?bank|in [A-Z]|left|total)\b/i.test(text);
 }
 
+const BANKS: [RegExp, string][] = [
+  [/\bsbi\b/i, "SBI"], [/\bhdfc\b/i, "HDFC"], [/\bicici\b/i, "ICICI"], [/\baxis\b/i, "Axis"], [/\bindus\s?ind\b/i, "IndusInd"],
+  [/\bkotak\b/i, "Kotak"], [/\b(?:amex|american express)\b/i, "Amex"], [/\byes bank\b/i, "Yes Bank"], [/\brbl\b/i, "RBL"],
+  [/\bidfc\b/i, "IDFC First"], [/\bciti(?:bank)?\b/i, "Citi"], [/\bhsbc\b/i, "HSBC"], [/\b(?:standard chartered|stanchart)\b/i, "Standard Chartered"],
+  [/\bone ?card\b/i, "OneCard"], [/\b(?:bob|bank of baroda)\b/i, "Bank of Baroda"], [/\bfederal\b/i, "Federal Bank"], [/\bau (?:bank|card)\b/i, "AU"],
+];
+const MON = "jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec";
+const DAY_RE = new RegExp(`(?:${MON})[a-z]*\\.?\\s*(\\d{1,2})(?!\\d)|\\b(\\d{1,2})(?:st|nd|rd|th)?\\s*(?:of\\s+)?(?:${MON})|\\b(\\d{1,2})(?:st|nd|rd|th)\\b|\\bon (?:the )?(\\d{1,2})\\b`, "i");
+
+/**
+ * "SBI credit card due date is Jan 10th, IndusInd is Dec 24th and Axis is Jan 7th" or "IndusInd card minimum ₹4,000
+ * due on 24th": each named card with its day of the month (and its minimum when given). Null when it isn't that.
+ */
+export function parseCards(text: string): { name: string; amount: number | null; day: number }[] | null {
+  if (!/\bcards?\b/i.test(text) || !/\b(?:due|minimum|min|pay(?:ment)? date|bill)\b/i.test(text)) return null;
+  const parts = text.split(/,(?!\d)|;|\.(?!\d)|\n|\band\b/i).map((x) => x.trim()).filter(Boolean);
+  const out: { name: string; amount: number | null; day: number }[] = [];
+  for (const part of parts) {
+    const bank = BANKS.find(([re]) => re.test(part));
+    if (!bank) continue;
+    const amounts = allAmounts(part);
+    const m = DAY_RE.exec(part);
+    const day = m ? Number(m[1] ?? m[2] ?? m[3] ?? m[4]) : 0;
+    if (!(day >= 1 && day <= 31)) continue;
+    out.push({ name: bank[1], amount: amounts[0] ?? null, day });
+  }
+  return out.length ? out : null;
+}
+
 /** Reads a money message with code. Returns a proposal, an answer, or null when the code can't tell. */
 export function parseMoney(db: DB, text: string, today: string): { proposal: MoneyProposal } | { answer: "afford" | "status"; amount: number | null; what: string } | null {
   const t = text.trim();
@@ -162,6 +193,8 @@ export function parseMoney(db: DB, text: string, today: string): { proposal: Mon
     return { answer: "afford", amount: amounts[0] ?? null, what: what.replace(/\?$/, "") };
   }
   if (STATUS.test(t) && !amounts.length) return { answer: "status", amount: null, what: "" };
+  const cards = parseCards(t);
+  if (cards) return { proposal: { type: "cards", cards } };
   if (RELIEF.test(t) && RELIEF_NEWS.test(t)) {
     const status = /\b(?:denied|rejected|refused|declined|turned down)\b/i.test(t) ? "denied" : /\b(?:still (?:pending|waiting)|no (?:reply|answer|response)|not (?:yet )?(?:approved|decided|replied)|haven'?t (?:replied|decided|heard)|pending)\b/i.test(t) ? "pending" : "approved";
     const untilM = /\b(?:until|till|to|through|upto|up to)\s+(?:the end of\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*(?:\s+(\d{4}))?/i.exec(t);
@@ -277,6 +310,8 @@ export function describeProposal(db: DB, p: MoneyProposal, today: string): Money
       return { text: `Living costs of ${rupees(p.amount)} until ${nice(p.until, today)}, instead of the monthly estimate. Shall I use that?`, meta: { moneyProposal: p, quickReplies: ["Yes, use it", "No"] } };
     case "due":
       return { text: `${p.title}: ${rupees(p.amount)} due ${nice(p.date, today)}. Shall I add it to your bills?`, meta: { moneyProposal: p, quickReplies: ["Yes, add it", "No"] } };
+    case "cards":
+      return applyProposal(db, p, today);
   }
 }
 
@@ -342,6 +377,14 @@ export function applyProposal(db: DB, p: MoneyProposal, today: string): MoneyRep
         setLivingOverride(db, { amount: p.amount, until: p.until });
         done = `Using ${rupees(p.amount)} for living costs until ${nice(p.until, today)}.`;
         break;
+      case "cards": {
+        for (const c of p.cards) setCardBill(db, c.name, c.amount, c.day, today);
+        const ord = (d: number) => `${d}${d % 10 === 1 && d !== 11 ? "st" : d % 10 === 2 && d !== 12 ? "nd" : d % 10 === 3 && d !== 13 ? "rd" : "th"}`;
+        const list = p.cards.map((c) => `${c.name} on the ${ord(c.day)}${c.amount !== null ? ` (${rupees(c.amount)})` : ""}`).join(", ");
+        const missing = p.cards.filter((c) => c.amount === null).map((c) => c.name);
+        done = `Saved your card due dates: ${list}. Each is now its own monthly bill.${missing.length ? ` What's the minimum due on ${missing.length === 1 ? `your ${missing[0]} card` : missing.join(", ").replace(/, ([^,]*)$/, " and $1") + " cards"}? Say, for example, "${missing[0]} card minimum 3,000 due on ${ord(p.cards.find((c) => c.name === missing[0])!.day)}". Until then I keep counting your card minimums as one amount on the earliest date, so nothing is missed.` : ""}`;
+        break;
+      }
       case "due":
         addOneOffDue(db, { direction: "out", title: p.title, category: p.category, essential: true, amount: p.amount, dueDate: p.date, confirmed: true });
         done = `Added ${p.title} (${rupees(p.amount)}, due ${nice(p.date, today)}) to your bills.`;

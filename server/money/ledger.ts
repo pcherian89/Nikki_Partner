@@ -343,3 +343,52 @@ export function getLivingOverride(db: DB): { amount: number; until: string } | n
 export function setLivingOverride(db: DB, v: { amount: number; until: string } | null) {
   setSetting(db, "fin_living_override", v ? JSON.stringify(v) : "");
 }
+
+// ---------- credit cards, one bill each ----------
+
+/**
+ * Each credit card as its own monthly bill (21 Dec, Pothen: SBI on the 10th, IndusInd on the 24th, Axis on the 7th).
+ * The plan starts with one combined "card minimums" bill. As you name cards, that combined bill shrinks by each card's
+ * minimum and moves to the earliest card whose amount you haven't given yet, so nothing is counted twice and nothing
+ * is counted late. Once every named card has its amount, the combined bill goes. A card bill whose day has already
+ * passed this month starts next month (Nikki never asks whether you paid a bill it learnt about afterwards).
+ */
+export function setCardBill(db: DB, name: string, amount: number | null, day: number, today: string): { created: boolean } {
+  const month = today.slice(0, 7);
+  const title = `${name} card minimum`;
+  let created = false;
+  db.transaction(() => {
+    const all = db.prepare("SELECT * FROM fin_due WHERE recurrence = 'monthly' AND category = 'card_minimum' AND status != 'removed'").all() as (DueRow & { origin: string })[];
+    const combined = all.find((t) => t.origin !== "card");
+    if (combined && !getSetting(db, "fin_card_total")) setSetting(db, "fin_card_total", String(combined.amount_paise ?? 0));
+    const mine = all.find((t) => t.origin === "card" && t.title.toLowerCase() === title.toLowerCase());
+    if (mine) updateTemplate(db, mine.id, { dayOfMonth: day, confirmed: true, ...(amount !== null ? { amount } : {}) }, month);
+    else {
+      const id = addDueTemplate(db, { direction: "out", title, category: "card_minimum", essential: true, amount, dayOfMonth: day, confirmed: true, origin: "card" });
+      ensureOccurrences(db, today);
+      db.prepare("UPDATE fin_due SET status = 'removed', updated_at = ? WHERE template_id = ? AND status = 'open' AND due_date < ?").run(clockIso(), id, today);
+      created = true;
+    }
+    if (combined) reconcileCombined(db, combined.id, today);
+  })();
+  return { created };
+}
+
+function reconcileCombined(db: DB, combinedId: string, today: string) {
+  const month = today.slice(0, 7);
+  const cards = db.prepare("SELECT amount_paise, day_of_month FROM fin_due WHERE recurrence = 'monthly' AND category = 'card_minimum' AND origin = 'card' AND status != 'removed'").all() as { amount_paise: number | null; day_of_month: number | null }[];
+  const total = Number(getSetting(db, "fin_card_total") ?? 0);
+  const known = cards.reduce((a, c) => a + (c.amount_paise ?? 0), 0);
+  const unknown = cards.filter((c) => c.amount_paise === null && c.day_of_month);
+  if (!unknown.length && cards.length) {
+    // Every card you named has its amount: the combined estimate is no longer needed.
+    db.prepare("UPDATE fin_due SET status = 'removed', updated_at = ? WHERE id = ? OR (template_id = ? AND status = 'open' AND month >= ?)").run(clockIso(), combinedId, combinedId, month);
+    return;
+  }
+  const day = Number(today.slice(8, 10));
+  const nextOf = (d: number) => (d >= day ? d : d + 31); // this month if still ahead, else next month
+  const earliest = unknown.sort((a, b) => nextOf(a.day_of_month!) - nextOf(b.day_of_month!))[0]?.day_of_month ?? null;
+  updateTemplate(db, combinedId, { amount: Math.max(0, total - known), ...(earliest ? { dayOfMonth: earliest } : {}), confirmed: true, title: "Other card minimums (amounts not given yet)" }, month);
+  // If that card's day has passed this month, the combined amount is next month's: this month's row goes.
+  db.prepare("UPDATE fin_due SET status = 'removed', updated_at = ? WHERE template_id = ? AND month = ? AND status = 'open' AND due_date < ?").run(clockIso(), combinedId, month, today);
+}

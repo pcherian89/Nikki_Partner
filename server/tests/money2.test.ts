@@ -397,3 +397,22 @@ test("spending limit: the plan's allowance per day, or less when cash is short; 
   // Next day: ₹11,000 − ₹7,000 bill = ₹4,000 for 19 days.
   assert.match(r.text, /Spending limit: ₹210 a day until January 25 \(₹4,000 in all\)/);
 });
+
+test("credit cards: due dates in one message become one bill each; the combined minimum shrinks and moves, then goes", async () => {
+  const { moneyAnswer } = (await import("../money/chat.js")) as any;
+  load("2026-12-21");
+  const bills = () => ledger.listTemplates(db()).filter((t: any) => t.category === "card_minimum").map((t: any) => `${t.title}|${t.amount === null ? "?" : t.amount / 100}|${t.dayOfMonth}`).sort();
+  let r = await moneyAnswer(db(), "SBI credit card due date is Jan 10th , Indusind is dec 24th and axis is jan7th", "2026-12-22");
+  assert.match(r.text, /^Saved your card due dates: SBI on the 10th, IndusInd on the 24th, Axis on the 7th\. Each is now its own monthly bill\. What's the minimum due on SBI, IndusInd and Axis cards\?/);
+  assert.deepEqual(bills(), ["Axis card minimum|?|7", "IndusInd card minimum|?|24", "Other card minimums (amounts not given yet)|7000|24", "SBI card minimum|?|10"]);
+  // Nothing asked about bills Nikki only just learnt about (SBI and Axis days already passed this month).
+  assert.equal(moneyState(db(), "2026-12-22").asks.filter((a: any) => a.kind === "bill_paid").length, 0);
+  r = await moneyAnswer(db(), "IndusInd card minimum ₹4,000 due on 24th", "2026-12-22");
+  assert.match(r.text, /Saved your card due dates: IndusInd on the 24th \(₹4,000\)/);
+  assert.ok(bills().includes("Other card minimums (amounts not given yet)|3000|7"), "₹7,000 − ₹4,000, now on the earliest unknown card (Axis, January 7)");
+  const dec = ledger.listOccurrences(db()).filter((d: any) => d.status === "open" && d.month === "2026-12" && d.category === "card_minimum").map((d: any) => `${d.title}|${d.amount / 100}|${d.dueDate}`);
+  assert.deepEqual(dec, ["IndusInd card minimum|4000|2026-12-24"]);
+  await moneyAnswer(db(), "Axis card minimum 1,500 due on 7th and SBI card minimum 1,500 due on 10th", "2026-12-22");
+  assert.deepEqual(bills(), ["Axis card minimum|1500|7", "IndusInd card minimum|4000|24", "SBI card minimum|1500|10"]);
+  assert.equal(moneyState(db(), "2026-12-22").asks.filter((a: any) => a.kind === "card_day").length, 0);
+});
