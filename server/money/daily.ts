@@ -1,6 +1,7 @@
 import { addMessage, getSetting, setSetting, type DB } from "../db.js";
 import type { ChatMessage, MoneyState } from "../../shared/types.js";
 import { limitLine, pictureLine } from "./chat.js";
+import { syncBillTasks } from "./bills.js";
 import { localNow } from "../time.js";
 import { notify, notifyTz } from "../system/notifications.js";
 import { registerJobHandler, upsertJob } from "../system/jobs.js";
@@ -30,6 +31,7 @@ export async function moneyDaily(db: DB, today: string, force = false): Promise<
   if (!force && getSetting(db, "fin_daily_day") === today) return 0;
   setSetting(db, "fin_daily_day", today);
   syncPlanWindow(db, today);
+  syncBillTasks(db, today, notifyTz(db));
   const s = moneyState(db, today);
   let sent = 0;
   const send = async (key: string, title: string, body: string, urgent = false) => {

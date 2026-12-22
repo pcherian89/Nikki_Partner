@@ -416,3 +416,24 @@ test("credit cards: due dates in one message become one bill each; the combined 
   assert.deepEqual(bills(), ["Axis card minimum|1500|7", "IndusInd card minimum|4000|24", "SBI card minimum|1500|10"]);
   assert.equal(moneyState(db(), "2026-12-22").asks.filter((a: any) => a.kind === "card_day").length, 0);
 });
+
+test("a bill due within two days becomes a 'Pay …' task with a reminder; ticking it marks the bill paid and lowers cash", async () => {
+  const { moneyAnswer } = (await import("../money/chat.js")) as any;
+  const { syncBillTasks } = (await import("../money/bills.js")) as any;
+  const was = process.env.NIKKI_FAKE_NOW;
+  process.env.NIKKI_FAKE_NOW = "2026-12-22T06:00:00Z"; // 11:30 AM in India, so the reminder is ahead
+  after(() => (process.env.NIKKI_FAKE_NOW = was));
+  load("2026-12-21");
+  ledger.addSnapshot(db(), { scope: "total", accountId: null, amount: P(20000), asOfDate: "2026-12-21" });
+  await moneyAnswer(db(), "IndusInd card minimum ₹4,000 due on 24th", "2026-12-22");
+  const tasks = db().prepare("SELECT id, title, planned_date, deadline, status FROM tasks WHERE title LIKE 'Pay %' AND deleted = 0").all() as any[];
+  assert.deepEqual(tasks.map((t) => [t.title, t.planned_date, t.deadline]), [["Pay IndusInd card minimum (₹4,000) by December 24", "2026-12-22", "2026-12-24"]]);
+  const rem = db().prepare("SELECT title FROM reminders WHERE task_id = ? AND status = 'pending'").all(tasks[0].id) as any[];
+  assert.equal(rem.length, 1, "with Nikki's reminder");
+  assert.equal(syncBillTasks(db(), "2026-12-22", "Asia/Kolkata"), 0, "never made twice");
+  db().prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(tasks[0].id);
+  const s = moneyState(db(), "2026-12-22");
+  assert.equal(s.cash.amount, P(16000), "ticked: the bill is paid and cash goes down");
+  assert.equal(db().prepare("SELECT status FROM fin_due WHERE template_id IS NOT NULL AND title = 'IndusInd card minimum' AND month = '2026-12'").get().status, "paid");
+  process.env.NIKKI_FAKE_NOW = was;
+});
