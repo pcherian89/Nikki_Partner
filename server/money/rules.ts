@@ -149,10 +149,11 @@ export function weekReview(db: DB, today: string, goals: GoalStatusView[]): Week
   return {
     sunday,
     cashNow: now.amount,
-    cashWeekAgo: before.amount,
+    // Only a real comparison: a week-ago figure from a balance more than 3 days older than that day says nothing.
+    cashWeekAgo: before.ageDays !== null && before.ageDays <= 3 ? before.amount : null,
     bills,
     goals: goals.map((g) => ({ name: g.name, status: g.status })),
-    priorities: bad.slice(0, 3).map((g) => `${g.name}: ${g.line}`),
+    priorities: bad.slice(0, 3).map((g) => (g.line.trim() ? `${g.name}: ${g.line}` : `${g.name}: needs an update from you`)),
   };
 }
 

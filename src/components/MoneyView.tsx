@@ -3,7 +3,7 @@ import type { AppState, MilestoneView, MoneyDetail, MonthAdvice, NextPlanDraft, 
 import type { AppActions } from "../App";
 import { api } from "../api";
 import { dayWord, monthWord, rupees, STATUS_WORD, typedRupees } from "../money";
-import { AskRow } from "./MoneySection";
+import { AskRow, cashNote } from "./MoneySection";
 import { CardsSheet } from "./FillIn";
 import { openLand } from "./NikkiAsks";
 
@@ -82,7 +82,7 @@ export function MoneyView({ state, actions, tab }: { state: AppState; actions: A
           <div className={`money-figure tone-cash ${d.cash ? "" : "empty"} ${d.cash?.stale ? "stale" : ""}`}>
             <span className="money-label">{old ? "Last balance" : "You have"}</span>
             <strong>{d.cash ? rupees(d.cash.amount) : "Not known yet"}</strong>
-            <span className="money-note">{d.cash ? `on ${dayWord(d.cash.asOfDate, today)}${old ? `, ${d.cash.ageDays} days ago` : ""}` : "Add your balance above"}</span>
+            <span className="money-note">{d.cash ? (old ? `on ${dayWord(d.cash.asOfDate, today)}, ${d.cash.ageDays} days ago` : cashNote(d.cash, today)) : "Add your balance above"}</span>
           </div>
           <div className={`money-figure tone-${!s || old ? "none" : s.shortfall > 0 ? "bad" : (s.ifEmiDue?.shortfall ?? 0) > 0 ? "warn" : "good"}`}>
             <span className="money-label">{s ? `Spare until ${dayWord(s.horizonEnd, today)}` : "Spare"}</span>
@@ -180,7 +180,7 @@ export function MoneyView({ state, actions, tab }: { state: AppState; actions: A
           )}
           {!old && <div className="money-budget">
             <div className="row between small">
-              <span>Spent since {dayWord(s.living.since, today)}</span>
+              <span>{s.living.since === today ? "Spent since today's balance" : `Spent since ${dayWord(s.living.since, today)}`}</span>
               <span>
                 {rupees(s.living.spent)} of {rupees(s.living.budget)}
               </span>
@@ -195,7 +195,7 @@ export function MoneyView({ state, actions, tab }: { state: AppState; actions: A
             </p>
           </div>}
           {d.spendByCategory.length > 0 ? (
-            <ul className="money-cats" aria-label="This month by category">
+            <><p className="muted small money-cats-head">This month by category (everything you told Nikki)</p><ul className="money-cats" aria-label="This month by category">
               {d.spendByCategory.map((c) => (
                 <li key={c.category}>
                   <span>{c.category.charAt(0).toUpperCase() + c.category.slice(1)}</span>
@@ -203,7 +203,7 @@ export function MoneyView({ state, actions, tab }: { state: AppState; actions: A
                   <span>{rupees(c.amount)}</span>
                 </li>
               ))}
-            </ul>
+            </ul></>
           ) : (
             <p className="muted small">No spends recorded yet this month.</p>
           )}
@@ -350,13 +350,13 @@ function BalanceRow({ label, b, today, call }: { label: string; b: { amount: num
       </span>
       {edit ? (
         <form className="row gap" onSubmit={async (e) => { e.preventDefault(); const n = typedRupees(v); if (n && (await call(`/api/money/balances/${b.snapshotId}/correct`, { amount: n }))) setEdit(false); }}>
-          <input inputMode="decimal" placeholder="Correct amount" value={v} onChange={(e) => setV(e.target.value)} aria-label="Correct balance" />
+          <input inputMode="decimal" placeholder="Right amount for that day" value={v} onChange={(e) => setV(e.target.value)} aria-label="Correct balance" />
           <button className="btn tiny primary">Save</button>
           <button type="button" className="btn tiny ghost" onClick={() => setEdit(false)}>Cancel</button>
         </form>
       ) : (
         <span className="row gap">
-          <button className="btn tiny ghost quiet" onClick={() => setEdit(true)}>Correct</button>
+          <button className="btn tiny ghost quiet" onClick={() => setEdit(true)} title="Only to fix a typo in this balance. For a new balance, use Add → Balance, or tell Nikki.">Fix typo</button>
           <button className="btn tiny ghost quiet" onClick={() => void call(`/api/money/balances/${b.snapshotId}/undo`)}>Remove</button>
         </span>
       )}

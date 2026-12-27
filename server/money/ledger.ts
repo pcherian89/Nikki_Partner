@@ -3,6 +3,7 @@ import { UserFacingError } from "../errors.js";
 import { logActivity } from "../system/activity.js";
 import { looksLikeAccountNumber } from "./amount.js";
 import type { Account, AccountKind, Due, Earmark, Entry, EntryKind, Moratorium, Snapshot } from "./calc.js";
+import { isAfter } from "./calc.js";
 
 /**
  * Reading and writing your money records. Every change happens in one transaction and is logged (ids only, never
@@ -447,12 +448,27 @@ export function setCardRegister(db: DB, cards: CardInput[], today: string): Card
 export function listCards(db: DB): CardView[] {
   const snaps = listSnapshots(db);
   const entries = listEntries(db);
-  return listAccounts(db)
+  const fromAccounts: CardView[] = listAccounts(db)
     .filter((a) => a.kind === "card")
     .map((a) => {
       const snap = [...snaps].reverse().find((s) => s.scope === "account" && s.accountId === a.id);
-      const paid = snap ? entries.filter((e) => e.toAccountId === a.id && (e.kind === "debt_payment" || e.kind === "transfer") && e.date >= snap.asOfDate && !(e.date === snap.asOfDate && e.inSnapshot)).reduce((s, e) => s + e.amount, 0) : 0;
+      const paid = snap ? entries.filter((e) => e.toAccountId === a.id && (e.kind === "debt_payment" || e.kind === "transfer") && isAfter(e, snap)).reduce((s, e) => s + e.amount, 0) : 0;
       const t = a.terms as { apr?: number; minimum?: number; dueDay?: number };
       return { id: a.id, name: a.alias.replace(/\s+card$/i, ""), owed: snap ? Math.max(0, snap.amount - paid) : null, owedAsOf: snap?.asOfDate ?? null, apr: typeof t.apr === "number" ? t.apr : null, minimum: typeof t.minimum === "number" ? t.minimum : null, dueDay: typeof t.dueDay === "number" ? t.dueDay : null };
     });
+  // Cards you named only as a monthly bill ("<bank> card minimum on the 10th", 22 Dec) are cards too: one list, one
+  // name each (27 Dec review). Their minimum and day come from the bill.
+  const known = new Set(fromAccounts.map((c) => c.name.toLowerCase()));
+  const fromBills = (db.prepare("SELECT id, title, amount_paise, day_of_month FROM fin_due WHERE recurrence = 'monthly' AND category = 'card_minimum' AND origin = 'card' AND status != 'removed' ORDER BY created_at").all() as { id: string; title: string; amount_paise: number | null; day_of_month: number | null }[])
+    .map((b) => ({ id: b.id, name: b.title.replace(/\s+card minimum$/i, "").trim(), owed: null, owedAsOf: null, apr: null, minimum: b.amount_paise, dueDay: b.day_of_month }))
+    .filter((c) => c.name && !known.has(c.name.toLowerCase()));
+  // A card in both: fill the register's gaps from its bill.
+  for (const c of fromAccounts) {
+    const b = db.prepare("SELECT amount_paise, day_of_month FROM fin_due WHERE recurrence = 'monthly' AND category = 'card_minimum' AND origin = 'card' AND status != 'removed' AND lower(title) = lower(?)").get(`${c.name} card minimum`) as { amount_paise: number | null; day_of_month: number | null } | undefined;
+    if (b) {
+      c.minimum ??= b.amount_paise;
+      c.dueDay ??= b.day_of_month;
+    }
+  }
+  return [...fromAccounts, ...fromBills];
 }

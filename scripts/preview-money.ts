@@ -116,6 +116,7 @@ if (process.env.PREVIEW_SCENARIO === "feb") {
   for (const [category, amount] of [["groceries", 1_100_000], ["fuel", 450_000], ["eating out", 380_000], ["shopping", 270_000]] as const)
     ledger.addEntry(db, { date: "2026-12-14", kind: "expense", category, amount, accountId: null, toAccountId: null, inSnapshot: true, note: category });
   ledger.addEntry(db, { date: "2026-12-01", kind: "receipt", category: "salary", amount: 6_000_000, accountId: null, toAccountId: null, inSnapshot: true, note: "salary" });
+  for (const [n, d] of [["Bank A", 10], ["Bank B", 24], ["Bank C", 7]] as const) ledger.setCardBill(db, n, null, d, today);
   const { moneyAnswer } = await import("../server/money/chat.js");
   for (const q of ["How much can I spend today?", "Beta replied"]) {
     if (q === "Beta replied") {

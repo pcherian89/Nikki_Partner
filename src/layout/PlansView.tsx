@@ -41,7 +41,7 @@ export function PlansView({ state, actions, open, onOpen }: { state: AppState; a
   const goals = state.money?.goals ?? [];
   return (
     <div className="plans">
-      <SubTabs label="Plans" active={tab} onPick={setTab} items={[{ id: "active", label: "Active", count: live.length + (planLive ? 1 : 0) + (land?.brokers.length ? 1 : 0) }, { id: "finished", label: "Finished", count: finished.length + (plan && !planLive ? 1 : 0) }]} />
+      <SubTabs label="Plans" active={tab} onPick={setTab} items={[{ id: "active", label: "Active", count: live.length + (planLive ? 1 : 0) + (land ? 1 : 0) }, { id: "finished", label: "Finished", count: finished.length + (plan && !planLive ? 1 : 0) }]} />
       <div className="plans-intro">
         <p className="muted">Each plan has a goal, steps and an end date. Its steps join your tasks on the right day, and Nikki checks progress with you in the weekly review.</p>
         <button className="btn primary" onClick={() => actions.focusComposer("I have a goal: ")}>+ New goal</button>
@@ -68,12 +68,12 @@ export function PlansView({ state, actions, open, onOpen }: { state: AppState; a
               </button>
             </li>
           )}
-          {land && land.brokers.length > 0 && (
+          {land && (
             <li>
               <button className="plan-card" data-kind="land" onClick={() => onOpen("land")}>
                 <span className="plan-kind">{planLive ? "Part of the recovery plan" : "Sale"}</span>
                 <strong className="plan-title">Land sale</strong>
-                <span className="muted small">{land.deadline ? `Money needed by ${fmtDate(land.deadline, false)}` : "Deadline not set yet"}</span>
+                <span className="muted small">{!land.brokers.length ? "No brokers added yet: open it and paste your list" : land.deadline ? `Money needed by ${fmtDate(land.deadline, false)}` : "Deadline not set yet"}</span>
                 <span className="plan-goals">
                   {land.counters.slice(0, 3).map((c) => (
                     <span key={c.key} className="plan-goal">
@@ -100,7 +100,7 @@ export function PlansView({ state, actions, open, onOpen }: { state: AppState; a
               </li>
             );
           })}
-          {!planLive && !land?.brokers.length && !live.length && <p className="muted">No plans yet. Tell Nikki a goal and she'll build the plan with you.</p>}
+          {!planLive && !land && !live.length && <p className="muted">No plans yet. Tell Nikki a goal and she'll build the plan with you.</p>}
         </ul>
       ) : (
         <ul className="plans-list">

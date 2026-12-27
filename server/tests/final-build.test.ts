@@ -210,3 +210,37 @@ test("the money advisor proposes every month without a plan, and approving sets 
   assert.equal(next.soFar, true);
   assert.equal(next.approved, false, "a new month needs its own approval");
 });
+
+test("review 27 Dec: money told earlier the same day is already in a balance given later (a morning receipt is not added again)", async () => {
+  process.env.NIKKI_FAKE_NOW = "2027-02-03T04:30:00Z";
+  (await import("../money/ledger.js")).setLivingMonthly(getDb("personal"), 1800000);
+  await api("POST", "/api/money/balance", { amount: 6000, date: "2027-01-30" });
+  await api("POST", "/api/money/entry", { kind: "receipt", amount: 3000, category: "coaching" }); // morning
+  await api("POST", "/api/money/entry", { kind: "expense", amount: 500, category: "food" }); // morning
+  process.env.NIKKI_FAKE_NOW = "2027-02-03T12:40:00Z";
+  let m = (await api("POST", "/api/money/balance", { amount: 41200 })).json.money;
+  assert.equal(m.cash.amount, 4120000, "the evening balance already includes the morning's money");
+  assert.equal(m.cash.balance, 4120000);
+  assert.equal(m.safe.living.spent, 0, "the morning's spend is in the balance, so it isn't taken off the budget again");
+  process.env.NIKKI_FAKE_NOW = "2027-02-03T14:00:00Z";
+  m = (await api("POST", "/api/money/entry", { kind: "expense", amount: 400, category: "food" })).json.money;
+  assert.equal(m.cash.amount, 4080000, "a spend after the balance lowers it");
+  assert.equal(m.cash.afterOut, 40000);
+  assert.equal(m.safe.living.spent, 40000);
+});
+
+test("review 27 Dec: cards named only as monthly bills (three of them) are listed as cards", async () => {
+  const { setCardBill } = await import("../money/ledger.js");
+  const db = getDb("personal");
+  await api("POST", "/api/money/balance", { amount: 10000 });
+  for (const [n, d] of [["Bank A", 10], ["Bank B", 24], ["Bank C", 7]] as const) setCardBill(db, n, null, d, "2027-02-03");
+  let cards = (await api("GET", "/api/money")).json.money.cards;
+  assert.deepEqual(cards.map((c: any) => c.name).sort(), ["Bank A", "Bank B", "Bank C"]);
+  assert.equal(cards.find((c: any) => c.name === "Bank A").dueDay, 10);
+  // Filling one in from the register keeps one row per card.
+  cards = (await api("POST", "/api/money/cards", { cards: [{ name: "Bank A", owed: 20000, apr: 40 }] })).json.money.cards;
+  assert.equal(cards.length, 3);
+  const a = cards.find((c: any) => c.name === "Bank A");
+  assert.equal(a.owed, 2000000);
+  assert.equal(a.dueDay, 10, "the day comes from the bill");
+});

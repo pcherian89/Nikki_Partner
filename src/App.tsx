@@ -365,7 +365,7 @@ export default function App() {
     );
     const sub =
       page ? null : section === "tasks" ? (
-        <SubTabs label="Tasks" active={taskTab} onPick={setTaskTab} items={[{ id: "today", label: `Today · ${state.weekday.slice(0, 3)}` }, { id: "tomorrow", label: "Tomorrow" }, { id: "week", label: "Week" }, { id: "all", label: "All tasks" }]} />
+        <SubTabs label="Tasks" active={taskTab} onPick={setTaskTab} items={[{ id: "today", label: `Today · ${state.weekday.slice(0, 3)}` }, { id: "tomorrow", label: "Tomorrow" }, { id: "week", label: "Week" }, { id: "all", label: "Everything" }]} />
       ) : section === "money" ? (
         <SubTabs label="Money" active={moneyTab} onPick={setMoneyTab} items={[{ id: "overview", label: "Overview" }, { id: "bills", label: "Bills & cards" }, { id: "records", label: "Records" }]} />
       ) : null;
