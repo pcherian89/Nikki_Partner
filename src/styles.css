@@ -5215,3 +5215,7 @@ button.money-figure:hover { background: rgba(var(--hue), 0.15); }
 .measure-bar > span { display: block; height: 100%; background: var(--accent, #4ade80); border-radius: inherit; }
 .measure-add { display: grid; gap: 8px; margin-top: 8px; }
 .measure-add .row > .input { flex: 1; min-width: 0; }
+
+/* Card form: each box says what it is, even when filled in (27 Dec review) */
+.fill-in-field { display: grid; gap: 4px; min-width: 0; }
+.fill-in-field .input { width: 100%; }

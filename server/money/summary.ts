@@ -2,7 +2,7 @@ import type { DB } from "../db.js";
 import { getSetting } from "../db.js";
 import type { MoneyState, GoalStatusView, MoneyAsk, MoneyDetail } from "../../shared/types.js";
 import { rupees } from "./amount.js";
-import { addDaysIso, monthActuals, reconciledCash, safeToSpend, type CashResult, type Moratorium, type SafeResult } from "./calc.js";
+import { addDaysIso, isAfter, monthActuals, reconciledCash, safeToSpend, type CashResult, type Moratorium, type SafeResult } from "./calc.js";
 import { listFillIns } from "./fillin.js";
 import { bankAnsweredOn, listCards, duesForCalc, ensureOccurrences, getLivingMonthly, getLivingOverride, getMoratorium, listAccounts, listEarmarks, listEntries, listOccurrences, listSnapshots, listTemplates } from "./ledger.js";
 import { getPlanMeta, listPlanItems } from "./plan.js";
@@ -29,7 +29,10 @@ function compute(db: DB, today: string) {
   const moratorium = getMoratorium(db);
   const dues = duesForCalc(db, today);
   const since = cash.asOfDate && cash.asOfDate <= today ? cash.asOfDate : today;
-  const spent = entries.filter((e) => e.kind === "expense" && e.date >= since && e.date <= today).reduce((a, e) => a + e.amount, 0);
+  // Spent since the balance: on the balance's own day, only what was told after it (the rest is already in it).
+  const spent = entries
+    .filter((e) => e.kind === "expense" && e.date <= today && (cash.asOfDate && cash.asOf && since === cash.asOfDate ? isAfter(e, { asOfDate: since, asOf: cash.asOf }) : e.date >= since))
+    .reduce((a, e) => a + e.amount, 0);
   const safe = safeToSpend({ cash, dues, earmarks: listEarmarks(db), today, livingMonthly: getLivingMonthly(db), livingOverride: getLivingOverride(db), moratorium, spentSince: { since, amount: spent } });
   return { accounts, snaps, entries, cash, moratorium, dues, safe };
 }
@@ -85,7 +88,7 @@ export function moneyState(db: DB, today: string): MoneyState {
   return {
     active: true,
     plan: meta ? { name: meta.name, start: meta.start, end: meta.end } : null,
-    cash: cash.amount === null ? null : { amount: cash.amount, asOfDate: cash.asOfDate!, stale: cash.stale, ageDays: cash.ageDays ?? 0, missing: cash.missing },
+    cash: cash.amount === null ? null : { amount: cash.amount, asOfDate: cash.asOfDate!, stale: cash.stale, ageDays: cash.ageDays ?? 0, missing: cash.missing, balance: cash.amount - cash.afterIn + cash.afterOut, afterIn: cash.afterIn, afterOut: cash.afterOut },
     safe: safe.known ? { spendable: safe.spendable, shortfall: safe.shortfall, horizonEnd: safe.horizonEnd, horizonReason: safe.horizonReason, ifEmiDue: safe.ifEmiDue, trusted: safe.trusted, planPerDay: safe.planPerDay, lines: safe.lines, living: safe.living ?? null, limit: safe.limit ?? null } : null,
     cards,
     cardDebt: cards.some((c) => c.owed !== null) ? cards.reduce((a, c) => a + (c.owed ?? 0), 0) : null,

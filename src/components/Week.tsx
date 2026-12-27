@@ -87,7 +87,8 @@ export function Week({ state, actions, onOpenDay, busy }: { state: AppState; act
         {days.map((d, i) => {
           const meetings = meetingsOn(d);
           const planned = plannedOn(d);
-          const due = [...dueOn(d), ...(i === 0 ? overdueDeadlines : [])];
+          // A task already listed on this day shows its Due/Overdue tag there, not a second time as a deadline line.
+          const due = [...dueOn(d), ...(i === 0 ? overdueDeadlines : [])].filter((t) => !planned.some((p) => p.id === t.id));
           const rems = state.reminders.filter((r) => (r.status === "pending" || r.status === "due") && (r.localDate === d || (i === 0 && r.localDate < d)));
           const commits = state.workspace === "demo" ? [] : commitsOn(d, i === 0);
           const dayPlan = d === state.today ? state.plan : d === state.tomorrow.date ? state.tomorrow.plan : null;
@@ -161,6 +162,7 @@ export function Week({ state, actions, onOpenDay, busy }: { state: AppState; act
                     <span>
                       {t.title} <AreaTag ids={[`task:${t.id}`]} map={state.itemAreas} />
                       {t.priority === "high" && <span className="tag">High</span>}
+                      {t.deadline && t.deadline <= d && <span className="tag warn">{t.deadline < state.today ? "Overdue" : "Due"}</span>}
                       {t.plannedDate && t.plannedDate < state.today && <span className="tag subtle">from {fmtDate(t.plannedDate, false)}</span>}
                       {t.estimateMinutes ? <span className="muted small"> · {fmtDuration(t.estimateMinutes)}</span> : null}
                     </span>

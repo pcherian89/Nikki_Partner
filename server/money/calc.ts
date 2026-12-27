@@ -39,6 +39,8 @@ export interface Entry {
   accountId: string | null;
   toAccountId: string | null;
   inSnapshot: boolean;
+  /** When it was told to Nikki (ISO). A balance given later the same day already includes it. */
+  createdAt?: string;
 }
 export interface Due {
   id: string;
@@ -81,6 +83,8 @@ export interface CashResult {
   /** Receipts and outflows counted after the balance. */
   afterIn: number;
   afterOut: number;
+  /** The moment of the balance it starts from (for "spent since the balance"). */
+  asOf?: string;
 }
 
 /** What an entry does to the cash in your bank accounts and wallet (transfers between them do nothing). */
@@ -103,7 +107,10 @@ function cashEffect(e: Entry, liquid: Set<string>): number {
 }
 
 /** Counts after a balance dated `snapDate`: entries on a later day, or on the same day if you said it came after. */
-const isAfter = (e: Entry, snapDate: string) => e.date > snapDate || (e.date === snapDate && !e.inSnapshot);
+// Money that moved after a balance changes it. On the balance's own day, only what you told Nikki after giving the
+// balance counts (27 Dec: a receipt told in the morning was added again on top of the evening's balance).
+export const isAfter = (e: Entry, snap: { asOfDate: string; asOf: string }) =>
+  e.date > snap.asOfDate || (e.date === snap.asOfDate && !e.inSnapshot && (!e.createdAt || e.createdAt >= snap.asOf));
 
 export function reconciledCash(accounts: Account[], snapshots: Snapshot[], entries: Entry[], today: string): CashResult {
   const liquid = new Set(accounts.filter((a) => LIQUID.includes(a.kind)).map((a) => a.id));
@@ -124,12 +131,12 @@ export function reconciledCash(accounts: Account[], snapshots: Snapshot[], entri
       else afterOut -= fx;
     }
     const age = dayDiff(asOfDate, today);
-    return { amount: base + afterIn - afterOut, asOfDate, mode, stale: age > STALE_DAYS, ageDays: age, missing, afterIn, afterOut };
+    return { amount: base + afterIn - afterOut, asOfDate, mode, stale: age > STALE_DAYS, ageDays: age, missing, afterIn, afterOut, asOf: latestTotal?.asOf };
   };
 
   // A total for all accounts that is newer than any single-account balance: start from it.
   if (latestTotal && !newerAccount.length) {
-    return finish(latestTotal.amount, latestTotal.asOfDate, "total", entries.filter((e) => isAfter(e, latestTotal.asOfDate)), []);
+    return finish(latestTotal.amount, latestTotal.asOfDate, "total", entries.filter((e) => isAfter(e, latestTotal)), []);
   }
   // Otherwise add up each bank account's latest balance and what happened in that account since.
   const latestPer = new Map<string, Snapshot>();
@@ -137,12 +144,13 @@ export function reconciledCash(accounts: Account[], snapshots: Snapshot[], entri
   let base = 0;
   const counted: Entry[] = [];
   let oldest = today;
+  let oldestAt: string | undefined;
   for (const [accId, s] of latestPer) {
     base += s.amount;
-    if (s.asOfDate < oldest) oldest = s.asOfDate;
+    if (s.asOfDate < oldest || (s.asOfDate === oldest && (!oldestAt || s.asOf < oldestAt))) { oldest = s.asOfDate; oldestAt = s.asOf; }
     for (const e of entries) {
       const touches = e.accountId === accId || e.toAccountId === accId;
-      if (!touches || !isAfter(e, s.asOfDate)) continue;
+      if (!touches || !isAfter(e, s)) continue;
       // A transfer between two accounts that both have balances is counted once, through each side's own effect.
       if (e.kind === "transfer") {
         const fromHere = e.accountId === accId;
@@ -164,7 +172,7 @@ export function reconciledCash(accounts: Account[], snapshots: Snapshot[], entri
     else afterOut -= fx;
   }
   const age = dayDiff(oldest, today);
-  return { amount: base + afterIn - afterOut, asOfDate: oldest, mode: "accounts", stale: age > STALE_DAYS, ageDays: age, missing, afterIn, afterOut };
+  return { amount: base + afterIn - afterOut, asOfDate: oldest, mode: "accounts", stale: age > STALE_DAYS, ageDays: age, missing, afterIn, afterOut, asOf: oldestAt };
 }
 
 export interface SafeLine {

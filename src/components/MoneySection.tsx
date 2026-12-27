@@ -48,7 +48,7 @@ export function MoneySection({ state, onOpen }: { state: AppState; actions: AppA
         <button type="button" className={`money-figure tone-cash ${m.cash ? "" : "empty"} ${m.cash?.stale ? "stale" : ""}`} onClick={onOpen}>
           <span className="money-label">{old ? "Last balance" : "You have"}</span>
           <strong>{m.cash ? rupees(m.cash.amount) : "Not told yet"}</strong>
-          <span className="money-note">{m.cash ? (old ? `from ${dayWord(m.cash.asOfDate, today)} · tell Nikki today's` : `balance from ${dayWord(m.cash.asOfDate, today)}`) : "tell Nikki your balance"}</span>
+          <span className="money-note">{m.cash ? (old ? `from ${dayWord(m.cash.asOfDate, today)} · tell Nikki today's` : cashNote(m.cash, today)) : "tell Nikki your balance"}</span>
         </button>
         <button type="button" className={`money-figure tone-${safeTone}`} onClick={onOpen}>
           <span className="money-label">Spending limit</span>
@@ -57,11 +57,11 @@ export function MoneySection({ state, onOpen }: { state: AppState; actions: AppA
         </button>
         {m.month && (
           <button type="button" className="money-figure tone-month" onClick={onOpen}>
-            <span className="money-label">{monthWord(m.month.month)}</span>
+            <span className="money-label">{monthWord(m.month.month)}: what you told Nikki</span>
             <strong>
               <span className="money-in">{rupees(m.month.income)} in</span> · <span className="money-out">{rupees(m.month.spend)} out</span>
             </strong>
-            <span className="money-note">{m.month.targetIncome !== null ? `plan: ${rupees(m.month.targetIncome)} in` : "no plan target this month"}</span>
+            <span className="money-note">{m.month.targetIncome !== null ? `plan: ${rupees(m.month.targetIncome)} in` : "money in and out you told Nikki about, not your bank"}</span>
           </button>
         )}
       </div>
@@ -167,4 +167,14 @@ export function AskRow({ ask, actions }: { ask: MoneyAsk; actions: AppActions })
       )}
     </div>
   );
+}
+
+/** "today's balance", or how the figure was reached when money moved after the balance ("₹40,000 balance + ₹2,000 in since"). */
+export function cashNote(c: { amount: number; asOfDate: string; balance?: number; afterIn?: number; afterOut?: number }, today: string): string {
+  const when = c.asOfDate === today ? "today's balance" : `balance from ${dayWord(c.asOfDate, today)}`;
+  if (c.balance === undefined || c.balance === c.amount) return when;
+  const parts = [`${rupees(c.balance)} ${when}`];
+  if (c.afterIn) parts.push(`+ ${rupees(c.afterIn)} in since`);
+  if (c.afterOut) parts.push(`− ${rupees(c.afterOut)} out since`);
+  return parts.join(" ");
 }

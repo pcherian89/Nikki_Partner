@@ -4,7 +4,7 @@ import { logActivity } from "../system/activity.js";
 import type { GoalStatusView, MoneySuggestion, NextPlanDraft, WeekReview } from "../../shared/types.js";
 import { rupees } from "./amount.js";
 import { addDaysIso, monthActuals, reconciledCash, type SafeResult } from "./calc.js";
-import { bankAnsweredOn, getMoratorium, listAccounts, listEntries, listOccurrences, listSnapshots, nextMonth } from "./ledger.js";
+import { bankAnsweredOn, getLivingMonthly, getMoratorium, listCards, listAccounts, listEntries, listOccurrences, listSnapshots, nextMonth } from "./ledger.js";
 import { getPlanMeta, syncPlanWindow, type PlanMeta } from "./plan.js";
 import { monthEnd } from "./health.js";
 
@@ -149,11 +149,39 @@ export function weekReview(db: DB, today: string, goals: GoalStatusView[]): Week
   return {
     sunday,
     cashNow: now.amount,
-    cashWeekAgo: before.amount,
+    // Only a real comparison: a week-ago figure from a balance more than 3 days older than that day says nothing.
+    cashWeekAgo: before.ageDays !== null && before.ageDays <= 3 ? before.amount : null,
     bills,
     goals: goals.map((g) => ({ name: g.name, status: g.status })),
-    priorities: bad.slice(0, 3).map((g) => `${g.name}: ${g.line}`),
+    vsPlan: vsPlan(db, today, entries),
+    priorities: bad.slice(0, 3).map((g) => (g.line.trim() ? `${g.name}: ${g.line}` : `${g.name}: needs an update from you`)),
   };
+}
+
+/**
+ * The weekly review against the plan (27 Dec, Pothen: "does the weekly review show if I am on par with the plan and if
+ * we can take an extra step to achieve it earlier or save more"). Everyday spending so far this month against the
+ * plan's allowance for the same number of days; when under, the saving and where it would help most.
+ */
+function vsPlan(db: DB, today: string, entries: { kind: string; date: string; amount: number }[]): string[] {
+  const monthly = getLivingMonthly(db);
+  if (!monthly) return [];
+  const month = today.slice(0, 7);
+  const dayNo = Number(today.slice(8, 10));
+  const [y, m] = month.split("-").map(Number);
+  const days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const allowed = Math.round((monthly * dayNo) / days);
+  const spent = entries.filter((e) => e.kind === "expense" && e.date.startsWith(month) && e.date <= today).reduce((a, e) => a + e.amount, 0);
+  const r = (p: number) => `₹${Math.round(p / 100).toLocaleString("en-IN")}`;
+  if (spent > allowed) return [`Everyday spending this month: ${r(spent)}, which is ${r(spent - allowed)} more than your plan allows by today (${r(allowed)}). Holding back the rest of the month keeps the plan on track.`];
+  const under = allowed - spent;
+  const lines = [`Everyday spending this month: ${r(spent)}, within your plan's ${r(allowed)} for these ${dayNo} days. You're on track.`];
+  if (under >= 100000) {
+    const card = listCards(db).filter((c) => (c.owed ?? 0) > 0).sort((a, b) => (b.apr ?? -1) - (a.apr ?? -1) || (a.owed ?? 0) - (b.owed ?? 0))[0];
+    lines.push(`Extra step: you're ${r(under)} under. Paying that${card ? ` towards ${card.name}` : " into savings"} now gets you ahead of the plan instead of spending it later.`);
+  }
+  if (spent === 0) return ["No everyday spending told to Nikki this month yet, so she can't compare it with your plan. Tell her each spend as you go."];
+  return lines;
 }
 
 export function markWeekReviewed(db: DB, sunday: string) {

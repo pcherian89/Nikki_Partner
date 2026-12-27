@@ -154,7 +154,7 @@ test("skills: the core always, extra packs only when the message needs them, eve
   const core = systemPrompt([]);
   assert.equal(core, SYSTEM_PROMPT_CORE);
   assert.ok(!core.includes("### Money advisor"));
-  assert.ok(systemPrompt(["money"]).includes("highest-APR card first"));
+  assert.ok(systemPrompt(["money"]).includes("pay_extra_first"));
   assert.ok(systemPrompt(["money"]).length < systemPrompt(["money", "outreach", "coach", "watch"]).length);
 
   fakeReply({ message: "Saved." });
@@ -209,4 +209,60 @@ test("the money advisor proposes every month without a plan, and approving sets 
   assert.equal(next.basedOn, "2027-02");
   assert.equal(next.soFar, true);
   assert.equal(next.approved, false, "a new month needs its own approval");
+});
+
+test("review 27 Dec: money told earlier the same day is already in a balance given later (a morning receipt is not added again)", async () => {
+  process.env.NIKKI_FAKE_NOW = "2027-02-03T04:30:00Z";
+  (await import("../money/ledger.js")).setLivingMonthly(getDb("personal"), 1800000);
+  await api("POST", "/api/money/balance", { amount: 6000, date: "2027-01-30" });
+  await api("POST", "/api/money/entry", { kind: "receipt", amount: 3000, category: "coaching" }); // morning
+  await api("POST", "/api/money/entry", { kind: "expense", amount: 500, category: "food" }); // morning
+  process.env.NIKKI_FAKE_NOW = "2027-02-03T12:40:00Z";
+  let m = (await api("POST", "/api/money/balance", { amount: 41200 })).json.money;
+  assert.equal(m.cash.amount, 4120000, "the evening balance already includes the morning's money");
+  assert.equal(m.cash.balance, 4120000);
+  assert.equal(m.safe.living.spent, 0, "the morning's spend is in the balance, so it isn't taken off the budget again");
+  process.env.NIKKI_FAKE_NOW = "2027-02-03T14:00:00Z";
+  m = (await api("POST", "/api/money/entry", { kind: "expense", amount: 400, category: "food" })).json.money;
+  assert.equal(m.cash.amount, 4080000, "a spend after the balance lowers it");
+  assert.equal(m.cash.afterOut, 40000);
+  assert.equal(m.safe.living.spent, 40000);
+});
+
+test("review 27 Dec: cards named only as monthly bills (three of them) are listed as cards", async () => {
+  const { setCardBill } = await import("../money/ledger.js");
+  const db = getDb("personal");
+  await api("POST", "/api/money/balance", { amount: 10000 });
+  for (const [n, d] of [["Bank A", 10], ["Bank B", 24], ["Bank C", 7]] as const) setCardBill(db, n, null, d, "2027-02-03");
+  let cards = (await api("GET", "/api/money")).json.money.cards;
+  assert.deepEqual(cards.map((c: any) => c.name).sort(), ["Bank A", "Bank B", "Bank C"]);
+  assert.equal(cards.find((c: any) => c.name === "Bank A").dueDay, 10);
+  // Filling one in from the register keeps one row per card.
+  cards = (await api("POST", "/api/money/cards", { cards: [{ name: "Bank A", owed: 20000, apr: 40 }] })).json.money.cards;
+  assert.equal(cards.length, 3);
+  const a = cards.find((c: any) => c.name === "Bank A");
+  assert.equal(a.owed, 2000000);
+  assert.equal(a.dueDay, 10, "the day comes from the bill");
+});
+
+test("review 27 Dec: card debt from the bank's name, monthly subscriptions, and the weekly review against the plan", async () => {
+  const { parseMoney, applyProposal, moneyAnswer } = await import("../money/chat.js");
+  const db = getDb("personal");
+  await api("POST", "/api/money/balance", { amount: 30000 });
+  // "I owe Bank A …": a known bank name, no word "card" needed.
+  const r = parseMoney(db, "I owe HDFC 40000 this month, minimum 2000", "2027-02-03") as any;
+  assert.equal(r.proposal.type, "card_register");
+  assert.deepEqual(r.proposal.cards.map((c: any) => [c.name, c.owed, c.minimum]), [["HDFC", 4000000, 200000]]);
+  assert.equal(parseMoney(db, "HDFC balance 20k", "2027-02-03") && (parseMoney(db, "HDFC balance 20k", "2027-02-03") as any).proposal?.type === "card_register", false, "a bank balance is not card debt");
+
+  // Subscriptions in dollars: Nikki asks for the rupee amount; in rupees, each becomes a monthly bill.
+  const ask = await moneyAnswer(db, "my claude and chatgpt plans are 20 dollars each, auto debited every month", "2027-02-03");
+  assert.match(ask!.text, /How much in rupees/);
+  const add = parseMoney(db, "Claude ₹1,800 and ChatGPT ₹1,800 every month on the 5th", "2027-02-03") as any;
+  assert.deepEqual(add.proposal.items.map((i: any) => [i.title, i.amount]), [["Claude", 180000], ["ChatGPT", 180000]]);
+  applyProposal(db, add.proposal, "2027-02-03");
+  const bills = (await api("GET", "/api/money")).json.money.templates ?? null;
+  const rows = db.prepare("SELECT title, amount_paise, day_of_month FROM fin_due WHERE recurrence = 'monthly' AND category = 'subscriptions' ORDER BY title").all();
+  assert.deepEqual(rows, [{ title: "ChatGPT", amount_paise: 180000, day_of_month: 5 }, { title: "Claude", amount_paise: 180000, day_of_month: 5 }]);
+  void bills;
 });

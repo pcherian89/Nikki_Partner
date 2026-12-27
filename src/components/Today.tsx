@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
+import { TABS } from "../layout/flag";
 import { AreaTag } from "./AreaTag";
 import type { AppState, Plan, PlanBlock, Task } from "../../shared/types";
 import { api, ApiError } from "../api";
@@ -146,7 +147,9 @@ export function Today({ state, actions, busy, day: dayIn, onDay }: { state: AppS
           </button>
         </div>
       </div>)}
-      {day !== "week" && <AreaChips state={state} />}
+      {/* Areas live on Home (one button per area, each opening its page); each task shows its area tag. The filter
+          chips only appeared on Today and Tomorrow, so the tab layout leaves them out (27 Dec review). */}
+      {day !== "week" && !TABS && <AreaChips state={state} />}
       {day === "today" ? (
         <TodayBody state={state} actions={actions} busy={busy} />
       ) : day === "tomorrow" ? (

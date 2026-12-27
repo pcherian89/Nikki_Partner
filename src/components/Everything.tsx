@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { TABS } from "../layout/flag";
 import { AreaTag } from "./AreaTag";
 import type { AppState, Task, TaskPriority, TaskStatus } from "../../shared/types";
 import type { AppActions } from "../App";
@@ -138,7 +139,8 @@ export function Everything({ state, actions }: { state: AppState; actions: AppAc
           Add
         </button>
       </form>
-      <ProjectsSection state={state} actions={actions} onOpen={setOpenProject} />
+      {/* In the tab layout plans have their own tab (Plans); listing them here too was a second name for the same thing. */}
+      {!TABS && <ProjectsSection state={state} actions={actions} onOpen={setOpenProject} />}
 
       <section className="card list-section" aria-label="All tasks">
         <h2 className="h3">All tasks {count(openTotal)}</h2>
@@ -224,7 +226,7 @@ export function Everything({ state, actions }: { state: AppState; actions: AppAc
 
       <section className="card list-section" aria-label="Notes and saved information">
         <h2 className="h3">Notes and saved information {count(saved.length)}</h2>
-        <p className="section-sub">Details you asked Nikki to keep. What Nikki knows about you and how you like to work is under Context.</p>
+        <p className="section-sub">Details you asked Nikki to keep. What Nikki knows about you and how you like to work is under You (the person icon at the top).</p>
         {saved.length ? <TaskList items={saved} state={state} actions={actions} onToggle={complete} /> : <p className="muted small">Nothing saved yet.</p>}
       </section>
 
@@ -330,7 +332,7 @@ function TaskRow({ task, state, actions, onToggle }: { task: Task; state: AppSta
             {task.status === "waiting" && <span className="tag subtle">Waiting</span>}
             <TaskLinkChips task={task} state={state} />
           </span>
-          {task.notes && !editing && <span className="muted small block">{task.notes}</span>}
+          {shownNotes(task) && !editing && <span className="muted small block">{shownNotes(task)}</span>}
           <StepList task={task} actions={actions} compact />
           {task.status === "done" && task.type === "action" && <ActualTime task={task} actions={actions} />}
           {state.drafts.some((d) => d.taskId === task.id) && (
@@ -498,4 +500,14 @@ function TaskRow({ task, state, actions, onToggle }: { task: Task; state: AppSta
       )}
     </li>
   );
+}
+
+/** A task's notes as worth reading: without a first line that repeats the title, "Outcome: Done." and the plan's internal item code. */
+function shownNotes(task: { title: string; notes: string }): string {
+  return task.notes
+    .split("\n")
+    .filter((l, i) => !(i === 0 && l.trim().replace(/\.$/, "").toLowerCase().startsWith(task.title.trim().replace(/\.$/, "").toLowerCase())))
+    .filter((l) => !/^Plan item \S+$/.test(l.trim()) && !/^Outcome: Done\.?$/i.test(l.trim()))
+    .join(" ")
+    .trim();
 }

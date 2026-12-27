@@ -10,7 +10,9 @@ import { allAmounts, rupees } from "./amount.js";
 import type { AccountKind, EntryKind } from "./calc.js";
 import {
   addEntry,
+  addDueTemplate,
   addOneOffDue,
+  ensureOccurrences,
   addSnapshot,
   correctSnapshot,
   ensureAccount,
@@ -41,6 +43,8 @@ export type MoneyProposal =
   | { type: "snapshot"; scope: "total" | "account"; account: string | null; accountKind: AccountKind; amount: number; date: string }
   | { type: "entry"; kind: EntryKind; category: string; amount: number; date: string; account: string | null; toAccount: string | null; inSnapshot: boolean | null; note: string }
   | { type: "correct_snapshot"; snapshotId: string; from: number; to: number }
+  /** A bill that repeats every month (subscriptions, auto-debits). amount null = given in dollars: ask the rupee amount. */
+  | { type: "monthly_due"; items: { title: string; amount: number | null }[]; day: number | null; dollars: number | null }
   | { type: "relief"; status: "approved" | "pending" | "denied"; until: string | null; written: boolean }
   | { type: "template_day"; templateId: string; title: string; day: number }
   | { type: "living_override"; amount: number; until: string }
@@ -160,6 +164,8 @@ export function isMoneyMessage(text: string): boolean {
   if (text.length > 400 || NOT_MONEY.test(text)) return false;
   if (AFFORD.test(text) || STATUS.test(text)) return true;
   if (TASK_LIKE.test(text)) return false;
+  if (CARD_DEBT.test(text) && BANKS.some(([re]) => re.test(text)) && allAmounts(text).length) return true;
+  if (MONTHLY.test(text) && (DOLLARS.test(text) || allAmounts(text).length) && !/\b(?:remind|task|meeting|call)\b/i.test(text)) return true;
   if (NOT_CASH.test(text)) return false;
   if (spendParts(text)) return true;
   if (RELIEF.test(text) && RELIEF_NEWS.test(text)) return true;
@@ -198,6 +204,7 @@ export function parseCards(text: string): { name: string; amount: number | null;
 }
 
 const OWED = /\b(?:balance|owe[sd]?|outstanding|debt|used|spent on it)\b/i;
+const CARD_DEBT = /\b(?:owe[sd]?|outstanding|debt|min(?:imum)?)\b/i;
 const APR_RE = /(\d{1,2}(?:\.\d{1,2})?)\s*%|\b(?:apr|interest(?: rate)?)\s*(?:of|is|at|:)?\s*(\d{1,2}(?:\.\d{1,2})?)\b/i;
 const MIN_RE = /\b(?:min(?:imum)?(?:\s+(?:payment|due|amount))?)\s*(?:of|is|:)?\s*((?:₹|rs\.?|inr)?\s*[\d,.]+\s*(?:k|lakhs?|l|thousand)?)/i;
 
@@ -207,7 +214,10 @@ const MIN_RE = /\b(?:min(?:imum)?(?:\s+(?:payment|due|amount))?)\s*(?:of|is|:)?\
  * minimum and due day. Debt, never cash. Null when the message isn't that.
  */
 export function parseCardRegister(text: string): CardInput[] | null {
-  if (!/\bcards?\b/i.test(text) || !(OWED.test(text) || APR_RE.test(text))) return null;
+  // "I owe SBI 40k, minimum 2k" names the bank without saying "card" (27 Dec, Pothen: Nikki should pick it up from the
+  // bank's name). Without the word card it must say owe/outstanding/minimum: "SBI balance 20k" is a bank account.
+  const hasCard = /\bcards?\b/i.test(text);
+  if (hasCard ? !(OWED.test(text) || APR_RE.test(text) || (MIN_RE.test(text) && !DAY_RE.test(text))) : !(CARD_DEBT.test(text) && BANKS.some(([re]) => re.test(text)))) return null;
   const hits: { at: number; name: string }[] = [];
   for (const [re, name] of BANKS) {
     const g = new RegExp(re.source, "gi");
@@ -233,7 +243,42 @@ export function parseCardRegister(text: string): CardInput[] | null {
     if (owed === null && apr === null && minimum === null) return;
     out.push({ name: h.name, owed, apr: apr !== null && apr > 0 && apr <= 100 ? apr : null, minimum, dueDay: day && day >= 1 && day <= 31 ? day : null });
   });
-  return out.length && out.some((c) => c.owed !== null || c.apr !== null) ? out : null;
+  return out.length && out.some((c) => c.owed !== null || c.apr !== null || c.minimum !== null) ? out : null;
+}
+
+const MONTHLY = /\b(?:every month|monthly|each month|per month|a month|auto[ -]?debit(?:ed)?|subscriptions?)\b/i;
+const DOLLARS = /\$\s?(\d+(?:\.\d+)?)|\b(\d+(?:\.\d+)?)\s?(?:dollars?|usd)\b/i;
+const ord = (d: number) => `${d}${d % 10 === 1 && d !== 11 ? "st" : d % 10 === 2 && d !== 12 ? "nd" : d % 10 === 3 && d !== 13 ? "rd" : "th"}`;
+const SPENT_NOW = /\b(?:spent|paid|bought)\b/i;
+const SERVICES: [RegExp, string][] = [
+  [/\bclaude\b/i, "Claude"], [/\bchat ?gpt\b|\bopenai\b/i, "ChatGPT"], [/\bnetflix\b/i, "Netflix"], [/\bspotify\b/i, "Spotify"],
+  [/\b(?:amazon )?prime\b/i, "Amazon Prime"], [/\bhotstar\b/i, "Hotstar"], [/\byoutube\b/i, "YouTube Premium"], [/\bicloud\b/i, "iCloud"],
+  [/\bnetlify\b/i, "Netlify"], [/\bgoogle one\b/i, "Google One"], [/\bgym\b/i, "Gym"], [/\b(?:internet|broadband|wifi)\b/i, "Internet"], [/\b(?:phone (?:bill|plan)|mobile (?:bill|plan)|recharge)\b/i, "Phone"],
+];
+
+/**
+ * "Claude and ChatGPT, $20 each, auto-debited every month" or "Netflix ₹649 every month on the 5th" (27 Dec): bills
+ * that repeat monthly. Named services each get their own bill ("each" = the same amount for each). Dollars aren't
+ * converted (the card's rate and fees decide the rupees), so Nikki asks for the rupee amount on the statement.
+ */
+export function parseMonthly(text: string): Extract<MoneyProposal, { type: "monthly_due" }> | null {
+  if (!MONTHLY.test(text) || SPENT_NOW.test(text)) return null;
+  const named = SERVICES.filter(([re]) => re.test(text)).map(([, n]) => n);
+  const rupee = allAmounts(text).filter((a) => a >= 1000); // ₹10 or more
+  const usd = DOLLARS.exec(text);
+  if (!rupee.length && !usd) return null;
+  const dayM = /\b(?:on|by)\s+(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?\b|\b(\d{1,2})(?:st|nd|rd|th)\b/i.exec(text);
+  const day = dayM ? Number(dayM[1] ?? dayM[2]) : null;
+  const each = /\beach\b/i.test(text);
+  const fallback = /^(?:my |the |a |i have (?:a |an )?)?([a-z][a-z ]{1,30}?)\s+(?:subscription|plan|bill|of|for|is|costs?|\d|₹|rs|\$)/i.exec(text)?.[1]?.trim();
+  const titles = named.length ? named : [fallback || "Monthly bill"];
+  const amountFor = (i: number) => (rupee.length ? (each || rupee.length === 1 ? rupee[0] : rupee[i] ?? null) : null);
+  return {
+    type: "monthly_due",
+    items: titles.map((t, i) => ({ title: t.charAt(0).toUpperCase() + t.slice(1), amount: amountFor(i) })),
+    day: day && day >= 1 && day <= 31 ? day : null,
+    dollars: usd ? Number(usd[1] ?? usd[2]) : null,
+  };
 }
 
 /** Reads a money message with code. Returns a proposal, an answer, or null when the code can't tell. */
@@ -247,6 +292,8 @@ export function parseMoney(db: DB, text: string, today: string): { proposal: Mon
   if (STATUS.test(t) && !amounts.length) return { answer: "status", amount: null, what: "" };
   const register = parseCardRegister(t);
   if (register) return { proposal: { type: "card_register", cards: register } };
+  const monthly = parseMonthly(t);
+  if (monthly) return { proposal: monthly };
   const cards = parseCards(t);
   if (cards) return { proposal: { type: "cards", cards } };
   if (RELIEF.test(t) && RELIEF_NEWS.test(t)) {
@@ -360,6 +407,14 @@ export function describeProposal(db: DB, p: MoneyProposal, today: string): Money
     }
     case "template_day":
       return { text: `${p.title}: usually on day ${p.day} of the month. Shall I use that from now on?`, meta: { moneyProposal: p, quickReplies: ["Yes, use it", "No"] } };
+    case "monthly_due": {
+      const names = p.items.map((i) => i.title).join(" and ");
+      if (p.items.some((i) => i.amount === null)) {
+        return { text: `I can add ${names} as ${p.items.length > 1 ? "bills" : "a bill"} that repeat every month${p.dollars ? `, but $${p.dollars} comes to a slightly different rupee amount each month (exchange rate and card fees)` : ""}. How much in rupees does ${p.items.length > 1 ? "each" : "it"} come to on your card statement, and on which day? For example: "${p.items[0].title} ₹1,800 every month on the 5th".`, meta: { money: true } };
+      }
+      const list = p.items.map((i) => `${i.title} ${rupees(i.amount!)}`).join(", ");
+      return { text: `${list}: every month${p.day ? ` on the ${ord(p.day)}` : ""}. Shall I add ${p.items.length > 1 ? "them" : "it"} to your monthly bills?${p.day ? "" : " Tell me the day too, if you know it."}`, meta: { moneyProposal: p, quickReplies: ["Yes, add it", "No"] } };
+    }
     case "living_override":
       return { text: `Living costs of ${rupees(p.amount)} until ${nice(p.until, today)}, instead of the monthly estimate. Shall I use that?`, meta: { moneyProposal: p, quickReplies: ["Yes, use it", "No"] } };
     case "due":
@@ -437,7 +492,6 @@ export function applyProposal(db: DB, p: MoneyProposal, today: string): MoneyRep
         break;
       case "cards": {
         for (const c of p.cards) setCardBill(db, c.name, c.amount, c.day, today);
-        const ord = (d: number) => `${d}${d % 10 === 1 && d !== 11 ? "st" : d % 10 === 2 && d !== 12 ? "nd" : d % 10 === 3 && d !== 13 ? "rd" : "th"}`;
         const list = p.cards.map((c) => `${c.name} on the ${ord(c.day)}${c.amount !== null ? ` (${rupees(c.amount)})` : ""}`).join(", ");
         const missing = p.cards.filter((c) => c.amount === null).map((c) => c.name);
         done = `Saved your card due dates: ${list}. Each is now its own monthly bill.${missing.length ? ` What's the minimum due on ${missing.length === 1 ? `your ${missing[0]} card` : missing.join(", ").replace(/, ([^,]*)$/, " and $1") + " cards"}? Say, for example, "${missing[0]} card minimum 3,000 due on ${ord(p.cards.find((c) => c.name === missing[0])!.day)}". Until then I keep counting your card minimums as one amount on the earliest date, so nothing is missed.` : ""}`;
@@ -452,13 +506,18 @@ export function applyProposal(db: DB, p: MoneyProposal, today: string): MoneyRep
         done = `Saved. You owe ${rupees(owed)} on your cards in all (debt, not counted as cash).${top ? ` ${top.name} charges the most interest (${top.apr}%), so any extra payment goes there first.` : ""}${verified ? " I've ticked the card register step in your plan." : ""}${gaps.length ? ` Still missing for ${gaps.join(", ")}: the balance, APR, minimum or due day. Tell me when you have them.` : ""}`;
         break;
       }
+      case "monthly_due":
+        for (const it of p.items) if (it.amount !== null) addDueTemplate(db, { direction: "out", title: it.title, category: "subscriptions", essential: false, amount: it.amount, dayOfMonth: p.day, confirmed: true, origin: "chat" });
+        ensureOccurrences(db, today);
+        done = `Added ${p.items.map((i) => i.title).join(" and ")} to your monthly bills${p.day ? `, on the ${ord(p.day)}` : ""}. They count in your money every month from now on.`;
+        break;
       case "due":
         addOneOffDue(db, { direction: "out", title: p.title, category: p.category, essential: true, amount: p.amount, dueDate: p.date, confirmed: true });
         done = `Added ${p.title} (${rupees(p.amount)}, due ${nice(p.date, today)}) to your bills.`;
         break;
     }
   })();
-  if (p.type === "cards" || p.type === "card_register" || p.type === "due" || p.type === "template_day") syncBillTasks(db, today, notifyTz(db));
+  if (p.type === "cards" || p.type === "card_register" || p.type === "due" || p.type === "monthly_due" || p.type === "template_day") syncBillTasks(db, today, notifyTz(db));
   const s = moneyState(db, today);
   const budget = p.type === "entry" && p.kind === "expense" ? `${budgetLine(s, today)} ${limitLine(s, today)}`.trim() : "";
   return { text: `${done} ${pictureLine(s, today)} ${budget}`.trim(), meta: entryId ? { money: true, entryId } : { money: true } };

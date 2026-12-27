@@ -413,7 +413,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
           <div className="dash-card-head">
             <span>
               <h2 className="dash-title">Needs your decision</h2>
-              <p className="dash-sub">{!d ? "Checking…" : focus.length || answers ? "New things that aren't decided yet, most important first. Make it a task, handle it, or let it go. Once decided, it moves to Today." : "Nothing is waiting for a decision. Nikki will put anything new and important here."}</p>
+              <p className="dash-sub">{!d ? "Checking…" : focus.length || answers ? `${answers ? "Questions only you can answer (each answer updates your numbers straight away)" : ""}${answers && focus.length ? ", then new" : focus.length ? "New"  : ""}${focus.length ? " things to decide: make each a task, handle it, or let it go" : ""}.` : "Nothing is waiting for a decision. Nikki will put anything new and important here."}</p>
             </span>
           </div>
           {/* One place to answer Nikki: money questions and land sale decisions sit here too (27 Dec). */}
@@ -618,9 +618,11 @@ function PlansLine({ state }: { state: AppState }) {
   const rows: { id: string; title: string; line: string }[] = [];
   const plan = state.money?.plan;
   if (plan && plan.end >= state.today) rows.push({ id: "recovery", title: plan.name, line: `Money plan · until ${plan.end.slice(8, 10).replace(/^0/, "")} ${new Date(`${plan.end}T00:00:00Z`).toLocaleString("en-GB", { month: "short", timeZone: "UTC" })}` });
-  if (state.land?.brokers.length) {
+  // The land sale shows even before any broker is added, so its page (where the list is pasted) can be found.
+  if (state.land) {
     const talking = state.land.counters.find((c) => c.key === "conversations");
-    rows.push({ id: "land", title: "Land sale", line: talking ? `${talking.n} of ${state.land.brokers.length} brokers talking` : `${state.land.brokers.length} brokers` });
+    const n = state.land.brokers.length;
+    rows.push({ id: "land", title: "Land sale", line: !n ? "Add your broker list to start" : talking ? `${talking.n} of ${n} brokers talking` : `${n} brokers` });
   }
   for (const p of state.projects.filter((x) => x.status === "active" && x.title !== plan?.name).slice(0, 3)) rows.push({ id: `project:${p.id}`, title: p.title, line: `Goal · ${p.progress.tasksDone} of ${p.progress.tasksTotal} tasks done` });
   if (!rows.length) return null;

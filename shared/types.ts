@@ -683,6 +683,8 @@ export interface WeekReview {
   bills: { title: string; amount: number; date: string }[];
   goals: { name: string; status: GoalStatus }[];
   priorities: string[];
+  /** Against the plan (27 Dec): is this month's spending on pace, and what a saving could do. Code-written lines. */
+  vsPlan: string[];
 }
 export interface NextPlanDraft {
   from: string;
@@ -724,7 +726,8 @@ export interface MoneyState {
   active: boolean;
   plan: { name: string; start: string; end: string } | null;
   /** All amounts are whole paise. null cash = no balance reported yet (unknown, not zero). */
-  cash: { amount: number; asOfDate: string; stale: boolean; ageDays: number; missing: string[] } | null;
+  /** amount = the balance you gave (balance) plus money in (afterIn) less money out (afterOut) you told Nikki since. */
+  cash: { amount: number; asOfDate: string; stale: boolean; ageDays: number; missing: string[]; balance?: number; afterIn?: number; afterOut?: number } | null;
   safe: {
     spendable: number;
     shortfall: number;
