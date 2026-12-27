@@ -130,6 +130,11 @@ if (process.env.PREVIEW_SCENARIO === "feb") {
     const a = await moneyAnswer(db, q, today);
     addMessage(db, { role: "assistant", text: a!.text, meta: { kind: "chat", ...a!.meta } });
   }
+  if (process.env.PREVIEW_NEWBAL) {
+    // Review 27 Dec: invented spends after the old balance, then today's balance, so the "expected vs bank" note shows.
+    ledger.addEntry(db, { date: "2026-12-22", kind: "expense", category: "food", amount: 120_000, accountId: null, toAccountId: null, inSnapshot: false, note: "food" });
+    ledger.addSnapshot(db, { scope: "total", accountId: null, amount: Number(process.env.PREVIEW_NEWBAL), asOfDate: today });
+  }
 } else if (!process.env.PREVIEW_NOPLAN) loadPlan(db, parseSeed(seed), today);
 
 if (!process.env.PREVIEW_EMPTY && !process.env.PREVIEW_NOPLAN && !process.env.PREVIEW_SCENARIO) {

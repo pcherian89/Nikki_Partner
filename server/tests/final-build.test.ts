@@ -266,3 +266,64 @@ test("review 27 Dec: card debt from the bank's name, monthly subscriptions, and 
   assert.deepEqual(rows, [{ title: "ChatGPT", amount_paise: 180000, day_of_month: 5 }, { title: "Claude", amount_paise: 180000, day_of_month: 5 }]);
   void bills;
 });
+
+// Review 27 Dec (owner: the month plan and the balance must agree with the rest of Money). Invented figures only.
+const examplePlan = (month: string) => ({
+  project_name: "Example plan",
+  plan_start: `${month}-01`,
+  plan_end: `${month}-28`,
+  tasks: [{ task_id: "EX-D01-MAIN", day: 1, planned_date: `${month}-02`, deadline: null, workstream: "Debt", task: "Example step.", expected_outcome: "Done.", estimated_minutes: 30, priority: "high", task_class: "seeded", goal_ids: ["EX-CASH"] }],
+  goals: [{ goal_id: "EX-CASH", name: "Cash", metric_contracts: [] }],
+  finance: {
+    planning_inputs: { salary_net_inr: 60000, existing_coaching_receipts_inr: 8000, education_emi_inr: 50000, moratorium_status: "requested_unconfirmed", credit_cards_minimum_total_inr: 6000, solo_living_budget_inr: 18000, initial_emergency_reserve_inr: 25000 },
+    baseline: { conditional_on: "example", months: [{ month, target_usable_income_inr: 68000, living_inr: 18000, card_minimums_inr: 6000, conditional_loan_payment_inr: 0, one_time_move_inr: 0, target_closing_cash_inr: 44000 }] },
+  },
+});
+
+test("review 27 Dec: the month ahead follows the plan, lists every bill and keeps the unconfirmed EMI separate", async () => {
+  const load = await api("POST", "/api/plan/load", examplePlan("2027-02"));
+  assert.equal(load.status, 200, JSON.stringify(load.json));
+  await api("POST", "/api/money/balance", { amount: 20000 });
+  const a = (await api("GET", "/api/money")).json.money.advice;
+  assert.ok(a, "advice exists with a plan, even with nothing told last month");
+  assert.equal(a.fromPlan, true);
+  assert.equal(a.budget, 1800000, "everyday spending is the plan's allowance, never ₹0 from a short record");
+  assert.ok(a.emiIfDue && a.emiIfDue.amount === 5000000, "the EMI that depends on the bank is shown on its own");
+  assert.ok(!a.billList.some((b: any) => /loan|emi/i.test(b.title)), "and is not in the bills");
+  assert.equal(a.billList.reduce((s: number, b: any) => s + b.amount, 0), a.bills, "the bills add up to the total shown");
+  assert.equal(a.reserve, a.income - a.bills - a.budget, "the plan keeps what's left");
+  assert.equal(a.extra, 0);
+  assert.equal(a.emiIfDue.after, a.reserve - 5000000);
+
+  await api("POST", "/api/money/relief", { status: "approved", written: true });
+  const b = (await api("GET", "/api/money")).json.money.advice;
+  assert.equal(b.emiIfDue, null, "once the bank agrees, the EMI line goes away");
+  assert.equal(b.bills, a.bills);
+});
+
+test("review 27 Dec: a new balance is compared with what Nikki expected, and the difference is shown, not invented as entries", async () => {
+  await api("POST", "/api/money/balance", { amount: 9000, date: "2027-01-28" });
+  await api("POST", "/api/money/entry", { kind: "expense", amount: 1000, category: "food", date: "2027-01-30" });
+  process.env.NIKKI_FAKE_NOW = "2027-02-03T10:30:00Z";
+  await api("POST", "/api/money/balance", { amount: 31000 });
+  const m = (await api("GET", "/api/money")).json.money;
+  assert.equal(m.cash.amount, 3100000, "Nikki goes by the bank");
+  assert.deepEqual(m.cash.gap, { since: "2027-01-28", sinceAmount: 900000, expected: 800000, gap: 2300000 });
+  assert.equal(m.month.untold, 2300000, "this month's tile can say the balance rose by more than was told");
+  assert.equal(m.month.income, 0, "no entry was invented");
+
+  // Telling Nikki later what it was shrinks the gap, so nothing is counted twice.
+  await api("POST", "/api/money/entry", { kind: "receipt", amount: 23000, category: "salary", date: "2027-02-01" });
+  const m2 = (await api("GET", "/api/money")).json.money;
+  assert.equal(m2.cash.gap, null);
+  assert.equal(m2.cash.amount, 3100000);
+});
+
+test("review 27 Dec: telling Nikki a balance in chat says how far it is from what she expected", async () => {
+  await api("POST", "/api/money/balance", { amount: 9000, date: "2027-01-28" });
+  await chat("my balance today is 31000");
+  const r = await chat("Yes, all accounts together");
+  const text = JSON.stringify(r.json.state.messages.at(-1));
+  assert.match(text, /I expected ₹9,000 from your January 28 balance/);
+  assert.match(text, /₹22,000 more came in/);
+});

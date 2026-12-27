@@ -175,6 +175,50 @@ export function reconciledCash(accounts: Account[], snapshots: Snapshot[], entri
   return { amount: base + afterIn - afterOut, asOfDate: oldest, mode: "accounts", stale: age > STALE_DAYS, ageDays: age, missing, afterIn, afterOut, asOf: oldestAt };
 }
 
+/**
+ * "When I give today's balance it should work out what changed" (owner, 27 Dec). Each new bank balance is
+ * compared with what Nikki expected from the balance before it plus the money you told her about in between. The
+ * difference is money that moved without being told (salary, a refund, card payments…). It is shown, never invented
+ * as entries, so nothing is counted twice if you tell Nikki about it later.
+ */
+export interface BalanceGap {
+  date: string;
+  prevDate: string;
+  prevAmount: number;
+  expected: number;
+  actual: number;
+  /** actual − expected: above zero = more came in (or less went out) than you told Nikki. */
+  gap: number;
+}
+export function balanceGaps(accounts: Account[], snapshots: Snapshot[], entries: Entry[]): BalanceGap[] {
+  const liquid = new Set(accounts.filter((a) => LIQUID.includes(a.kind)).map((a) => a.id));
+  const live = snapshots.filter((s) => s.scope === "total" || (s.accountId !== null && liquid.has(s.accountId))).sort((a, b) => (a.asOf < b.asOf ? -1 : a.asOf > b.asOf ? 1 : 0));
+  const out: BalanceGap[] = [];
+  for (let i = 1; i < live.length; i++) {
+    const s = live[i];
+    // Only what was known when this balance was given (a spend told later the same day comes after it).
+    const known = entries.filter((e) => e.date <= s.asOfDate && (!e.createdAt || e.createdAt <= s.asOf || e.date < s.asOfDate));
+    let before: CashResult;
+    let after: CashResult;
+    if (s.scope === "total") {
+      const earlier = live.slice(0, i);
+      before = reconciledCash(accounts, earlier, known, s.asOfDate);
+      after = reconciledCash(accounts, [...earlier, s], known, s.asOfDate);
+    } else {
+      const prev = [...live.slice(0, i)].reverse().find((x) => x.scope === "account" && x.accountId === s.accountId);
+      if (!prev) continue; // the first balance of an account is a starting point, not a change
+      const mine = known.filter((e) => e.accountId === s.accountId || e.toAccountId === s.accountId);
+      before = reconciledCash(accounts, [prev], mine, s.asOfDate);
+      after = { ...before, amount: s.amount };
+    }
+    if (before.amount === null || after.amount === null || !before.asOfDate) continue;
+    const gap = after.amount - before.amount;
+    if (gap === 0) continue;
+    out.push({ date: s.asOfDate, prevDate: before.asOfDate, prevAmount: before.amount - before.afterIn + before.afterOut, expected: before.amount, actual: after.amount, gap });
+  }
+  return out;
+}
+
 export interface SafeLine {
   label: string;
   amount: number;

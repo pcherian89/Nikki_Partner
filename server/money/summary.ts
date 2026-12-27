@@ -2,7 +2,7 @@ import type { DB } from "../db.js";
 import { getSetting } from "../db.js";
 import type { MoneyState, GoalStatusView, MoneyAsk, MoneyDetail } from "../../shared/types.js";
 import { rupees } from "./amount.js";
-import { addDaysIso, isAfter, monthActuals, reconciledCash, safeToSpend, type CashResult, type Moratorium, type SafeResult } from "./calc.js";
+import { addDaysIso, balanceGaps, isAfter, monthActuals, reconciledCash, safeToSpend, type CashResult, type Moratorium, type SafeResult } from "./calc.js";
 import { listFillIns } from "./fillin.js";
 import { bankAnsweredOn, listCards, duesForCalc, ensureOccurrences, getLivingMonthly, getLivingOverride, getMoratorium, listAccounts, listEarmarks, listEntries, listOccurrences, listSnapshots, listTemplates } from "./ledger.js";
 import { getPlanMeta, listPlanItems } from "./plan.js";
@@ -72,8 +72,11 @@ export function moneyState(db: DB, today: string): MoneyState {
   const meta = getPlanMeta(db);
   const hasRecords = !!(db.prepare("SELECT 1 FROM fin_snapshots LIMIT 1").get() || db.prepare("SELECT 1 FROM fin_due LIMIT 1").get());
   if (!meta && !hasRecords) return { active: false, plan: null, cash: null, safe: null, cards: [], cardDebt: null, fillIns: [], spendByCategory: [], nextBills: [], month: null, goals: [], asks: [], moratorium: "unknown", suggestions: [], review: null, nextPlan: null, advice: null };
-  const { cash, moratorium, dues, safe } = compute(db, today);
+  const { cash, moratorium, dues, safe, accounts, snaps, entries } = compute(db, today);
   const month = today.slice(0, 7);
+  const gaps = balanceGaps(accounts, snaps, entries);
+  const lastGap = gaps.length && gaps[gaps.length - 1].date === cash.asOfDate ? gaps[gaps.length - 1] : null;
+  const untold = gaps.filter((g) => g.date.startsWith(month)).reduce((a, g) => a + g.gap, 0);
   const cards = listCards(db).sort((a, b) => (b.apr ?? -1) - (a.apr ?? -1));
   const act = monthActuals(listEntries(db), month);
   const target = baselineMonth(db, month);
@@ -88,14 +91,14 @@ export function moneyState(db: DB, today: string): MoneyState {
   return {
     active: true,
     plan: meta ? { name: meta.name, start: meta.start, end: meta.end } : null,
-    cash: cash.amount === null ? null : { amount: cash.amount, asOfDate: cash.asOfDate!, stale: cash.stale, ageDays: cash.ageDays ?? 0, missing: cash.missing, balance: cash.amount - cash.afterIn + cash.afterOut, afterIn: cash.afterIn, afterOut: cash.afterOut },
+    cash: cash.amount === null ? null : { amount: cash.amount, asOfDate: cash.asOfDate!, stale: cash.stale, ageDays: cash.ageDays ?? 0, missing: cash.missing, balance: cash.amount - cash.afterIn + cash.afterOut, afterIn: cash.afterIn, afterOut: cash.afterOut, gap: lastGap ? { since: lastGap.prevDate, sinceAmount: lastGap.prevAmount, expected: lastGap.expected, gap: lastGap.gap } : null },
     safe: safe.known ? { spendable: safe.spendable, shortfall: safe.shortfall, horizonEnd: safe.horizonEnd, horizonReason: safe.horizonReason, ifEmiDue: safe.ifEmiDue, trusted: safe.trusted, planPerDay: safe.planPerDay, lines: safe.lines, living: safe.living ?? null, limit: safe.limit ?? null } : null,
     cards,
     cardDebt: cards.some((c) => c.owed !== null) ? cards.reduce((a, c) => a + (c.owed ?? 0), 0) : null,
     fillIns: listFillIns(db, today),
     spendByCategory: byCategory(listEntries(db), month),
     nextBills,
-    month: { month, income: act.income, spend: act.spend, debtPaid: act.debtPaid, targetIncome: target?.income ?? null, targetSpend: target ? target.living + target.cards : null, targetClosing: target?.closing ?? null },
+    month: { month, income: act.income, spend: act.spend, debtPaid: act.debtPaid, untold, targetIncome: target?.income ?? null, targetSpend: target ? target.living + target.cards : null, targetClosing: target?.closing ?? null },
     goals,
     asks: asks(db, today, cash, moratorium, !!meta),
     moratorium: moratorium.status,
