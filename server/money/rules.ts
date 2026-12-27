@@ -154,7 +154,7 @@ export function weekReview(db: DB, today: string, goals: GoalStatusView[]): Week
     bills,
     goals: goals.map((g) => ({ name: g.name, status: g.status })),
     vsPlan: vsPlan(db, today, entries),
-    priorities: bad.slice(0, 3).map((g) => (g.line.trim() ? `${g.name}: ${g.line}` : `${g.name}: needs an update from you`)),
+    priorities: bad.slice(0, 3).map((g) => (g.line.trim() ? `${g.name}: ${g.line}` : `${g.name}: nothing recorded yet. Tick its steps in Tasks or tell Nikki how it's going.`)),
   };
 }
 

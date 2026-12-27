@@ -94,7 +94,7 @@ export function monthAdvice(db: DB, today: string): MonthAdvice | null {
     } else if (plan) {
       // The plan already decides what happens to what's left: it is kept as cash (its target for the month's end).
       reserve = afterAll;
-      lines.push(`Your plan keeps what's left in the bank${plan.closing !== null ? `, to end ${monthName(month)} with ${rupees(plan.closing)} or more` : ""}.`);
+      lines.push(`What's left is your savings cushion: keep it in the bank.${plan.closing !== null ? ` Your plan aims for ${rupees(plan.closing)} in the bank at the end of ${monthName(month)}.` : ""}`);
     } else {
       reserve = round500(afterAll * RESERVE_SHARE);
       extra = Math.max(0, afterAll - reserve);

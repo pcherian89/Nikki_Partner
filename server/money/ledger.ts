@@ -167,9 +167,12 @@ export function listTemplates(db: DB) {
   return (db.prepare("SELECT * FROM fin_due WHERE recurrence = 'monthly' AND status != 'removed' ORDER BY created_at").all() as DueRow[]).map(toDue);
 }
 
+/** Plain words for the plan's combined card bill on screen (owner's review: the stored name read as jargon). */
+export const shownBillTitle = (t: string) => (t === "Other card minimums (amounts not given yet)" ? "Card minimums from your plan (until you give each card's)" : t);
+
 /** Real occurrences (one-off bills and each month of a repeating one). */
 export function listOccurrences(db: DB) {
-  return (db.prepare("SELECT * FROM fin_due WHERE recurrence = 'once' AND status != 'removed' ORDER BY COALESCE(due_date, month || '-31')").all() as DueRow[]).map(toDue);
+  return (db.prepare("SELECT * FROM fin_due WHERE recurrence = 'once' AND status != 'removed' ORDER BY COALESCE(due_date, month || '-31')").all() as DueRow[]).map(toDue).map((d) => ({ ...d, title: shownBillTitle(d.title) }));
 }
 
 export function addDueTemplate(db: DB, d: { id?: string; direction: "out" | "in"; title: string; category: string; essential: boolean; amount: number | null; dayOfMonth: number | null; confirmed: boolean; condition?: string | null; accountId?: string | null; origin?: string }) {

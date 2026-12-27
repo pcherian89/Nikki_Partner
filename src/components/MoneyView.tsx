@@ -99,7 +99,7 @@ export function MoneyView({ state, actions, tab }: { state: AppState; actions: A
             {s.lines.filter((l) => !/^Everyday living|^Set aside: /.test(l.label)).length > 0 && (
               <ul className="money-lines">
                 {s.lines.filter((l) => !/^Everyday living|^Set aside: /.test(l.label)).map((l, i) => (
-                  <li key={i}><span>{l.label}{l.date ? ` (due ${dayWord(l.date, today)})` : ""}</span><span>{rupees(l.amount)}</span></li>
+                  <li key={i}><span>{l.label}{l.date ? `, due ${dayWord(l.date, today)}` : ""}</span><span>{rupees(l.amount)}</span></li>
                 ))}
               </ul>
             )}
@@ -112,7 +112,7 @@ export function MoneyView({ state, actions, tab }: { state: AppState; actions: A
             {s.lines.map((l, i) => (
               <li key={i}>
                 <span>
-                  − {/^Everyday living/.test(l.label) ? `Everyday living until ${dayWord(s.horizonEnd, today)}${s.living ? ` (${rupees(d.livingMonthly)} a month = ${rupees(s.living.budget)} for ${s.limit?.days ?? ""} day${s.limit?.days === 1 ? "" : "s"}${s.living.spent > 0 ? `, less ${rupees(s.living.spent)} already spent` : ""})` : ""}` : `${l.label}${l.date ? ` (due ${dayWord(l.date, today)})` : ""}`}
+                  − {/^Everyday living/.test(l.label) ? `Everyday living until ${dayWord(s.horizonEnd, today)}${s.living ? ` (${rupees(d.livingMonthly)} a month = ${rupees(s.living.budget)} for ${s.limit?.days ?? ""} day${s.limit?.days === 1 ? "" : "s"}${s.living.spent > 0 ? `, less ${rupees(s.living.spent)} already spent` : ""})` : ""}` : `${l.label}${l.date ? `, due ${dayWord(l.date, today)}` : ""}`}
                 </span>
                 <span>{rupees(l.amount)}</span>
               </li>
@@ -654,7 +654,7 @@ function MonthAdviceCard({ a, call }: { a: MonthAdvice; call: (url: string, body
           <li key={i}><span>− {b.title}</span><span>{rupees(b.amount)}</span></li>
         ))}
         <li><span>− Everyday spending ({a.budgetBasis})</span><span>{rupees(a.budget)}</span></li>
-        <li className="total"><span>{left >= 0 ? "Left at the end of the month" : "Short by"}</span><span>{rupees(Math.abs(left))}</span></li>
+        <li className="total"><span>{left >= 0 ? (a.fromPlan ? "Left over: your savings" : "Left over") : "Short by"}</span><span>{rupees(Math.abs(left))}</span></li>
         {a.emiIfDue && (
           <li className="warn"><span>Separately: if the bank doesn't pause the education loan EMI, {rupees(a.emiIfDue.amount)} more</span><span>{a.emiIfDue.after >= 0 ? `${rupees(a.emiIfDue.after)} left` : `short ${rupees(-a.emiIfDue.after)}`}</span></li>
         )}
