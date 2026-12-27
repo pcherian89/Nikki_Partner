@@ -501,3 +501,9 @@ test("a plan task that asks for card details gets a Fill in form; saving it upda
   // The card's minimum and day became its monthly bill.
   assert.ok(ledger.listTemplates(db()).some((t: any) => t.title === "SBI card minimum" && t.dayOfMonth === 10));
 });
+
+test("messages about something to do are never saved as money (27 Dec review)", async () => {
+  const { isMoneyMessage } = (await import("../money/chat.js")) as any;
+  for (const t of ["Follow up with Ravi who paid me 20000", "Call the bank about the 50k loan balance", "Pay SBI card 5000 on the 10th", "I need to pay rent 15000", "Remind me the salary of 85000 is due"]) assert.equal(isMoneyMessage(t), false, t);
+  for (const t of ["received 2769", "spent 700 on beers and 890 on netlify", "paid 5000 to SBI card", "transferred 10k from HDFC to SBI", "my balance is 80k"]) assert.equal(isMoneyMessage(t), true, t);
+});

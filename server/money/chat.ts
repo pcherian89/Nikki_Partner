@@ -149,10 +149,17 @@ function accountIn(db: DB, text: string, after = /\b(?:in|from)\b/): string | nu
   return n.replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+/**
+ * Something to do, not money that already moved (27 Dec: "Follow up with Ravi who paid me 20000" was saved as income,
+ * "Call the bank about the 50k loan balance" became a balance). These go to Nikki's understanding step and planner.
+ */
+const TASK_LIKE = /^\s*(?:please\s+|can you\s+|could you\s+)?(?:follow[ -]?up|remind|call|ring|phone|ask|e-?mail|mail|message|msg|text|whatsapp|chase|check (?:with|on|if|whether)|talk to|speak to|meet|tell|send|book|plan|schedule|pay|transfer|move|get|collect|find|look into|sort out|arrange)\b|\b(?:follow[ -]?up|remind me|don'?t forget|need to|have to|has to|got to|must|todo|to-do)\b/i;
+
 /** True when the message is about money and Nikki's money step should answer it rather than the planner. */
 export function isMoneyMessage(text: string): boolean {
   if (text.length > 400 || NOT_MONEY.test(text)) return false;
   if (AFFORD.test(text) || STATUS.test(text)) return true;
+  if (TASK_LIKE.test(text)) return false;
   if (NOT_CASH.test(text)) return false;
   if (spendParts(text)) return true;
   if (RELIEF.test(text) && RELIEF_NEWS.test(text)) return true;
