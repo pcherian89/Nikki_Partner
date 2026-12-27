@@ -12,6 +12,7 @@ import { findDuplicate } from "./validate.js";
 import { actOnHome, lastHomeItems } from "./home.js";
 import { alignTaskReminders } from "./autoRemind.js";
 import { getProject, linkTask, setMilestoneStatus, setProjectStatus } from "./projects.js";
+import { logMeasure, unlogMeasure } from "./measures.js";
 import { cancelReminder, completeReminder, createReminder, dropAnchoredForTask, editReminder, reanchorForTask, snoozeReminder, type ReminderTime } from "./reminders.js";
 
 const areaName = (a: string) => AREAS.find((x) => x.id === a)?.name ?? a;
@@ -89,7 +90,10 @@ export function setTaskFields(db: DB, id: string, body: TaskFieldPatch, ctx: Com
 // ---------- chat actions ----------
 
 export const ActionRequest = z.object({
-  type: z.enum(["start", "pause", "finish", "report_time", "set_priority", "set_optional", "set_deadline", "move_day", "reopen", "create_reminder", "edit_reminder", "complete_reminder", "cancel_reminder", "snooze_reminder", "pause_project", "resume_project", "complete_project", "archive_project", "complete_milestone", "reopen_milestone", "link_task", "home_clear", "set_area", "update_meeting", "cancel_meeting"]),
+  type: z.enum(["start", "pause", "finish", "report_time", "set_priority", "set_optional", "set_deadline", "move_day", "reopen", "create_reminder", "edit_reminder", "complete_reminder", "cancel_reminder", "snooze_reminder", "pause_project", "resume_project", "complete_project", "archive_project", "complete_milestone", "reopen_milestone", "link_task", "home_clear", "set_area", "update_meeting", "cancel_meeting", "log_measure"]),
+  /** log_measure: a number from app_facts.projects[].measures and the value the user said. */
+  measure_id: z.string().optional().default(""),
+  value: z.number().optional(),
   task_id: z.string().optional().default(""),
   reminder_id: z.string().optional().default(""),
   /** update_meeting / cancel_meeting: a meeting kept in Nikki. */
@@ -133,7 +137,8 @@ type UndoRecord =
   | { kind: "project_status"; id: string; status: ProjectStatus }
   | { kind: "milestone_status"; id: string; status: "open" | "done" }
   | { kind: "link"; taskId: string; projectId: string | null; milestoneId: string | null }
-  | { kind: "delete"; taskIds: string[] };
+  | { kind: "delete"; taskIds: string[] }
+  | { kind: "measure_value"; id: string };
 
 function saveUndo(db: DB, rec: UndoRecord): string {
   const id = newId("u");
@@ -166,6 +171,10 @@ export function undoAction(db: DB, undoId: string, ctx: CommandCtx): string {
   if (rec.kind === "link") {
     linkTask(db, rec.taskId, rec.projectId, rec.milestoneId);
     return "Undone.";
+  }
+  if (rec.kind === "measure_value") {
+    unlogMeasure(db, rec.id);
+    return "Removed that reading.";
   }
   if (rec.kind === "cancel_reminder") {
     cancelReminder(db, rec.id, ctx.tz);
@@ -230,9 +239,16 @@ function runReminderAction(db: DB, a: ActionRequest, ctx: CommandCtx): Receipt {
   }
 }
 
-function runProjectAction(db: DB, a: ActionRequest): Receipt {
+function runProjectAction(db: DB, a: ActionRequest, tz = "UTC"): Receipt {
   const clipT = (t: string) => `“${clip(t)}”`;
   try {
+    if (a.type === "log_measure") {
+      if (a.value === undefined || !Number.isFinite(a.value)) return { ok: false, text: "Which number should I record?" };
+      const { valueId, measure: m } = logMeasure(db, a.measure_id, a.value, a.date && /^\d{4}-\d{2}-\d{2}$/.test(a.date) ? a.date : localNow(tz).date);
+      const unit = m.unit ? ` ${m.unit}` : "";
+      const toGo = m.target !== null ? ` Target ${m.target}${unit}${m.pct !== null ? `, ${m.pct}% of the way` : ""}.` : "";
+      return { ok: true, text: `Recorded ${m.name}: ${a.value}${unit}.${toGo}`, undoId: saveUndo(db, { kind: "measure_value", id: valueId }) };
+    }
     if (a.type === "link_task") {
       const task = getTask(db, a.task_id);
       if (!task) return { ok: false, text: "That task wasn't found." };
@@ -280,7 +296,7 @@ export function runAction(db: DB, a: ActionRequest, ctx: CommandCtx): Receipt {
       return { ok: false, text: e instanceof UserFacingError ? `Not done: ${e.message}` : "Not done." };
     }
   }
-  if (a.type.endsWith("_project") || a.type.endsWith("_milestone") || a.type === "link_task") return runProjectAction(db, a);
+  if (a.type.endsWith("_project") || a.type.endsWith("_milestone") || a.type === "link_task" || a.type === "log_measure") return runProjectAction(db, a, ctx.tz);
   if (a.type === "set_area") {
     // "Put that under Revivo": a task (by task_id) or a reminder (by reminder_id). "" = no area.
     const id = a.task_id ? `task:${a.task_id}` : a.reminder_id ? `reminder:${a.reminder_id}` : a.meeting_id ? `meeting:${a.meeting_id}` : "";

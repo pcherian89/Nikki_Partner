@@ -506,8 +506,25 @@ export interface ProjectProgress {
   overdueMilestoneIds: string[];
 }
 
+/** A number that shows a plan is working (27 Dec): what you reported last, against the target. */
+export interface ProjectMeasure {
+  id: string;
+  name: string;
+  unit: string;
+  target: number | null;
+  /** The stated start, or the first value you reported. */
+  start: number | null;
+  latest: number | null;
+  latestDate: string | null;
+  count: number;
+  /** Start → target, 0–100; null until there's a value and a target. */
+  pct: number | null;
+  history: { value: number; date: string }[];
+}
+
 export interface ProjectView extends Project {
   progress: ProjectProgress;
+  measures: ProjectMeasure[];
 }
 
 /** A proposed new project, or a revision of an existing one. Nothing is saved until the user confirms. */
@@ -521,6 +538,8 @@ export interface ProjectDraft {
   dependencies: string[];
   milestones: { id: string | null; ref: string; title: string; targetDate: string | null; remove?: boolean }[];
   tasks: { ref: string; title: string; milestoneRef: string | null; priority: TaskPriority; estimateMinutes: number | null }[];
+  /** The numbers to track (new ones only; existing ones are kept). */
+  measures?: { name: string; unit: string; target: number | null }[];
   reason: string;
 }
 
@@ -682,6 +701,25 @@ export interface MoneyCard {
   minimum: number | null;
   dueDay: number | null;
 }
+/** The money advisor's proposal for this month (27 Dec), from last month's real spending. Amounts in paise. */
+export interface MonthAdvice {
+  month: string;
+  basedOn: string;
+  /** basedOn is the current month, not yet finished. */
+  soFar: boolean;
+  income: number;
+  incomeBasis: string;
+  bills: number;
+  lastMonthSpend: number;
+  budget: number;
+  reserve: number;
+  extra: number;
+  extraTo: string | null;
+  extraWhy: string | null;
+  categories: { category: string; lastMonth: number; proposed: number }[];
+  lines: string[];
+  approved: boolean;
+}
 export interface MoneyState {
   active: boolean;
   plan: { name: string; start: string; end: string } | null;
@@ -722,6 +760,8 @@ export interface MoneyState {
   review: WeekReview | null;
   /** Two weeks before the plan ends: the next 30 days for your approval. */
   nextPlan: NextPlanDraft | null;
+  /** Every month, plan or no plan. */
+  advice: MonthAdvice | null;
 }
 export interface MoneyDetail extends MoneyState {
   accounts: { id: string; alias: string; kind: string; balance: { amount: number; asOfDate: string; snapshotId: string } | null }[];

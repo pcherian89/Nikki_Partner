@@ -73,7 +73,8 @@ import { cancelReminder, completeReminder, createReminder, editReminder, snoozeR
 import { syncScheduleReminders } from "./scheduleReminders.js";
 import { syncMeetingSeries } from "./meetingSeries.js";
 import { ActionRequest, runAction, setTaskFields, undoAction } from "./commands.js";
-import { linkTask, setMilestoneStatus, setProjectStatus } from "./projects.js";
+import { getProject, linkTask, setMilestoneStatus, setProjectStatus } from "./projects.js";
+import { addMeasure, logMeasure, removeMeasure } from "./measures.js";
 import { addMemory, removeMemory, updateMemory } from "./memory.js";
 import { addDays, isValidDate, isValidTime, isValidTimeZone, localNow } from "./time.js";
 import { validateMeeting, validatePlanDraft } from "./validate.js";
@@ -520,6 +521,35 @@ app.post(
     const c = ctx(req);
     const b = parse(z.object({ status: z.enum(["open", "done"]) }), req.body);
     setMilestoneStatus(c.db, String(req.params.id), b.status);
+    res.json({ state: state(req, c) });
+  }),
+);
+
+// Numbers to track on a plan's page (27 Dec): add one, record a value, stop tracking.
+app.post(
+  "/api/projects/:id/measures",
+  h((req, res) => {
+    const c = ctx(req);
+    const b = parse(z.object({ name: z.string().min(1).max(80), unit: z.string().max(20).optional(), target: z.number().nullable().optional() }), req.body);
+    if (!getProject(c.db, String(req.params.id))) throw new UserFacingError("That plan no longer exists.", 404, "not_found");
+    addMeasure(c.db, String(req.params.id), b);
+    res.json({ state: state(req, c) });
+  }),
+);
+app.post(
+  "/api/measures/:id/values",
+  h((req, res) => {
+    const c = ctx(req);
+    const b = parse(z.object({ value: z.number(), date: z.string().optional() }), req.body);
+    logMeasure(c.db, String(req.params.id), b.value, b.date ?? localNow(c.tz).date);
+    res.json({ state: state(req, c) });
+  }),
+);
+app.delete(
+  "/api/measures/:id",
+  h((req, res) => {
+    const c = ctx(req);
+    removeMeasure(c.db, String(req.params.id));
     res.json({ state: state(req, c) });
   }),
 );

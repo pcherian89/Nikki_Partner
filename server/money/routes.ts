@@ -1,4 +1,5 @@
 import express, { type NextFunction, type Request, type Response } from "express";
+import { approveMonthAdvice } from "./advisor.js";
 import { z } from "zod";
 import { getDb, getProfile, getSetting, setSetting } from "../db.js";
 import { UserFacingError } from "../errors.js";
@@ -192,6 +193,15 @@ moneyRouter.post(
     if (b.action === "approve") approveNextPlan(db(), today());
     else skipNextPlan(db());
     res.json({ money: detail() });
+  }),
+);
+
+/** The month's money advice (every month, with or without a plan): approve sets the everyday budget. */
+moneyRouter.post(
+  "/api/money/month-advice",
+  h((req, res) => {
+    const text = approveMonthAdvice(db(), today());
+    res.json({ money: detail(), text });
   }),
 );
 

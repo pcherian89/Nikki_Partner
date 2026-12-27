@@ -50,7 +50,7 @@ import { describeTimer, type Viewer } from "./timer.js";
 import { activeReminders, cancelForDeletedTask, reanchorForProject } from "./reminders.js";
 import { pushStatus } from "./push.js";
 import { applyMemoryUpdates, listMemory } from "./memory.js";
-import { applyProjectDraft, getProject, projectViews, validateProjectDraft } from "./projects.js";
+import { applyProjectDraft, getProject, syncGoalSteps, projectViews, validateProjectDraft } from "./projects.js";
 import { freeSegments } from "./scheduler.js";
 import { currentBuildId } from "./build.js";
 import { getProvider } from "./provider/index.js";
@@ -61,7 +61,7 @@ import { LIST_FIELDS, recordDecision } from "./contextMemory.js";
 import { addDays, currentInstant, fromMinutes, isValidTimeZone, isValidTime, localDateOf, localNow, toMinutes, weekdayOf } from "./time.js";
 import { freeMinutes, validatePlanDraft, WORK_KINDS, workMinutes } from "./validate.js";
 
-const EMPTY_MONEY: AppState["money"] = { active: false, plan: null, cash: null, safe: null, cards: [], cardDebt: null, fillIns: [], spendByCategory: [], nextBills: [], month: null, goals: [], asks: [], moratorium: "unknown", suggestions: [], review: null, nextPlan: null };
+const EMPTY_MONEY: AppState["money"] = { active: false, plan: null, cash: null, safe: null, cards: [], cardDebt: null, fillIns: [], spendByCategory: [], nextBills: [], month: null, goals: [], asks: [], moratorium: "unknown", suggestions: [], review: null, nextPlan: null, advice: null };
 
 export function resolveTimezone(profile: Profile, headerTz: string | undefined): string {
   if (isValidTimeZone(profile.timezone)) return profile.timezone;
@@ -77,6 +77,8 @@ export function buildState(db: DB, ws: Workspace, headerTz: string | undefined, 
   if (ws === "personal") syncPlanWindow(db, now.date);
   // The land sale's tasks (first messages, follow-ups, site visits) come from its broker cards, before tasks are listed.
   if (ws === "personal") syncLandTasks(db, localNow(tz).date, tz);
+  // Every active goal keeps one step on today's list (once a day; a step you moved later is left alone).
+  syncGoalSteps(db, now.date);
   const tasks = listTasks(db);
   const plan = currentPlan(db, now.date);
   let proposal = latestPendingProposal(db);

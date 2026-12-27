@@ -7,6 +7,7 @@ import { listFillIns } from "./fillin.js";
 import { bankAnsweredOn, listCards, duesForCalc, ensureOccurrences, getLivingMonthly, getLivingOverride, getMoratorium, listAccounts, listEarmarks, listEntries, listOccurrences, listSnapshots, listTemplates } from "./ledger.js";
 import { getPlanMeta, listPlanItems } from "./plan.js";
 import { settleBillTasks } from "./bills.js";
+import { monthAdvice } from "./advisor.js";
 import { evaluateGoals } from "./health.js";
 import { listClosedMonths, listSuggestions, monthToClose, nextPlanDraft, noticeEvents, weekReview } from "./rules.js";
 
@@ -67,7 +68,7 @@ function asks(db: DB, today: string, cash: CashResult, m: Moratorium, hasPlan: b
 export function moneyState(db: DB, today: string): MoneyState {
   const meta = getPlanMeta(db);
   const hasRecords = !!(db.prepare("SELECT 1 FROM fin_snapshots LIMIT 1").get() || db.prepare("SELECT 1 FROM fin_due LIMIT 1").get());
-  if (!meta && !hasRecords) return { active: false, plan: null, cash: null, safe: null, cards: [], cardDebt: null, fillIns: [], spendByCategory: [], nextBills: [], month: null, goals: [], asks: [], moratorium: "unknown", suggestions: [], review: null, nextPlan: null };
+  if (!meta && !hasRecords) return { active: false, plan: null, cash: null, safe: null, cards: [], cardDebt: null, fillIns: [], spendByCategory: [], nextBills: [], month: null, goals: [], asks: [], moratorium: "unknown", suggestions: [], review: null, nextPlan: null, advice: null };
   const { cash, moratorium, dues, safe } = compute(db, today);
   const month = today.slice(0, 7);
   const cards = listCards(db).sort((a, b) => (b.apr ?? -1) - (a.apr ?? -1));
@@ -98,6 +99,7 @@ export function moneyState(db: DB, today: string): MoneyState {
     suggestions: listSuggestions(db, today),
     review: weekReview(db, today, goals),
     nextPlan: nextPlanDraft(db, today, goals),
+    advice: safeAdvice(db, today),
   };
 }
 
@@ -157,4 +159,12 @@ export function moneyDetail(db: DB, today: string): MoneyDetail {
       : null,
     windowDay: getSetting(db, "plan_window_day"),
   };
+}
+
+function safeAdvice(db: DB, today: string) {
+  try {
+    return monthAdvice(db, today);
+  } catch {
+    return null;
+  }
 }

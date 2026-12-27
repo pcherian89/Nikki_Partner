@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { AppState, MilestoneView, MoneyDetail, NextPlanDraft, WeekReview } from "../../shared/types";
+import type { AppState, MilestoneView, MoneyDetail, MonthAdvice, NextPlanDraft, WeekReview } from "../../shared/types";
 import type { AppActions } from "../App";
 import { api } from "../api";
 import { dayWord, monthWord, rupees, STATUS_WORD, typedRupees } from "../money";
@@ -12,7 +12,9 @@ import { openLand } from "./NikkiAsks";
  * income, your accounts and this month's entries (each can be undone), the plan and its baseline, and the plan file.
  * Nothing here moves real money; it's your record, kept by you and Nikki.
  */
-export function MoneyView({ state, actions }: { state: AppState; actions: AppActions }) {
+/** In the tab layout, Money's sub-tabs show one group of sections at a time (CSS, by each section's label). */
+export type MoneyTab = "overview" | "bills" | "records" | "plan";
+export function MoneyView({ state, actions, tab }: { state: AppState; actions: AppActions; tab?: MoneyTab }) {
   const [d, setD] = useState<MoneyDetail | null>(null);
   const [failed, setFailed] = useState(false);
   const [cardsOpen, setCardsOpen] = useState(false);
@@ -59,10 +61,10 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
   const old = !!s && !s.trusted;
 
   return (
-    <div className="dash area-view money-view" data-area="money">
+    <div className={`dash area-view money-view ${tab ? `money-tab money-tab-${tab}` : ""}`} data-area="money">
       <div className="area-head">
-        <h1 className="h2">Money</h1>
-        <p className="muted small">{d.plan ? `${d.plan.name}, ${dayWord(d.plan.start, today)} to ${dayWord(d.plan.end, today)}. ` : ""}Your record of balances, bills and spending. Nikki does the sums; she never moves money, borrows or pays anything.</p>
+        <h1 className="h2">{tab === "plan" ? "Recovery plan" : "Money"}</h1>
+        <p className="muted small">{tab ? (tab === "plan" && d.plan ? `${d.plan.name}, ${dayWord(d.plan.start, today)} to ${dayWord(d.plan.end, today)}: the plan's goals and steps. Its steps join your tasks; your money record stays under Money.` : "Your money, all the time: what you have, what's due, what you owe and what you spend. Nikki does the sums and advises; she never moves money, borrows or pays anything.") : `${d.plan ? `${d.plan.name}, ${dayWord(d.plan.start, today)} to ${dayWord(d.plan.end, today)}. ` : ""}Your record of balances, bills and spending. Nikki does the sums; she never moves money, borrows or pays anything.`}</p>
       </div>
 
       {d.asks.length > 0 && (
@@ -208,6 +210,8 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
         </section>
       )}
 
+
+      {d.advice && <MonthAdviceCard a={d.advice} call={call} />}
 
       {d.review && <WeekReviewCard r={d.review} today={today} onDone={() => void call("/api/money/review-done", { sunday: d.review!.sunday })} />}
 
@@ -616,6 +620,37 @@ function WeekReviewCard({ r, today, onDone }: { r: WeekReview; today: string; on
 }
 
 /** The next 30 days, drafted from where things stand. Nothing is added until you approve. */
+const MONTH = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleString("en-GB", { month: "long", timeZone: "UTC" });
+
+/** The money advisor's month (27 Dec): proposed from last month's real spending, approved with one tap. */
+function MonthAdviceCard({ a, call }: { a: MonthAdvice; call: (url: string, body?: unknown) => Promise<boolean> }) {
+  const cap = (c: string) => c.charAt(0).toUpperCase() + c.slice(1);
+  return (
+    <section className="card area-section month-advice" aria-label="This month's money plan">
+      {head2(`${MONTH(a.month)}: Nikki's money plan`, `From what you really spent in ${MONTH(a.basedOn)}${a.soFar ? " so far" : ""}. ${a.approved ? "You approved it; your spending limit uses it." : "Nothing changes until you approve it."}`)}
+      <ul className="dash-list">
+        {a.income > 0 && <li className="dash-row"><span className="dash-row-main"><span className="dash-row-title">Coming in</span><span className="dash-row-detail">{a.incomeBasis}</span></span><span>{rupees(a.income)}</span></li>}
+        <li className="dash-row"><span className="dash-row-main"><span className="dash-row-title">Bills in {MONTH(a.month)}</span><span className="dash-row-detail">cards, loan and other bills Nikki knows</span></span><span>{rupees(a.bills)}</span></li>
+        <li className="dash-row"><span className="dash-row-main"><span className="dash-row-title">Everyday spending</span><span className="dash-row-detail">you spent {rupees(a.lastMonthSpend)} in {MONTH(a.basedOn)}</span></span><strong>{rupees(a.budget)}</strong></li>
+        {a.reserve > 0 && <li className="dash-row"><span className="dash-row-main"><span className="dash-row-title">Keep as a reserve</span><span className="dash-row-detail">for surprises</span></span><span>{rupees(a.reserve)}</span></li>}
+        {a.extra > 0 && <li className="dash-row"><span className="dash-row-main"><span className="dash-row-title">{a.extraTo === "savings" ? "To savings" : `Extra on ${a.extraTo}`}</span><span className="dash-row-detail">{a.extraWhy}</span></span><span>{rupees(a.extra)}</span></li>}
+      </ul>
+      {a.lines.map((l) => <p key={l} className="small">{l}</p>)}
+      {a.categories.length > 0 && (
+        <details>
+          <summary className="section-summary">By category</summary>
+          <ul className="money-cats">
+            {a.categories.map((c) => (
+              <li key={c.category}><span>{cap(c.category)}</span><span className="muted small">{rupees(c.lastMonth)} last month</span><span>{rupees(c.proposed)}</span></li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {!a.approved && <button className="btn small primary" onClick={() => void call("/api/money/month-advice")}>Approve {MONTH(a.month)}'s plan</button>}
+    </section>
+  );
+}
+
 function NextPlanCard({ p, today, call }: { p: NextPlanDraft; today: string; call: (url: string, body?: unknown) => Promise<boolean> }) {
   const [all, setAll] = useState(false);
   const sessions = p.items.filter((i) => i.session).length;

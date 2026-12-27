@@ -173,6 +173,28 @@ CREATE TABLE IF NOT EXISTS milestones (
   done_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_milestones_project ON milestones (project_id, position);
+-- The numbers that show a plan is working (27 Dec): longest run in km, weekly weight, brokers talking. Each value is
+-- what you reported, dated; the latest is the reading. Nikki proposes them with the plan; you log values in chat or on the page.
+CREATE TABLE IF NOT EXISTS project_measures (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  unit TEXT NOT NULL DEFAULT '',
+  target REAL,
+  start_value REAL,
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_measures_project ON project_measures (project_id, position);
+CREATE TABLE IF NOT EXISTS measure_values (
+  id TEXT PRIMARY KEY,
+  measure_id TEXT NOT NULL,
+  value REAL NOT NULL,
+  date TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_measure_values ON measure_values (measure_id, date);
 -- What Nikki knows about the user's work beyond the app's own records (commitments, priorities, decisions…).
 -- Changed by the user directly, or by Nikki only after the user confirms. Tentative things expire for review.
 CREATE TABLE IF NOT EXISTS memory_items (
@@ -229,7 +251,7 @@ CREATE TABLE IF NOT EXISTS requests (
 const dbs = new Map<Workspace, DB>();
 
 /** Bump when the stored layout changes. Existing databases are copied aside before they are migrated. */
-export const SCHEMA_VERSION = 18; // 18: land sale brokers (additive). 17: money goal checks, suggestions, month close (additive). 16: money and the recovery plan (server/money/schema.ts, additive). 15: home_cleared (Home dashboard, additive). 14: inbox review tables and commitments.task_id (final release, additive). 13: Drive attachments on drafts (Release 4, additive). 12: responsibilities and commitments (Release 2, additive). 11: email_triage, Save-to-Gmail and drafts columns (additive; bumped so a copy is saved before upgrading). 10: email_preferences (additive). 9: email_drafts (additive). 8: Phase 1A Google tables and account columns (additive). 7: Phase 0 system tables (server/system/schema.ts). 6: memory_items. 5: projects, milestones, tasks.project_id/milestone_id. 4: reminders, push_subscriptions, secrets. 2: work_sessions, block_outcomes. 3: priority, optional, deadline_time, verified sessions, pinned/provisional blocks
+export const SCHEMA_VERSION = 19; // 19: plan measures (numbers to track, additive). 18: land sale brokers (additive). 17: money goal checks, suggestions, month close (additive). 16: money and the recovery plan (server/money/schema.ts, additive). 15: home_cleared (Home dashboard, additive). 14: inbox review tables and commitments.task_id (final release, additive). 13: Drive attachments on drafts (Release 4, additive). 12: responsibilities and commitments (Release 2, additive). 11: email_triage, Save-to-Gmail and drafts columns (additive; bumped so a copy is saved before upgrading). 10: email_preferences (additive). 9: email_drafts (additive). 8: Phase 1A Google tables and account columns (additive). 7: Phase 0 system tables (server/system/schema.ts). 6: memory_items. 5: projects, milestones, tasks.project_id/milestone_id. 4: reminders, push_subscriptions, secrets. 2: work_sessions, block_outcomes. 3: priority, optional, deadline_time, verified sessions, pinned/provisional blocks
 const KEEP_SNAPSHOTS = 5;
 
 /**
@@ -344,6 +366,8 @@ export const TABLES = [
   "reminders",
   "projects",
   "milestones",
+  "project_measures",
+  "measure_values",
   "memory_items",
   "requests",
   "settings",

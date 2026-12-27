@@ -74,8 +74,10 @@ export const RESPONSE_JSON_SCHEMA = {
         additionalProperties: false,
         required: ["type", "task_id", "minutes", "from", "to", "date", "time", "priority", "flag"],
         properties: {
-          type: { type: "string", enum: ["start", "pause", "finish", "report_time", "set_priority", "set_optional", "set_deadline", "move_day", "reopen", "create_reminder", "edit_reminder", "complete_reminder", "cancel_reminder", "snooze_reminder", "home_clear", "set_area", "update_meeting", "cancel_meeting", "pause_project", "resume_project", "complete_project", "archive_project", "complete_milestone", "reopen_milestone", "link_task"] },
+          type: { type: "string", enum: ["start", "pause", "finish", "report_time", "set_priority", "set_optional", "set_deadline", "move_day", "reopen", "create_reminder", "edit_reminder", "complete_reminder", "cancel_reminder", "snooze_reminder", "home_clear", "set_area", "update_meeting", "cancel_meeting", "pause_project", "resume_project", "complete_project", "archive_project", "complete_milestone", "reopen_milestone", "link_task", "log_measure"] },
           task_id: str,
+          measure_id: str,
+          value: { type: "number" },
           meeting_id: str,
           project_id: str,
           milestone_id: str,
@@ -130,7 +132,7 @@ export const RESPONSE_JSON_SCHEMA = {
         {
           type: "object",
           additionalProperties: false,
-          required: ["project_id", "title", "goal", "target_date", "assumptions", "dependencies", "milestones", "tasks", "reason"],
+          required: ["project_id", "title", "goal", "target_date", "assumptions", "dependencies", "milestones", "tasks", "measures", "reason"],
           properties: {
             project_id: str,
             title: str,
@@ -154,6 +156,15 @@ export const RESPONSE_JSON_SCHEMA = {
                 additionalProperties: false,
                 required: ["ref", "title", "milestone_ref", "priority", "estimate_minutes"],
                 properties: { ref: str, title: str, milestone_ref: str, priority: { type: "string", enum: ["high", "normal", "low"] }, estimate_minutes: int },
+              },
+            },
+            measures: {
+              type: "array",
+              items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["name", "unit", "target"],
+                properties: { name: str, unit: str, target: { type: ["number", "null"] } },
               },
             },
             reason: str,
@@ -299,6 +310,11 @@ export const ModelResponse = z.object({
       tasks: z
         .array(z.object({ ref: z.string().min(1), title: z.string().min(1).max(300), milestone_ref: optStr.optional().default(null), priority: z.enum(["high", "normal", "low"]).optional().default("normal"), estimate_minutes: optMinutes.optional().default(null) }))
         .max(60)
+        .optional()
+        .default([]),
+      measures: z
+        .array(z.object({ name: z.string().min(1).max(80), unit: z.string().max(20).optional().default(""), target: z.number().nullable().optional().default(null) }))
+        .max(5)
         .optional()
         .default([]),
       reason: z.string().max(600).optional().default(""),

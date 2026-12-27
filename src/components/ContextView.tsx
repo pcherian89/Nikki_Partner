@@ -1,4 +1,5 @@
 import { NotificationsCard } from "./Reminders";
+import { TABS } from "../layout/flag";
 import { PlanFileLoader } from "./MoneyView";
 import { SafetySections } from "./Safety";
 import { AccountsCard } from "./Accounts";
@@ -55,7 +56,7 @@ export function ContextView({ state, actions }: { state: AppState; actions: AppA
       <div className="page-head row gap center-y">
         <Avatar size={56} glow />
         <div>
-          <h1 className="h2">Context</h1>
+          <h1 className="h2">{TABS ? "You" : "Context"}</h1>
           <p className="muted small">What Nikki knows about you. All optional.</p>
         </div>
       </div>

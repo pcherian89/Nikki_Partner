@@ -109,8 +109,12 @@ export function MissedActions({ task, state, actions, onToggle }: { task: Task; 
   );
 }
 
-export function Today({ state, actions, busy }: { state: AppState; actions: AppActions; busy: boolean }) {
-  const [day, setDay] = useState<"today" | "tomorrow" | "week">("today");
+export type DayTab = "today" | "tomorrow" | "week";
+/** In the tab layout the day switch moves into Tasks' sub-tabs, so the day is passed in (`day`, `onDay`). */
+export function Today({ state, actions, busy, day: dayIn, onDay }: { state: AppState; actions: AppActions; busy: boolean; day?: DayTab; onDay?: (d: DayTab) => void }) {
+  const [dayOwn, setDayOwn] = useState<DayTab>("today");
+  const day = dayIn ?? dayOwn;
+  const setDay = onDay ?? setDayOwn;
   const proposalDay: "today" | "tomorrow" | "week" = isWeekProposal(state.proposal)
     ? "week"
     : state.proposal?.status === "pending" && state.proposal.date === state.tomorrow.date
@@ -126,7 +130,7 @@ export function Today({ state, actions, busy }: { state: AppState; actions: AppA
   syncItemAreas(state.itemAreas);
   return (
     <div className="today">
-      <div className="day-switch-row">
+      {!dayIn && (<div className="day-switch-row">
         <div className="segmented day-switch" role="tablist" aria-label="Day">
           <button role="tab" aria-selected={day === "today"} className={day === "today" ? "active" : ""} onClick={() => setDay("today")}>
             Today <span className="muted">· {state.weekday.slice(0, 3)}</span>
@@ -141,7 +145,7 @@ export function Today({ state, actions, busy }: { state: AppState; actions: AppA
             {proposalDay === "week" && <span className="dot" aria-label="proposal waiting" />}
           </button>
         </div>
-      </div>
+      </div>)}
       {day !== "week" && <AreaChips state={state} />}
       {day === "today" ? (
         <TodayBody state={state} actions={actions} busy={busy} />

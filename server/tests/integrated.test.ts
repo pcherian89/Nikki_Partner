@@ -87,7 +87,7 @@ test("1–3. a three-month goal: Nikki asks one question, proposes milestones, n
   projectId = s.projects[0].id;
   projectTaskIds = s.projects[0].progress.nextActionIds;
   assert.equal(s.projects[0].status, "active");
-  assert.equal(s.days[0].openIds.length, 0, "the project did not flood Today");
+  assert.equal(s.days[0].openIds.length, 1, "only the next step goes on Today, not the whole project");
 });
 
 test("4–5. Nikki helps choose today's tasks; an unscheduled task is started and timed", async () => {
