@@ -93,15 +93,14 @@ export function FillInSheet({ task, kind, state, actions, onClose }: { task: Tas
     <FormSheet title={kind === "cards" ? "Your cards" : kind === "balance" ? "Today's bank balance" : "The bank's answer"} onClose={onClose}>
       {kind === "cards" && (
         <div className="fill-in">
-          <p className="muted small">What you owe on each card is debt, never counted as cash. Leave a box empty if you don't know it yet. Use a short name like “SBI”, never the card number.</p>
+          <p className="muted small">What you owe on each card is debt, never counted as cash. Leave a box empty if you don't know it yet. Use the bank's name, like “SBI”, never the card number. You can also just tell Nikki, like “I owe SBI 40,000, minimum 2,000”.</p>
           {rows.map((r, i) => (
             <fieldset key={i} className="fill-in-card">
               <legend className="sr-only">Card {i + 1}</legend>
-              <input className="input" placeholder="Card, e.g. SBI" value={r.name} onChange={(e) => set(i, "name", e.target.value)} aria-label={`Card ${i + 1} name`} />
-              <input className="input" inputMode="decimal" placeholder="₹ owed now" value={r.owed} onChange={(e) => set(i, "owed", e.target.value)} aria-label={`Card ${i + 1} amount owed in rupees`} />
-              <input className="input narrow" inputMode="decimal" placeholder="APR %" value={r.apr} onChange={(e) => set(i, "apr", e.target.value)} aria-label={`Card ${i + 1} interest rate a year, percent`} />
-              <input className="input" inputMode="decimal" placeholder="₹ minimum" value={r.minimum} onChange={(e) => set(i, "minimum", e.target.value)} aria-label={`Card ${i + 1} monthly minimum in rupees`} />
-              <input className="input narrow" inputMode="numeric" placeholder="Due day" value={r.dueDay} onChange={(e) => set(i, "dueDay", e.target.value)} aria-label={`Card ${i + 1} due day of the month`} />
+              <label className="fill-in-field"><span className="tiny muted">Bank</span><input className="input" placeholder="e.g. SBI" value={r.name} onChange={(e) => set(i, "name", e.target.value)} /></label>
+              <label className="fill-in-field"><span className="tiny muted">Total you owe (₹)</span><input className="input" inputMode="decimal" placeholder="e.g. 40,000" value={r.owed} onChange={(e) => set(i, "owed", e.target.value)} /></label>
+              <label className="fill-in-field"><span className="tiny muted">Minimum to pay (₹)</span><input className="input" inputMode="decimal" placeholder="e.g. 2,000" value={r.minimum} onChange={(e) => set(i, "minimum", e.target.value)} /></label>
+              <label className="fill-in-field"><span className="tiny muted">Due on day</span><input className="input" inputMode="numeric" placeholder="e.g. 10" value={r.dueDay} onChange={(e) => set(i, "dueDay", e.target.value)} /></label>
             </fieldset>
           ))}
           <button type="button" className="link small" onClick={() => setRows((r) => [...r, { name: "", owed: "", apr: "", minimum: "", dueDay: "" }])}>+ Another card</button>

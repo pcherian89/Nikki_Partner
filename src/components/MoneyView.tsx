@@ -132,17 +132,16 @@ export function MoneyView({ state, actions, tab }: { state: AppState; actions: A
       </button>
 
       <section className="card area-section" aria-label="Your cards">
-        {head("Your cards", "What you owe on each credit card. Debt, never counted as cash. Pay extra on the highest interest rate first.")}
+        {head("Your cards", "What you owe on each credit card. Debt, never counted as cash. Any extra money goes to one card at a time, so it is cleared sooner.")}
         {d.cards.length ? (
           <>
             <table className="money-cards">
-              <thead><tr><th>Card</th><th>Owed</th><th>APR</th><th>Minimum</th><th>Due</th></tr></thead>
+              <thead><tr><th>Card</th><th>You owe</th><th>Minimum</th><th>Due</th></tr></thead>
               <tbody>
                 {d.cards.map((c) => (
                   <tr key={c.id}>
                     <td>{c.name}</td>
                     <td>{c.owed !== null ? rupees(c.owed) : "—"}</td>
-                    <td>{c.apr !== null ? `${c.apr}%` : "—"}</td>
                     <td>{c.minimum !== null ? rupees(c.minimum) : "—"}</td>
                     <td>{c.dueDay ? `day ${c.dueDay}` : "—"}</td>
                   </tr>
@@ -350,13 +349,13 @@ function BalanceRow({ label, b, today, call }: { label: string; b: { amount: num
       </span>
       {edit ? (
         <form className="row gap" onSubmit={async (e) => { e.preventDefault(); const n = typedRupees(v); if (n && (await call(`/api/money/balances/${b.snapshotId}/correct`, { amount: n }))) setEdit(false); }}>
-          <input inputMode="decimal" placeholder="Right amount for that day" value={v} onChange={(e) => setV(e.target.value)} aria-label="Correct balance" />
+          <input inputMode="decimal" placeholder="The right amount" value={v} onChange={(e) => setV(e.target.value)} aria-label="Correct balance" />
           <button className="btn tiny primary">Save</button>
           <button type="button" className="btn tiny ghost" onClick={() => setEdit(false)}>Cancel</button>
         </form>
       ) : (
         <span className="row gap">
-          <button className="btn tiny ghost quiet" onClick={() => setEdit(true)} title="Only to fix a typo in this balance. For a new balance, use Add → Balance, or tell Nikki.">Fix typo</button>
+          <button className="btn tiny ghost quiet" onClick={() => setEdit(true)} >Change amount</button>
           <button className="btn tiny ghost quiet" onClick={() => void call(`/api/money/balances/${b.snapshotId}/undo`)}>Remove</button>
         </span>
       )}
@@ -597,15 +596,21 @@ function WeekReviewCard({ r, today, onDone }: { r: WeekReview; today: string; on
   const change = r.cashNow !== null && r.cashWeekAgo !== null ? r.cashNow - r.cashWeekAgo : null;
   return (
     <section className="card area-section week-review" aria-label="Weekly review">
-      {head2("Your weekly review", "Five minutes: where cash went, what's due, and the three things that matter most this week.")}
+      {head2("Your weekly review", "Five minutes: your cash, what's due, how you're doing against your plan, and what matters most this week.")}
       <ul className="money-lines">
         <li><span>Cash now</span><span>{r.cashNow !== null ? rupees(r.cashNow) : "not known"}</span></li>
-        <li><span>Change since last Sunday</span><span>{change === null ? "not known" : `${change >= 0 ? "+" : "−"}${rupees(Math.abs(change))}`}</span></li>
+        {change !== null && <li><span>Change since last Sunday</span><span>{`${change >= 0 ? "+" : "−"}${rupees(Math.abs(change))}`}</span></li>}
         {r.bills.map((b, i) => (
           <li key={i}><span>Due {dayWord(b.date, today)}: {b.title}</span><span>{rupees(b.amount)}</span></li>
         ))}
         {!r.bills.length && <li><span>No bills with a date in the next 7 days</span><span></span></li>}
       </ul>
+      {r.vsPlan.length > 0 && (
+        <>
+          <p className="small"><strong>Compared with your plan</strong></p>
+          {r.vsPlan.map((l) => <p key={l} className="small">{l}</p>)}
+        </>
+      )}
       {r.priorities.length > 0 && (
         <>
           <p className="small"><strong>This week's priorities</strong></p>

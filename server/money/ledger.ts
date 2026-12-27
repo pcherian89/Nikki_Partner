@@ -437,7 +437,10 @@ export function setCardRegister(db: DB, cards: CardInput[], today: string): Card
       if (c.dueDay !== null) terms.dueDay = c.dueDay;
       db.prepare("UPDATE fin_accounts SET terms = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(terms), clockIso(), acc.id);
       if (c.owed !== null) addSnapshot(db, { scope: "account", accountId: acc.id, amount: c.owed, asOfDate: today, source: "card_register" });
-      if (c.dueDay) setCardBill(db, c.name.trim().replace(/\s+card$/i, ""), c.minimum, c.dueDay, today);
+      const short = c.name.trim().replace(/\s+card$/i, "");
+      // A minimum given without a day still updates that card's monthly bill when its day is already known.
+      const day = c.dueDay ?? (db.prepare("SELECT day_of_month FROM fin_due WHERE recurrence = 'monthly' AND category = 'card_minimum' AND origin = 'card' AND status != 'removed' AND lower(title) = lower(?)").get(`${short} card minimum`) as { day_of_month: number | null } | undefined)?.day_of_month ?? null;
+      if (day) setCardBill(db, short, c.minimum, day, today);
     }
   })();
   logActivity(db, "user", "money.card_register", null, { cards: cards.length });

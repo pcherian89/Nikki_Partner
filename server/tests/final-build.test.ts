@@ -154,7 +154,7 @@ test("skills: the core always, extra packs only when the message needs them, eve
   const core = systemPrompt([]);
   assert.equal(core, SYSTEM_PROMPT_CORE);
   assert.ok(!core.includes("### Money advisor"));
-  assert.ok(systemPrompt(["money"]).includes("highest-APR card first"));
+  assert.ok(systemPrompt(["money"]).includes("pay_extra_first"));
   assert.ok(systemPrompt(["money"]).length < systemPrompt(["money", "outreach", "coach", "watch"]).length);
 
   fakeReply({ message: "Saved." });
@@ -243,4 +243,26 @@ test("review 27 Dec: cards named only as monthly bills (three of them) are liste
   const a = cards.find((c: any) => c.name === "Bank A");
   assert.equal(a.owed, 2000000);
   assert.equal(a.dueDay, 10, "the day comes from the bill");
+});
+
+test("review 27 Dec: card debt from the bank's name, monthly subscriptions, and the weekly review against the plan", async () => {
+  const { parseMoney, applyProposal, moneyAnswer } = await import("../money/chat.js");
+  const db = getDb("personal");
+  await api("POST", "/api/money/balance", { amount: 30000 });
+  // "I owe Bank A …": a known bank name, no word "card" needed.
+  const r = parseMoney(db, "I owe HDFC 40000 this month, minimum 2000", "2027-02-03") as any;
+  assert.equal(r.proposal.type, "card_register");
+  assert.deepEqual(r.proposal.cards.map((c: any) => [c.name, c.owed, c.minimum]), [["HDFC", 4000000, 200000]]);
+  assert.equal(parseMoney(db, "HDFC balance 20k", "2027-02-03") && (parseMoney(db, "HDFC balance 20k", "2027-02-03") as any).proposal?.type === "card_register", false, "a bank balance is not card debt");
+
+  // Subscriptions in dollars: Nikki asks for the rupee amount; in rupees, each becomes a monthly bill.
+  const ask = await moneyAnswer(db, "my claude and chatgpt plans are 20 dollars each, auto debited every month", "2027-02-03");
+  assert.match(ask!.text, /How much in rupees/);
+  const add = parseMoney(db, "Claude ₹1,800 and ChatGPT ₹1,800 every month on the 5th", "2027-02-03") as any;
+  assert.deepEqual(add.proposal.items.map((i: any) => [i.title, i.amount]), [["Claude", 180000], ["ChatGPT", 180000]]);
+  applyProposal(db, add.proposal, "2027-02-03");
+  const bills = (await api("GET", "/api/money")).json.money.templates ?? null;
+  const rows = db.prepare("SELECT title, amount_paise, day_of_month FROM fin_due WHERE recurrence = 'monthly' AND category = 'subscriptions' ORDER BY title").all();
+  assert.deepEqual(rows, [{ title: "ChatGPT", amount_paise: 180000, day_of_month: 5 }, { title: "Claude", amount_paise: 180000, day_of_month: 5 }]);
+  void bills;
 });

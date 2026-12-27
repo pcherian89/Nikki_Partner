@@ -683,6 +683,8 @@ export interface WeekReview {
   bills: { title: string; amount: number; date: string }[];
   goals: { name: string; status: GoalStatus }[];
   priorities: string[];
+  /** Against the plan (27 Dec): is this month's spending on pace, and what a saving could do. Code-written lines. */
+  vsPlan: string[];
 }
 export interface NextPlanDraft {
   from: string;

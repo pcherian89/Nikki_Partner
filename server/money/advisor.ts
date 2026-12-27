@@ -48,7 +48,9 @@ export function monthAdvice(db: DB, today: string): MonthAdvice | null {
   let reserve = 0;
   let extra = 0;
   const cards = listCards(db).filter((c) => (c.owed ?? 0) > 0);
-  const top = [...cards].sort((a, b) => (b.apr ?? -1) - (a.apr ?? -1))[0] ?? null;
+  // Highest interest first when the rates are known; otherwise the smallest balance first, so one card is cleared soonest.
+  const byApr = cards.some((c) => c.apr !== null);
+  const top = [...cards].sort((a, b) => (byApr ? (b.apr ?? -1) - (a.apr ?? -1) : (a.owed ?? 0) - (b.owed ?? 0)))[0] ?? null;
   const lines: string[] = [];
   if (income > 0) {
     if (budget > left) {
@@ -78,7 +80,7 @@ export function monthAdvice(db: DB, today: string): MonthAdvice | null {
     reserve,
     extra,
     extraTo: extra > 0 ? (top ? top.name : "savings") : null,
-    extraWhy: extra > 0 ? (top ? `${top.name} has the highest interest${top.apr !== null ? ` (${top.apr}% APR)` : ""}, so every rupee there saves the most.` : "No card is owed, so what's left goes to savings.") : null,
+    extraWhy: extra > 0 ? (top ? (byApr ? `${top.name} has the highest interest${top.apr !== null ? ` (${top.apr}% a year)` : ""}, so every rupee there saves the most.` : `${top.name} has the smallest balance, so it is cleared first and that minimum stops.`) : "No card is owed, so what's left goes to savings.") : null,
     categories,
     lines,
     approved: !!approved,
