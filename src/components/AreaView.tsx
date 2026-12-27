@@ -5,6 +5,8 @@ import type { AppActions } from "../App";
 import { openEmailThread } from "./Email";
 import { ActionSheet } from "./MoveSheet";
 import { AreaIcon } from "./AreaIcon";
+import { FillInSheet, fillInFor } from "./FillIn";
+import type { AppState } from "../../shared/types";
 
 /**
  * One area of your life: everything open in it, on any day. Tasks, reminders, what others owe you and the emails that
@@ -17,8 +19,9 @@ type Detail = { id: string; name: string; rows: Row[]; emails: Mail[]; areas: { 
 
 export const AREA_EVENT = "nikki:areas-changed";
 
-export function AreaView({ id, actions, onBack, onOpenArea }: { id: string; actions: AppActions; onBack: () => void; onOpenArea?: (id: string) => void }) {
+export function AreaView({ id, actions, state, onBack, onOpenArea }: { id: string; actions: AppActions; state?: AppState; onBack: () => void; onOpenArea?: (id: string) => void }) {
   const [d, setD] = useState<Detail | null>(null);
+  const [filling, setFilling] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [pick, setPick] = useState<{ id: string; title: string; sender?: string | null } | null>(null);
   const load = useCallback(async () => {
@@ -114,11 +117,28 @@ export function AreaView({ id, actions, onBack, onOpenArea }: { id: string; acti
                   <span className="dash-row-title">{r.title}</span>
                   <span className="dash-row-detail">{r.detail}</span>
                 </span>
+                {state && fillInFor(state, r.id.slice(5)) && (
+                  <button className="btn small primary-soft" onClick={() => setFilling(r.id.slice(5))} aria-label={`Fill in the answer for ${r.title}`}>
+                    Fill in
+                  </button>
+                )}
                 {areaBtn(r)}
               </li>
             ))}
           </ul>
           {!tasks.length && <p className="muted small">No open tasks here.</p>}
+          {state && filling && fillInFor(state, filling) && (
+            <FillInSheet
+              task={state.tasks.find((t) => t.id === filling) ?? null}
+              kind={fillInFor(state, filling)!}
+              state={state}
+              actions={actions}
+              onClose={() => {
+                setFilling(null);
+                void load();
+              }}
+            />
+          )}
         </section>
       )}
       {d && id !== "none" && (

@@ -13,6 +13,7 @@ process.env.NIKKI_FAKE_NOW = "2026-12-28T04:30:00Z";
 const { getDb, wipe, setSetting, getTask, updateTask } = (await import("../db.js")) as any;
 const land = (await import("../land.js")) as any;
 const { brainFacts } = (await import("../brain.js")) as any;
+const dbModGoals = (await import("../db.js")) as any;
 const db = () => getDb("personal");
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 beforeEach(() => {
@@ -99,4 +100,14 @@ test("one brain: the summary Nikki's chat sees carries the land sale and asks fo
   assert.match(f.land_sale.deadline, /not set/);
   assert.ok(f.unknown_facts_to_ask_for.some((x: string) => /by what date/.test(x)));
   assert.match(f.land_sale.rule, /never cash until it arrives/);
+});
+
+test("one brain knows every goal: written in Context, remembered from chat, and projects with a plan", () => {
+  const { saveProfile, getProfile } = dbModGoals;
+  saveProfile(db(), { ...getProfile(db()), goals: "- Run a half marathon\n- Grow the coaching business" });
+  db().prepare("INSERT INTO memory_items (id, kind, text, status, created_at, updated_at) VALUES ('m1', 'goal', 'Learn to swim', 'confirmed', '2026-12-01', '2026-12-01')").run();
+  db().prepare("INSERT INTO memory_items (id, kind, text, status, created_at, updated_at) VALUES ('m2', 'goal', 'Old goal', 'outdated', '2026-12-01', '2026-12-01')").run();
+  const g = brainFacts(db(), "2026-12-28").your_goals;
+  assert.deepEqual(g.stated, ["Run a half marathon", "Grow the coaching business"]);
+  assert.deepEqual(g.remembered, ["Learn to swim"], "an outdated goal is left out");
 });

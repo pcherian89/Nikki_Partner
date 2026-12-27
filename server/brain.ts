@@ -3,6 +3,8 @@ import { rupees } from "./money/amount.js";
 import { moneyState } from "./money/summary.js";
 import { getPlanMeta, listPlanItems } from "./money/plan.js";
 import { landState } from "./land.js";
+import { getProfile } from "./db.js";
+import { listProjects } from "./projects.js";
 import { AREAS } from "../shared/areas.js";
 
 /**
@@ -21,6 +23,8 @@ export interface BrainFacts {
   land_sale: Record<string, unknown> | null;
   promises: { you_promised: { what: string; who: string; due: string | null }[]; owed_to_you: { what: string; who: string; due: string | null }[] };
   email_findings_waiting: { what: string; who: string; due: string | null }[];
+  /** Every goal she knows, from all sources: what you wrote in Context, goals she saved from chat, and your projects (goals with a plan). */
+  your_goals: { stated: string[]; remembered: string[]; with_a_plan: { title: string; goal: string; target: string | null; status: string; next_milestone: string | null }[] };
   areas: string[];
   unknown_facts_to_ask_for: string[];
 }
@@ -85,6 +89,7 @@ export function brainFacts(db: DB, today: string): BrainFacts | null {
     land_sale,
     promises: { you_promised: safe(() => rows("out")), owed_to_you: safe(() => rows("in")) },
     email_findings_waiting: findings,
+    your_goals: (() => { try { return yourGoals(db); } catch { return { stated: [], remembered: [], with_a_plan: [] }; } })(),
     areas: AREAS.map((a) => a.name),
     unknown_facts_to_ask_for: asks.slice(0, 4),
   };
@@ -111,4 +116,14 @@ export function brainLines(f: BrainFacts | null): string[] {
   if (f.land_sale) out.push(`Land sale: ${f.land_sale.status}`);
   if (f.unknown_facts_to_ask_for.length) out.push(`Nikki needs from you: ${f.unknown_facts_to_ask_for[0]}`);
   return out;
+}
+
+function yourGoals(db: DB): BrainFacts["your_goals"] {
+  const stated = String(getProfile(db).goals ?? "").split(/\n+/).map((l) => l.replace(/^[-•*]\s*/, "").trim()).filter(Boolean).slice(0, 12);
+  const remembered = (db.prepare("SELECT text FROM memory_items WHERE kind = 'goal' AND status NOT IN ('outdated', 'removed') ORDER BY updated_at DESC LIMIT 10").all() as { text: string }[]).map((r) => r.text.slice(0, 160));
+  const with_a_plan = listProjects(db)
+    .filter((p) => p.status === "active" || p.status === "paused")
+    .slice(0, 10)
+    .map((p) => ({ title: p.title, goal: p.goal.slice(0, 160), target: p.targetDate, status: p.status, next_milestone: p.milestones.find((m) => m.status !== "done")?.title ?? null }));
+  return { stated, remembered, with_a_plan };
 }

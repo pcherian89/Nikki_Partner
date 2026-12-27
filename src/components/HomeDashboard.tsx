@@ -39,6 +39,15 @@ type Item = {
 const areaCount = (a: AreaSum) => a.tasks + a.emails + a.owed + (a.meetingsWeek ?? 0) + (a.remindersWeek ?? 0);
 type AreaSum = { id: string; name: string; short: string; tasks: number; dueToday: number; reminders: number; owed: number; emails: number; meetingsWeek?: number; remindersWeek?: number; line: string; alert: boolean };
 type Tile = { count: number; line: string; alert: boolean };
+/** The server counts decisions from email, drafts and promises; the answers Nikki needs (money, land sale) are counted
+ * here from the same state the list uses, so the sentence never says "nothing" above a list that has questions. */
+export function withAnswers(briefing: string, decisions: number, answers: number): string {
+  if (!answers) return briefing;
+  const n = decisions + answers;
+  const line = `${n === 1 ? "One thing below needs" : `${n} things below need`} your decision.`;
+  return briefing.replace(/(One thing below needs|\d+ things below need) your decision\.|Nothing is waiting for a decision\./, line);
+}
+
 type Dashboard = { summary: string; next: Item | null; tiles: { tasks: Tile; schedule: Tile; reminders: Tile; commitments: Tile }; attention: Item[]; areas: AreaSum[]; noArea: number; done?: { kind: "task" | "reminder" | "commitment"; title: string; at: string }[]; more: number; moreToday: number; focus: Item[]; briefing: string; plannedOnToday: number; unsorted: number; notes: string[]; gmail: number };
 
 /** Where each item comes from, said first, so you always know what it is: a task, an email, your calendar… */
@@ -369,7 +378,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
         <div className="dash-greeting">
           {greeting}
           <p className="dash-summary brief" role="status">
-            {!d ? (failed ? "Here's where things stand." : "Looking at your day…") : d.briefing}
+            {!d ? (failed ? "Here's where things stand." : "Looking at your day…") : withAnswers(d.briefing, d.focus.length, answers)}
           </p>
           <div className="brief-links">
             <button className="chip-link primary" onClick={() => actions.setView("today")}>
@@ -438,7 +447,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
 
   if (landOpen) return <LandView state={state} actions={actions} onBack={() => setLandOpen(false)} />;
   if (moneyOpen) return <MoneyView state={state} actions={actions} />;
-  if (areaView) return <AreaView id={areaView} actions={actions} onBack={() => { setAreaView(null); void load(); }} />;
+  if (areaView) return <AreaView id={areaView} actions={actions} state={state} onBack={() => { setAreaView(null); void load(); }} />;
   if (SIMPLE) return simpleHome();
   const next = d?.next;
   const attention = d?.attention ?? [];
