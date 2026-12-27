@@ -13,6 +13,7 @@ import { MoneySection } from "./MoneySection";
 import { MoneyView } from "./MoneyView";
 import { LandView } from "./LandView";
 import { LAND_EVENT, LandLine, NikkiAsks, askCount } from "./NikkiAsks";
+import { TABS, openSection } from "../layout/flag";
 
 /**
  * Home: how the day looks, what needs you, what's next and what Nikki did, in a few seconds.
@@ -132,7 +133,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
       setLandOpen(true);
     };
     window.addEventListener("nikki:home-tab", back);
-    window.addEventListener(LAND_EVENT, land);
+    if (!TABS) window.addEventListener(LAND_EVENT, land);
     return () => {
       window.removeEventListener("nikki:home-tab", back);
       window.removeEventListener(LAND_EVENT, land);
@@ -381,12 +382,14 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
             {!d ? (failed ? "Here's where things stand." : "Looking at your day…") : withAnswers(d.briefing, d.focus.length, answers)}
           </p>
           <div className="brief-links">
-            <button className="chip-link primary" onClick={() => actions.setView("today")}>
+            <button className="chip-link primary" onClick={() => (TABS ? openSection("tasks") : actions.setView("today"))}>
               Open Today<span>{d ? ` · ${d.tiles.tasks.count} ${d.tiles.tasks.count === 1 ? "task" : "tasks"} · ${d.tiles.schedule.count} ${d.tiles.schedule.count === 1 ? "meeting" : "meetings"}` : ""}</span>
             </button>
-            <button className="chip-link" onClick={() => actions.setView("everything")}>
-              Everything
-            </button>
+            {!TABS && (
+              <button className="chip-link" onClick={() => actions.setView("everything")}>
+                Everything
+              </button>
+            )}
           </div>
         </div>
 
@@ -403,8 +406,8 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
           </nav>
         )}
 
-        <MoneySection state={state} actions={actions} onOpen={() => setMoneyOpen(true)} />
-        <LandLine state={state} onOpen={() => setLandOpen(true)} />
+        <MoneySection state={state} actions={actions} onOpen={() => (TABS ? openSection("money") : setMoneyOpen(true))} />
+        {TABS ? <PlansLine state={state} /> : <LandLine state={state} onOpen={() => setLandOpen(true)} />}
 
         <section className="dash-card focus" aria-label="Needs your decision">
           <div className="dash-card-head">
@@ -438,7 +441,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
 
         {state.connected?.gmail && <AwayCard actions={actions} compact unsorted={d?.unsorted ?? 0} />}
 
-        {ask}
+        {!TABS && ask}
 
         {pickerSheets()}
       </div>
@@ -608,4 +611,35 @@ function moveNote(it: Item): string {
   if (it.kind === "commitment") return it.dates?.direction === "theirs" ? "Changes when you expect it. Nothing is sent to anyone." : "Changes the date in Nikki only. If you agreed a new date, let them know.";
   if (it.kind === "reminder") return `Keeps the time${it.dates?.time ? ` (${it.dates.time})` : ""}. Only this reminder moves.`;
   return "";
+}
+
+/** Tab layout: one line per plan on Home, each opening it in Plans. */
+function PlansLine({ state }: { state: AppState }) {
+  const rows: { id: string; title: string; line: string }[] = [];
+  const plan = state.money?.plan;
+  if (plan && plan.end >= state.today) rows.push({ id: "recovery", title: plan.name, line: `Money plan · until ${plan.end.slice(8, 10).replace(/^0/, "")} ${new Date(`${plan.end}T00:00:00Z`).toLocaleString("en-GB", { month: "short", timeZone: "UTC" })}` });
+  if (state.land?.brokers.length) {
+    const talking = state.land.counters.find((c) => c.key === "conversations");
+    rows.push({ id: "land", title: "Land sale", line: talking ? `${talking.n} of ${state.land.brokers.length} brokers talking` : `${state.land.brokers.length} brokers` });
+  }
+  for (const p of state.projects.filter((x) => x.status === "active" && x.title !== plan?.name).slice(0, 3)) rows.push({ id: `project:${p.id}`, title: p.title, line: `Goal · ${p.progress.tasksDone} of ${p.progress.tasksTotal} tasks done` });
+  if (!rows.length) return null;
+  return (
+    <section className="dash-card plans-line" aria-label="Your plans">
+      <div className="dash-card-head">
+        <h2 className="dash-title">Your plans</h2>
+        <button className="chip-link" onClick={() => openSection("plans")}>All plans →</button>
+      </div>
+      <ul className="dash-list">
+        {rows.map((r) => (
+          <li key={r.id} className="dash-row">
+            <button className="dash-row-main" onClick={() => openSection("plans", r.id)}>
+              <span className="dash-row-title">{r.title}</span>
+              <span className="dash-row-detail">{r.line}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }

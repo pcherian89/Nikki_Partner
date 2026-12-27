@@ -101,6 +101,11 @@ if (process.env.PREVIEW_SCENARIO === "feb") {
   const { syncPlanWindow } = await import("../server/money/plan.js");
   syncPlanWindow(db, today, true);
   land.syncLandTasks(db, today);
+  // An invented goal with a plan (a project), so every kind of plan shows.
+  const { applyProjectDraft } = await import("../server/projects.js");
+  applyProjectDraft(db, { projectId: null, title: "Run a half marathon", goal: "Finish a half marathon in under 2 hours 15 minutes by June 2027.", targetDate: "2027-06-13", assumptions: [], dependencies: [],
+    milestones: [{ id: null, ref: "m1", title: "Run 5 km without stopping", targetDate: "2027-01-31" }, { id: null, ref: "m2", title: "Run 10 km", targetDate: "2027-03-15" }, { id: null, ref: "m3", title: "Race day", targetDate: "2027-06-13" }],
+    tasks: [{ ref: "t1", title: "Buy running shoes", milestoneRef: "m1", priority: "normal", estimateMinutes: 60 }, { ref: "t2", title: "First 20-minute run", milestoneRef: "m1", priority: "normal", estimateMinutes: 30 }] } as any, { source: "user", tasksSource: "user" } as any);
   const { moneyAnswer } = await import("../server/money/chat.js");
   for (const q of ["How much can I spend today?", "Beta replied"]) {
     if (q === "Beta replied") {

@@ -12,6 +12,12 @@ import { Today } from "./components/Today";
 import { Welcome } from "./components/Welcome";
 import { TaskHelper } from "./components/TaskTools";
 import { Bell, BudgetNotice, Inbox } from "./components/Safety";
+import { TABS, SECTION_EVENT, type Section } from "./layout/flag";
+import { TabBar, SubTabs } from "./layout/TabBar";
+import { PlansView } from "./layout/PlansView";
+import { MoneyView, type MoneyTab } from "./components/MoneyView";
+import { LAND_EVENT, askCount } from "./components/NikkiAsks";
+import type { DayTab } from "./components/Today";
 
 export type View = "home" | "today" | "everything" | "context" | "inbox" | "email";
 
@@ -125,6 +131,42 @@ export default function App() {
   const [composer, setComposer] = useState({ text: "", focusTick: 0 });
   const [helper, setHelper] = useState<{ taskId: string; mode: "breakdown" | "assist" } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
+  // The tab layout (preview): the section, each section's sub-tab, and pages opened from the top bar.
+  const [section, setSection] = useState<Section>(() => {
+    try {
+      const v = new URLSearchParams(location.search).get("view");
+      return v === "money" ? "money" : v === "today" || v === "everything" ? "tasks" : new URLSearchParams(location.search).get("pane") === "nikki" ? "nikki" : "home";
+    } catch {
+      return "home";
+    }
+  });
+  const [taskTab, setTaskTab] = useState<DayTab | "all">("today");
+  const [moneyTab, setMoneyTab] = useState<MoneyTab>("overview");
+  const [planOpen, setPlanOpen] = useState<string | null>(null);
+  const [page, setPage] = useState<null | "you" | "inbox" | "email">(null);
+  const go = useCallback((s: Section, sub?: string) => {
+    setPage(null);
+    setSection(s);
+    if (s === "plans") setPlanOpen(sub ?? null);
+    if (s === "tasks" && sub) setTaskTab(sub as DayTab | "all");
+    if (s === "money" && sub) setMoneyTab(sub as MoneyTab);
+    if (s === "home") window.dispatchEvent(new Event("nikki:home-tab"));
+    window.scrollTo({ top: 0 });
+  }, []);
+  useEffect(() => {
+    if (!TABS) return;
+    const onSection = (e: Event) => {
+      const d = (e as CustomEvent<{ section: Section; sub?: string }>).detail;
+      go(d.section, d.sub);
+    };
+    const onLand = () => go("plans", "land");
+    window.addEventListener(SECTION_EVENT, onSection);
+    window.addEventListener(LAND_EVENT, onLand);
+    return () => {
+      window.removeEventListener(SECTION_EVENT, onSection);
+      window.removeEventListener(LAND_EVENT, onLand);
+    };
+  }, [go]);
 
   const showToast = useCallback((t: Toast) => {
     setToastState(t);
@@ -261,14 +303,26 @@ export default function App() {
     setState,
     toast: showToast,
     switchWorkspace,
-    setView,
+    setView: TABS
+      ? (v: View) => {
+          if (v === "home") go("home");
+          else if (v === "today") go("tasks", "today");
+          else if (v === "everything") go("tasks", "all");
+          else if (v === "context") setPage("you");
+          else setPage(v);
+        }
+      : setView,
     openChat: () => {
+      if (TABS) return go("nikki");
       setView("today");
       setPane("nikki");
     },
     focusComposer: (prefill) => {
-      setView("today");
-      setPane("nikki");
+      if (TABS) go("nikki");
+      else {
+        setView("today");
+        setPane("nikki");
+      }
       setComposer((c) => ({ text: prefill ?? c.text, focusTick: c.focusTick + 1 }));
     },
   };
@@ -292,6 +346,96 @@ export default function App() {
       <div className="center-screen">
         <Avatar size={72} className="pulse" />
         <p className="muted">Loading your plan…</p>
+      </div>
+    );
+  }
+
+  if (TABS) {
+    const chat = (
+      <Chat
+        state={state}
+        actions={actions}
+        pending={pending}
+        sendError={sendError}
+        onRetry={() => sendError && doSend(sendError.send)}
+        onDismissError={() => setSendError(null)}
+        composer={composer}
+        onShowPlan={() => go("tasks", "today")}
+      />
+    );
+    const sub =
+      page ? null : section === "tasks" ? (
+        <SubTabs label="Tasks" active={taskTab} onPick={setTaskTab} items={[{ id: "today", label: `Today · ${state.weekday.slice(0, 3)}` }, { id: "tomorrow", label: "Tomorrow" }, { id: "week", label: "Week" }, { id: "all", label: "All tasks" }]} />
+      ) : section === "money" ? (
+        <SubTabs label="Money" active={moneyTab} onPick={setMoneyTab} items={[{ id: "overview", label: "Overview" }, { id: "bills", label: "Bills & cards" }, { id: "records", label: "Records" }]} />
+      ) : null;
+    return (
+      <div className={`app tabs-layout section-${page ?? section}`}>
+        <header className="topbar">
+          <button className="brand" onClick={() => go("home")} aria-label="Nikki, go to Home">
+            <Avatar size={30} />
+            <span className="brand-name">Nikki</span>
+          </button>
+          <div className="tabbar-top">
+            <TabBar active={section} onPick={(s) => go(s)} badges={{ home: askCount(state) || undefined }} />
+          </div>
+          <div className="topbar-tools">
+            {state.connected?.gmail && (
+              <button className={`icon-btn top-tool ${page === "email" ? "active" : ""}`} aria-label="Email" onClick={() => setPage("email")}>
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden><rect x="3.5" y="5.5" width="17" height="13" rx="2" /><path d="m4 7 8 6 8-6" /></svg>
+              </button>
+            )}
+            <Bell onOpen={() => setPage("inbox")} tick={badgeTick + (page === "inbox" ? 1 : 0)} />
+            <ThemeQuickToggle />
+            <button className={`icon-btn top-tool you ${page === "you" ? "active" : ""}`} aria-label="You: about you, memory, accounts and settings" onClick={() => setPage("you")}>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden><circle cx="12" cy="8.5" r="3.5" /><path d="M5 19.5c1.2-3.3 3.8-5 7-5s5.8 1.7 7 5" /></svg>
+            </button>
+          </div>
+        </header>
+        {sub && <div className="subtabs-bar">{sub}</div>}
+        <main className="main">
+          {state.storageWarning && (
+            <div className="storage-warning" role="alert">
+              <strong>Data at risk.</strong> {state.storageWarning}
+            </div>
+          )}
+          {page === "you" ? (
+            <ContextView state={state} actions={actions} />
+          ) : page === "inbox" ? (
+            <Inbox actions={actions} onChange={() => setBadgeTick((t) => t + 1)} />
+          ) : page === "email" ? (
+            <EmailView state={state} actions={actions} />
+          ) : section === "home" ? (
+            <Welcome state={state} actions={actions} sendError={sendError?.message ?? null} />
+          ) : section === "tasks" ? (
+            taskTab === "all" ? <Everything state={state} actions={actions} /> : <Today state={state} actions={actions} busy={!!pending} day={taskTab} onDay={setTaskTab} />
+          ) : section === "nikki" ? (
+            <section className="chat-page" aria-label="Conversation with Nikki">
+              <BudgetNotice tick={badgeTick} />
+              {chat}
+            </section>
+          ) : section === "plans" ? (
+            <PlansView state={state} actions={actions} open={planOpen} onOpen={setPlanOpen} />
+          ) : (
+            <MoneyView state={state} actions={actions} tab={moneyTab} />
+          )}
+        </main>
+        {/* Phones: the same sections at the bottom (outside the top bar, whose blur would pin it to the top). */}
+        <div className="tabbar-bottom">
+          <TabBar active={section} onPick={(s) => go(s)} badges={{ home: askCount(state) || undefined }} />
+        </div>
+        {helper && <TaskHelper state={state} actions={actions} taskId={helper.taskId} mode={helper.mode} onClose={() => setHelper(null)} />}
+        {toast && (
+          <div className={`toast ${toast.tone === "error" ? "error" : ""}`} role="status" aria-live="polite">
+            <div>{toast.text}</div>
+            {toast.action && (
+              <button className="btn small ghost" onClick={() => { toast.action!.run(); setToastState(null); }}>
+                {toast.action.label}
+              </button>
+            )}
+            <button className="icon-btn" aria-label="Dismiss" onClick={() => setToastState(null)}>×</button>
+          </div>
+        )}
       </div>
     );
   }
