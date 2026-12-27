@@ -128,6 +128,17 @@ export function chatEvent(text: string): { rule: string; why: string } | null {
 export const weekStart = (d: string) => addDaysIso(d, -((new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7));
 
 /** Shown from Sunday (and until you mark it done): cash change this week, bills in the next 7 days, goals, 3 priorities. */
+/**
+ * A goal with no evidence yet: name its next step in the plan instead of a vague "needs an update" (owner's review,
+ * 27 Dec: "what does this mean?").
+ */
+function goalNextStep(db: DB, goalId: string, name: string): string {
+  const row = db.prepare("SELECT title, planned_date FROM plan_items WHERE status IN ('planned', 'scheduled') AND goal_ids LIKE ? ORDER BY planned_date LIMIT 1").get(`%"${goalId}"%`) as { title: string; planned_date: string | null } | undefined;
+  if (!row) return `${name} (a goal in your plan): no progress recorded yet.`;
+  const when = row.planned_date ? ` (${new Date(`${row.planned_date}T00:00:00Z`).toLocaleString("en-US", { month: "long", day: "numeric", timeZone: "UTC" })})` : "";
+  return `${name} (a goal in your plan): no progress yet. Next step: “${row.title.replace(/\.$/, "")}”${when}. Ticking it in Tasks counts as progress.`;
+}
+
 export function weekReview(db: DB, today: string, goals: GoalStatusView[]): WeekReview | null {
   const meta = getPlanMeta(db);
   if (!meta) return null;
@@ -154,7 +165,7 @@ export function weekReview(db: DB, today: string, goals: GoalStatusView[]): Week
     bills,
     goals: goals.map((g) => ({ name: g.name, status: g.status })),
     vsPlan: vsPlan(db, today, entries),
-    priorities: bad.slice(0, 3).map((g) => (g.line.trim() ? `${g.name}: ${g.line}` : `${g.name}: nothing recorded yet. Tick its steps in Tasks or tell Nikki how it's going.`)),
+    priorities: bad.slice(0, 3).map((g) => (g.line.trim() ? `${g.name}: ${g.line}` : goalNextStep(db, g.id, g.name))),
   };
 }
 
