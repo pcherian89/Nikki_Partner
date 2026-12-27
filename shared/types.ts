@@ -380,6 +380,8 @@ export interface AppState {
   itemAreas: Record<string, string>;
   /** Money and the recovery plan (Home's Money section). */
   money: MoneyState;
+  /** The land sale (personal space only; null elsewhere). */
+  land: LandState | null;
   /** One responsibility (final release): what is attached to a task: your promise, and the email it came from. */
   taskLinks?: Record<string, TaskLinks>;
   /** Today and the next six days, computed once for Today, Tomorrow and Week. */
@@ -733,4 +735,45 @@ export interface MoneyDetail extends MoneyState {
   closedMonths: { month: string; income: number; spend: number; debtPaid: number; closing: number }[];
   planProgress: { total: number; done: number; onList: number; sessions: number; nextUp: { id: string; title: string; date: string | null }[] } | null;
   windowDay: string | null;
+}
+
+// ---------- the land sale (27 Dec) ----------
+export type LandStage = "not_contacted" | "message_sent" | "replied" | "working" | "buyer_enquiry" | "site_visit" | "not_fit";
+export interface LandBroker {
+  id: string;
+  name: string;
+  place: string;
+  phone: string;
+  priority: "A" | "B";
+  stage: LandStage;
+  notFitReason: string;
+  /** The five questions, by index ("0".."4"), each with the broker's answer in a few words. */
+  answers: Record<string, string>;
+  feeTerms: string;
+  priceView: string;
+  notes: string;
+  exclusiveAsked: boolean;
+  messagedOn: string | null;
+  visitOn: string | null;
+}
+export interface LandState {
+  active: boolean;
+  brokers: LandBroker[];
+  /** Targets counted from the broker cards, never typed by hand. */
+  counters: { key: string; label: string; n: number; target: number; by: string }[];
+  /** Worked back from your deadline (empty until you give one). */
+  checkpoints: { label: string; date: string; passed: boolean }[];
+  /** Real decisions only: the deadline question, exclusive rights asked, the review's "widen the search?". */
+  decisions: { key: string; text: string; choices: string[] }[];
+  start: string;
+  review: string;
+  deadline: string | null;
+  priceLow: number | null;
+  priceHigh: number | null;
+  message: string;
+  followup: string;
+  /** Open land sale tasks due today or earlier. */
+  todo: number;
+  /** One line for Home, the morning note and Nikki's summary. */
+  line: string;
 }

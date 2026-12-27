@@ -66,7 +66,7 @@ export function MoneySection({ state, onOpen }: { state: AppState; actions: AppA
         )}
       </div>
 
-      {(goalBits.length > 0 || m.asks.length > 0 || m.review || m.nextPlan) && (
+      {(goalBits.length > 0 || m.review || m.nextPlan) && (
         <p className="money-glance">
           {goalBits.length > 0 && (
             <span>
@@ -75,10 +75,9 @@ export function MoneySection({ state, onOpen }: { state: AppState; actions: AppA
               {goalBits.filter((b) => !b.endsWith("attention")).join(" · ")}
             </span>
           )}
-          {(m.asks.length > 0 || m.review || m.nextPlan) && (
+          {(m.review || m.nextPlan) && (
             <button type="button" className="money-needs" onClick={onOpen}>
               {[
-                m.asks.length ? `${m.asks.length} ${m.asks.length === 1 ? "answer" : "answers"} needed` : "",
                 m.review ? "weekly review" : "",
                 m.nextPlan ? "next 30 days to approve" : "",
               ].filter(Boolean).join(" · ")} →

@@ -1,3 +1,4 @@
+import { openLand } from "./NikkiAsks";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import type { AppActions } from "../App";
@@ -92,6 +93,13 @@ export function AreaView({ id, actions, onBack, onOpenArea }: { id: string; acti
           </span>
         </div>
       </div>
+      {id === "personal" && (
+        <button className="card area-section land-line" onClick={openLand} aria-label="Open Land sale">
+          <span className="section-title">Land sale</span>
+          <span className="muted small">Brokers, targets and the sale deadline.</span>
+          <span className="chip-link">Open →</span>
+        </button>
+      )}
       {failed && <p className="muted">Couldn't load this area. Try again in a moment.</p>}
       {empty && id !== "none" && <p className="muted small area-empty">Nothing open in {d!.name} right now. Tell Nikki anything for it, for example “{d!.name.split(" /")[0]} meeting on Monday at 3:30”, and it will show here.</p>}
       {empty && id === "none" && <section className="card area-section"><p className="muted">Everything has an area. Nice.</p></section>}

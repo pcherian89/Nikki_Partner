@@ -5086,3 +5086,26 @@ button.money-figure:hover { background: rgba(var(--hue), 0.15); }
 .money-cards td:first-child, .money-cards th:first-child { text-align: left; }
 .money-cards { width: 100%; border-collapse: collapse; font-size: 14px; }
 .money-cards tr + tr td { border-top: 1px solid var(--line, rgba(255,255,255,0.08)); }
+
+/* Land sale (27 Dec) */
+.land-line { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; cursor: pointer; flex-wrap: wrap; }
+.land-line .muted { flex: 1; min-width: 180px; }
+.land-counters { list-style: none; padding: 0; margin: 8px 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.land-counters li { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 12px; background: var(--surface-2, rgba(255,255,255,0.04)); }
+.land-counters strong { font-size: 24px; }
+.land-counters strong span { font-size: 14px; color: var(--text-2); font-weight: 500; }
+.land-counters li.met strong { color: var(--good, #7ddc8a); }
+.land-counters li.late strong { color: var(--warn, #f0b35a); }
+.land-brokers { list-style: none; padding: 0; margin: 8px 0; display: flex; flex-direction: column; gap: 10px; }
+.land-broker { padding: 12px; border-radius: 12px; background: var(--surface-2, rgba(255,255,255,0.04)); display: flex; flex-direction: column; gap: 8px; }
+.land-broker.stage-not_fit { opacity: 0.6; }
+.land-details { display: flex; flex-direction: column; gap: 6px; }
+.land-questions { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+.land-questions li { display: flex; flex-direction: column; gap: 2px; }
+.land-notes { white-space: pre-wrap; }
+.land-add { display: flex; flex-direction: column; gap: 6px; }
+.land-msg { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.nikki-asks { display: flex; flex-direction: column; gap: 10px; margin-bottom: 10px; }
+.nikki-ask { display: flex; flex-direction: column; gap: 4px; }
+.dash-tag.k-money { color: rgb(251, 146, 60); }
+.dash-tag.k-land { color: var(--text-2); }

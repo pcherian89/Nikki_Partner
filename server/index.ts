@@ -83,6 +83,7 @@ import { loadInlineScriptHashes, sameOriginOnly, securityHeaders } from "./secur
 import { systemRouter } from "./system/routes.js";
 import { handlingRouter } from "./handlingRoutes.js";
 import { moneyRouter } from "./money/routes.js";
+import { landRouter } from "./landRoutes.js";
 import { bootstrapSystem } from "./system/bootstrap.js";
 import { logActivity } from "./system/activity.js";
 import { startJobRunner, stopJobRunner } from "./system/jobs.js";
@@ -124,6 +125,7 @@ app.use(systemRouter);
 app.use(googleRouter);
 app.use(handlingRouter);
 app.use(moneyRouter);
+app.use(landRouter);
 
 // ---------- helpers ----------
 

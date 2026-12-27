@@ -5,6 +5,7 @@ import { api } from "../api";
 import { dayWord, monthWord, rupees, STATUS_WORD, typedRupees } from "../money";
 import { AskRow } from "./MoneySection";
 import { CardsSheet } from "./FillIn";
+import { openLand } from "./NikkiAsks";
 
 /**
  * The Money page: everything behind Home's Money section. Where your cash stands and why, your goals, upcoming bills and
@@ -121,6 +122,12 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
         )}
         {d.cash?.missing.length ? <p className="muted small">Not included: {d.cash.missing.join(", ")} (no balance yet).</p> : null}
       </section>
+
+      <button className="card area-section land-line" onClick={openLand} aria-label="Open Land sale">
+        <span className="section-title">Land sale</span>
+        <span className="muted small">{state.land?.active && state.land.brokers.length ? state.land.line : "Track brokers and the sale. Sale money never counts as cash until it arrives."}</span>
+        <span className="chip-link">Open →</span>
+      </button>
 
       <section className="card area-section" aria-label="Your cards">
         {head("Your cards", "What you owe on each credit card. Debt, never counted as cash. Pay extra on the highest interest rate first.")}

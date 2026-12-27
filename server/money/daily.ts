@@ -12,6 +12,7 @@ import { getPlanMeta, syncPlanWindow } from "./plan.js";
 import { recordStatuses } from "./health.js";
 import { moneyTidyV2, moneyTidyV3 } from "./rules.js";
 import { moneyState } from "./summary.js";
+import { landState } from "../land.js";
 
 /**
  * Nikki's morning money check (7:30 AM your time, and on the first look at the app each day if the server was asleep):
@@ -104,7 +105,9 @@ export function morningNote(db: DB, today: string, s: MoneyState): string | null
     const first = db.prepare("SELECT title FROM tasks WHERE deleted = 0 AND status = 'open' AND project_id = ? AND planned_date >= ? ORDER BY planned_date LIMIT 1").get(project, today) as { title: string } | undefined;
     lines.push(`• Your plan starts ${day(meta.start)}.${first ? ` First up: ${first.title}.` : ""}`);
   } else lines.push("• No plan tasks today.");
-  const ask = s.asks[0];
+  const land = landState(db, today);
+  if (land.active && land.brokers.length) lines.push(`• Land sale: ${land.line}`);
+  const ask = s.asks[0] ?? land.decisions.find((d) => d.key === "deadline");
   if (ask) lines.push(`• I need from you: ${ask.text}`);
   if (s.review) lines.push(`• Weekly review: ${s.review.priorities[0] ?? "five minutes on cash, this week's bills and your goals."} Open Money to go through it.`);
   lines.push("Tell me what you spend as you go (\"spent 400 on lunch\") and I'll keep your cash up to date.");

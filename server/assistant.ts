@@ -3,6 +3,9 @@ import { listSeries, seriesFromWords, stopSeries, syncMeetingSeries } from "./me
 import { answerAccount, answerProposal, answerUndo, isMoneyMessage, moneyAnswer, type MoneyProposal } from "./money/chat.js";
 import { chatEvent, raiseEvent } from "./money/rules.js";
 import { getPlanMeta } from "./money/plan.js";
+import { brainFacts } from "./brain.js";
+import { landAnswer, landUndo } from "./land.js";
+import type { LandBroker } from "../shared/types.js";
 import { AREAS, areaInWords, isArea, type AreaId } from "../shared/areas.js";
 import { effectiveItemAreas, meetingArea, setItemArea } from "./areas.js";
 
@@ -140,6 +143,8 @@ function modelFacts(db: DB, tz: string, profile: ReturnType<typeof getProfile>, 
   const running = tasks.find((t) => t.timerStartedAt);
   return {
     ...(weekly ? { weekly } : {}),
+    // One brain: money, the recovery plan and its goals, the land sale, promises, email findings, areas (27 Dec).
+    nikki_knows: brainFacts(db, f.today),
     strategy: memoryForModel(listMemory(db, f.today), userText),
     projects: (() => {
       const all = projectViews(db, tasks, f.today);
@@ -600,6 +605,14 @@ async function runTurnInner(input: TurnInput): Promise<{ message: ChatMessage; p
       const s = stopSeries(db, stopM[1], today);
       addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
       const message = addMessage(db, { role: "assistant", text: s ? `Done: “${s.title}” no longer repeats after today. Earlier sessions stay on your schedule.` : listSeries(db).length ? `I couldn't tell which one. Repeating now: ${listSeries(db).filter((x) => !x.until || x.until >= today).map((x) => `“${x.title}”`).join(", ")}.` : "Nothing is set to repeat at the moment.", meta: { kind: input.kind } as ChatMessage["meta"] });
+      return { message, proposal: null };
+    }
+    // The land sale: "Siby replied, wants 2%" updates that broker's card, with Undo. Only names on your broker list.
+    const landMeta = lastNikki?.meta as { landUndo?: { id: string; prev: LandBroker } } | undefined;
+    const land = (landMeta?.landUndo ? landUndo(db, landMeta.landUndo, input.text) : null) ?? (ws === "personal" ? landAnswer(db, input.text, today) : null);
+    if (land) {
+      addMessage(db, { role: "user", text: input.text, meta: { kind: input.kind } });
+      const message = addMessage(db, { role: "assistant", text: land.text, meta: { kind: input.kind, understood: "land", ...land.meta } as ChatMessage["meta"] });
       return { message, proposal: null };
     }
     // Money: a balance, something spent or received, "can I afford…?". Code reads it. Plain spends are saved with Undo.

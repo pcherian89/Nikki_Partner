@@ -11,6 +11,8 @@ import { useMoveTask } from "./Today";
 import { AREA_EVENT, AreaView } from "./AreaView";
 import { MoneySection } from "./MoneySection";
 import { MoneyView } from "./MoneyView";
+import { LandView } from "./LandView";
+import { LAND_EVENT, LandLine, NikkiAsks, askCount } from "./NikkiAsks";
 
 /**
  * Home: how the day looks, what needs you, what's next and what Nikki did, in a few seconds.
@@ -106,14 +108,26 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
       return false;
     }
   });
+  const [landOpen, setLandOpen] = useState(false);
   // The Home tab (or Nikki's name) takes you from an area page back to Home.
   useEffect(() => {
     const back = () => {
       setAreaView(null);
       setMoneyOpen(false);
+      setLandOpen(false);
+    };
+    // The land sale page opens from Home, the Money page and the Personal area.
+    const land = () => {
+      setAreaView(null);
+      setMoneyOpen(false);
+      setLandOpen(true);
     };
     window.addEventListener("nikki:home-tab", back);
-    return () => window.removeEventListener("nikki:home-tab", back);
+    window.addEventListener(LAND_EVENT, land);
+    return () => {
+      window.removeEventListener("nikki:home-tab", back);
+      window.removeEventListener(LAND_EVENT, land);
+    };
   }, []);
   const [pickArea, setPickArea] = useState<Item | null>(null);
   const [more, setMore] = useState<Item | null>(null);
@@ -348,6 +362,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
   // The simpler Home (preview): a briefing, one list of what genuinely needs you, and what Nikki did.
   function simpleHome() {
     const focus = d?.focus ?? [];
+    const answers = askCount(state);
     const shown = showAllAttention ? focus : focus.slice(0, 5);
     return (
       <div className="dash simple">
@@ -380,14 +395,17 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
         )}
 
         <MoneySection state={state} actions={actions} onOpen={() => setMoneyOpen(true)} />
+        <LandLine state={state} onOpen={() => setLandOpen(true)} />
 
         <section className="dash-card focus" aria-label="Needs your decision">
           <div className="dash-card-head">
             <span>
               <h2 className="dash-title">Needs your decision</h2>
-              <p className="dash-sub">{!d ? "Checking…" : focus.length ? "New things that aren't decided yet, most important first. Make it a task, handle it, or let it go. Once decided, it moves to Today." : "Nothing is waiting for a decision. Nikki will put anything new and important here."}</p>
+              <p className="dash-sub">{!d ? "Checking…" : focus.length || answers ? "New things that aren't decided yet, most important first. Make it a task, handle it, or let it go. Once decided, it moves to Today." : "Nothing is waiting for a decision. Nikki will put anything new and important here."}</p>
             </span>
           </div>
+          {/* One place to answer Nikki: money questions and land sale decisions sit here too (27 Dec). */}
+          <NikkiAsks state={state} actions={actions} />
           {d && focus.length > 0 && (
             <ul className="dash-list">
               {shown.map((it) => (
@@ -418,6 +436,7 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
     );
   }
 
+  if (landOpen) return <LandView state={state} actions={actions} onBack={() => setLandOpen(false)} />;
   if (moneyOpen) return <MoneyView state={state} actions={actions} />;
   if (areaView) return <AreaView id={areaView} actions={actions} onBack={() => { setAreaView(null); void load(); }} />;
   if (SIMPLE) return simpleHome();
