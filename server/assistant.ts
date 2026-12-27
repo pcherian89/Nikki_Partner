@@ -446,7 +446,7 @@ export function isBusy(ws: Workspace) {
 /**
  * Each chat turn, plus one money step afterwards: when you mention something the recovery plan has a rule for (an
  * interview, a job offer, a coaching client, a property offer, the move's costs), Nikki proposes the plan's next
- * steps on the Money page and says so in one line. Nothing becomes a task until you accept it.
+ * steps as tasks (since 21 Dec, no accept step) and says so in one line.
  */
 export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage; proposal: Proposal | null }> {
   const r = await runTurnInner(input);
@@ -457,7 +457,7 @@ export async function runTurn(input: TurnInput): Promise<{ message: ChatMessage;
     const today = localNow(input.timezone).date;
     const n = raiseEvent(input.db, ev.rule, `${today}:${input.text.toLowerCase().replace(/\W+/g, " ").trim().slice(0, 40)}`, today, ev.why);
     if (!n) return r;
-    const text = `${r.message.text}\n\nThis touches your recovery plan, so I've suggested ${n === 1 ? "a next step" : `${n} next steps`} on the Money page for you to accept or skip.`;
+    const text = `${r.message.text}\n\nThis touches your recovery plan, so I've added ${n === 1 ? "a next step" : `${n} next steps`} to your tasks. Remove any you don't want.`;
     input.db.prepare("UPDATE messages SET text = ? WHERE id = ?").run(text, r.message.id);
     return { ...r, message: { ...r.message, text } };
   } catch {

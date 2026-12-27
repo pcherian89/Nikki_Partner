@@ -215,7 +215,7 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
 
       {d.goals.length > 0 && (
         <section className="card area-section" aria-label="Goals">
-          {head("Goals", "Judged on evidence, never on tasks ticked. A goal shows its worst part, so a risk is never averaged away. Tap one to update it.")}
+          {head("Recovery plan goals", "Judged on evidence (what you fill in or tell Nikki), not on tasks ticked. A goal shows its worst part, so a risk is never averaged away. Tap one to update it.")}
           <ul className="dash-list">
             {d.goals.map((g) => (
               <li key={g.id} className={`goal-item s-${g.status}`}>
@@ -288,7 +288,7 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
 
       {d.planProgress && (
         <section className="card area-section" aria-label="The plan">
-          {head("The plan", "Each step joins your task list 14 days ahead, in its area. Finish, move or remove it there as usual.")}
+          {head("Recovery plan steps", "Each step joins your task list 14 days ahead, in its area. Finish, move or remove it there as usual.")}
           <p className="small">{d.planProgress.done} of {d.planProgress.total} steps done · {d.planProgress.onList} on your task list · {d.planProgress.sessions} coaching sessions (provisional)</p>
           {d.planProgress.nextUp.length > 0 && (
             <ul className="dash-list">

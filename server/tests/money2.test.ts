@@ -435,6 +435,12 @@ test("a bill due within two days becomes a 'Pay …' task with a reminder; ticki
   const s = moneyState(db(), "2026-12-22");
   assert.equal(s.cash.amount, P(16000), "ticked: the bill is paid and cash goes down");
   assert.equal(db().prepare("SELECT status FROM fin_due WHERE template_id IS NOT NULL AND title = 'IndusInd card minimum' AND month = '2026-12'").get().status, "paid");
+  // Unticked by mistake: the bill is due again and cash goes back up (27 Dec: before, Nikki ticked it again).
+  db().prepare("UPDATE tasks SET status = 'open' WHERE id = ?").run(tasks[0].id);
+  const back = moneyState(db(), "2026-12-22");
+  assert.equal(back.cash.amount, P(20000));
+  assert.equal(db().prepare("SELECT status FROM tasks WHERE id = ?").get(tasks[0].id).status, "open", "the task stays reopened");
+  assert.equal(db().prepare("SELECT status FROM fin_due WHERE template_id IS NOT NULL AND title = 'IndusInd card minimum' AND month = '2026-12'").get().status, "open");
   process.env.NIKKI_FAKE_NOW = was;
 });
 
@@ -506,4 +512,62 @@ test("messages about something to do are never saved as money (27 Dec review)", 
   const { isMoneyMessage } = (await import("../money/chat.js")) as any;
   for (const t of ["Follow up with Ravi who paid me 20000", "Call the bank about the 50k loan balance", "Pay SBI card 5000 on the 10th", "I need to pay rent 15000", "Remind me the salary of 85000 is due"]) assert.equal(isMoneyMessage(t), false, t);
   for (const t of ["received 2769", "spent 700 on beers and 890 on netlify", "paid 5000 to SBI card", "transferred 10k from HDFC to SBI", "my balance is 80k"]) assert.equal(isMoneyMessage(t), true, t);
+});
+
+test("one brain: a plan step follows its task straight away (done, moved, deleted), not once a day", () => {
+  load("2026-12-28");
+  syncPlanWindow(db(), "2027-01-01", true);
+  const row = db().prepare("SELECT p.id, p.task_id FROM plan_items p WHERE p.day = 3 AND p.item_class = 'seeded'").get() as any;
+  db().prepare("UPDATE tasks SET planned_date = '2027-01-09' WHERE id = ?").run(row.task_id);
+  syncPlanWindow(db(), "2027-01-01"); // same day: the window isn't redone, but the step still follows its task
+  assert.equal((db().prepare("SELECT planned_date FROM plan_items WHERE id = ?").get(row.id) as any).planned_date, "2027-01-09");
+  db().prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(row.task_id);
+  syncPlanWindow(db(), "2027-01-01");
+  assert.equal((db().prepare("SELECT status FROM plan_items WHERE id = ?").get(row.id) as any).status, "done");
+  db().prepare("UPDATE tasks SET status = 'open' WHERE id = ?").run(row.task_id);
+  syncPlanWindow(db(), "2027-01-01");
+  assert.equal((db().prepare("SELECT status FROM plan_items WHERE id = ?").get(row.id) as any).status, "scheduled", "reopened on the list, reopened on the plan");
+});
+
+test("one brain, a real conversation: topic switches and a correction each land in the right place, and the planner sees it all", async () => {
+  const { runTurn } = (await import("../assistant.js")) as any;
+  const { setProvider } = (await import("../provider/index.js")) as any;
+  const land = (await import("../land.js")) as any;
+  const was = process.env.NIKKI_FAKE_NOW;
+  process.env.NIKKI_FAKE_NOW = "2026-12-29T04:30:00Z";
+  load("2026-12-28");
+  dbMod.setSetting(db(), "land_sale", "");
+  dbMod.setSetting(db(), "land_tasks", "");
+  land.addBrokers(db(), "Alpha Realty, Town One, A\nBeta Lands, Town Two, A"); // invented
+  const seen: string[] = [];
+  const blank = { questions: [], quick_replies: [], captured_items: [], task_updates: [], actions: [], meetings: [], context_updates: [], plan: null };
+  setProvider({ name: "fake", model: "fake", generate: async (req: any) => { seen.push(req.messages.at(-1).content); return { model: "fake", text: JSON.stringify({ ...blank, message: "Noted." }) }; } });
+  const say = (text: string) => runTurn({ ws: "personal", db: db(), text, kind: "chat", timezone: "Asia/Kolkata" });
+  try {
+    // 1. A spend: saved by code, no AI.
+    let r = await say("spent 400 on lunch");
+    assert.match(r.message.text, /400/);
+    assert.equal(seen.length, 0, "spends never reach the AI");
+    // 2. Switch to the land sale: the broker's stage moves.
+    r = await say("Beta replied, wants 2% fee");
+    assert.match(r.message.text, /Beta Lands: stage → Replied/);
+    // 3. A correction straight after: undone.
+    r = await say("Undo");
+    assert.equal(land.listBrokers(db()).find((b: any) => b.name === "Beta Lands").stage !== "replied", true, "undo puts the stage back");
+    // 4. Something to do that mentions money and a card: a task for the planner, never a payment.
+    const entries = () => (db().prepare("SELECT COUNT(*) AS n FROM fin_entries").get() as any).n;
+    const before = entries();
+    assert.ok(before >= 1, "the lunch spend was saved");
+    r = await say("Follow up with Axis bank about the 3000 card fee");
+    assert.equal(entries(), before, "not saved as money");
+    assert.equal(seen.length, 1, "went to the planner");
+    // The planner saw the one shared summary: money, the recovery plan and the land sale together.
+    assert.match(seen[0], /nikki_knows/);
+    assert.match(seen[0], /recovery_plan/);
+    assert.match(seen[0], /land_sale/);
+    assert.match(seen[0], /Beta Lands/);
+  } finally {
+    setProvider(null);
+    process.env.NIKKI_FAKE_NOW = was;
+  }
 });
