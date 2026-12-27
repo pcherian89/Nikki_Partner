@@ -5072,3 +5072,17 @@ button.money-figure:hover { background: rgba(var(--hue), 0.15); }
 .money-table td.good { color: var(--accent-ink); }
 .money-table td.bad { color: var(--danger); }
 @media (max-width: 640px) { .money-table { font-size: 12px; } .money-table th, .money-table td { padding: 4px 3px; } }
+
+/* Fill in: answers right on a task (card register, today's balance, the bank's reply). */
+.fill-in { display: flex; flex-direction: column; gap: 10px; }
+.fill-in-card { display: grid; grid-template-columns: 1.2fr 1fr 0.7fr 1fr 0.7fr; gap: 6px; border: 0; padding: 0; margin: 0; }
+.fill-in-card .input { min-width: 0; }
+.fill-in-done { color: var(--text-2); }
+@media (max-width: 560px) {
+  .fill-in-card { grid-template-columns: 1fr 1fr; padding-bottom: 8px; border-bottom: 1px solid var(--line, rgba(255,255,255,0.08)); }
+  .fill-in-card .input:first-child { grid-column: 1 / -1; }
+}
+.money-cards td, .money-cards th { padding: 6px 8px; text-align: right; }
+.money-cards td:first-child, .money-cards th:first-child { text-align: left; }
+.money-cards { width: 100%; border-collapse: collapse; font-size: 14px; }
+.money-cards tr + tr td { border-top: 1px solid var(--line, rgba(255,255,255,0.08)); }

@@ -437,3 +437,67 @@ test("a bill due within two days becomes a 'Pay …' task with a reminder; ticki
   assert.equal(db().prepare("SELECT status FROM fin_due WHERE template_id IS NOT NULL AND title = 'IndusInd card minimum' AND month = '2026-12'").get().status, "paid");
   process.env.NIKKI_FAKE_NOW = was;
 });
+
+test("an old balance is never turned into a shortfall or a limit: Nikki asks for today's balance (27 Dec report)", async () => {
+  const { moneyAnswer } = (await import("../money/chat.js")) as any;
+  load("2026-12-28");
+  salaryOn(25);
+  // Balance 9 days old; only a few spends were told since, which made an old balance minus spends look like a shortfall.
+  ledger.addSnapshot(db(), { scope: "total", accountId: null, amount: P(6000), asOfDate: "2026-12-27" });
+  ledger.addEntry(db(), { date: "2027-01-02", kind: "expense", category: "food", amount: P(2000), accountId: null, toAccountId: null, inSnapshot: false, note: "" });
+  const r = await moneyAnswer(db(), "received 2500", "2027-01-05");
+  assert.doesNotMatch(r.text, /short/i, "no shortfall from an old balance");
+  assert.doesNotMatch(r.text, /Spending limit/);
+  assert.match(r.text, /I don't know what you have today\. Tell me today's balance/);
+  assert.match(r.text, /your plan allows about ₹500 a day/);
+  assert.match(r.text, /If the bank doesn't pause the education loan EMI, ₹[\d,]+ is due/);
+  const s = moneyState(db(), "2027-01-05");
+  assert.equal(s.safe.trusted, false);
+  assert.ok(s.asks.some((a: any) => a.kind === "balance"), "Nikki asks for today's balance");
+  // A balance from 2 days ago is still trusted.
+  ledger.addSnapshot(db(), { scope: "total", accountId: null, amount: P(30000), asOfDate: "2027-01-03" });
+  assert.equal(moneyState(db(), "2027-01-05").safe.trusted, true);
+});
+
+test("card register from chat: every card's balance, APR, minimum and day saved as debt, never cash (27 Dec report)", async () => {
+  const chat = (await import("../money/chat.js")) as any;
+  load("2026-12-28");
+  // Before the fix this was read as a ₹45,000 bank balance and the other cards were dropped.
+  const r = await chat.moneyAnswer(db(), "SBI card balance 45000 at 42%, minimum 2,250 due 10th; Axis 30,000 at 36% due 7th; IndusInd owes 20k, 40% APR", "2027-01-02");
+  assert.equal(r.meta.moneyProposal.type, "card_register");
+  assert.match(r.text, /what you owe, not cash/);
+  const done = chat.answerProposal(db(), r.meta.moneyProposal, "Yes, save them", "2027-01-02");
+  assert.match(done.text, /You owe ₹95,000 on your cards in all/);
+  assert.match(done.text, /SBI charges the most interest \(42%\)/);
+  assert.match(done.text, /ticked the card register step/);
+  const s = moneyState(db(), "2027-01-02");
+  assert.equal(s.cash, null, "card debt is never cash");
+  assert.equal(s.cardDebt, P(95000));
+  assert.deepEqual(s.cards.map((c: any) => [c.name, c.apr]), [["SBI", 42], ["IndusInd", 40], ["Axis", 36]], "highest APR first");
+  const debt = s.goals.find((g: any) => g.id === "TST-DEBT");
+  assert.equal(debt.milestones.find((m: any) => m.id === "D-2").verified, true);
+  // A payment to a card lowers what's owed on it.
+  const acc = ledger.findAccount(db(), "SBI card");
+  ledger.addEntry(db(), { date: "2027-01-03", kind: "debt_payment", category: "card", amount: P(5000), accountId: null, toAccountId: acc.id, inSnapshot: false, note: "" });
+  assert.equal(moneyState(db(), "2027-01-03").cards.find((c: any) => c.name === "SBI").owed, P(40000));
+});
+
+test("a plan task that asks for card details gets a Fill in form; saving it updates money, the goal step and the task", async () => {
+  const { fillInKind, completeFillIn } = (await import("../money/fillin.js")) as any;
+  assert.equal(fillInKind("List all card balances, APRs and due dates; collect property ownership and loan/security papers"), "cards");
+  assert.equal(fillInKind("Verify written moratorium terms and exact next EMI date"), "bank");
+  assert.equal(fillInKind("Call the gym about classes"), null);
+  load("2026-12-28");
+  syncPlanWindow(db(), "2027-01-01", true);
+  const s = moneyState(db(), "2027-01-01");
+  const fill = s.fillIns.find((f: any) => f.kind === "cards");
+  assert.ok(fill, "the card statements task offers Fill in");
+  ledger.setCardRegister(db(), [{ name: "SBI", owed: P(45000), apr: 42, minimum: P(2250), dueDay: 10 }], "2027-01-01");
+  const r = completeFillIn(db(), fill.taskId, "cards", true, "2027-01-01");
+  assert.equal(r.taskDone, true);
+  assert.equal(r.milestone, "D-2");
+  assert.equal((db().prepare("SELECT status FROM tasks WHERE id = ?").get(fill.taskId) as any).status, "done");
+  assert.ok(!moneyState(db(), "2027-01-01").fillIns.some((f: any) => f.taskId === fill.taskId), "a done task no longer asks");
+  // The card's minimum and day became its monthly bill.
+  assert.ok(ledger.listTemplates(db()).some((t: any) => t.title === "SBI card minimum" && t.dayOfMonth === 10));
+});

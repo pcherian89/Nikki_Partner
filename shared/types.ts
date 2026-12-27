@@ -670,6 +670,16 @@ export interface NextPlanDraft {
   made: string;
   items: { date: string; title: string; area: string; goalId: string | null; session: boolean }[];
 }
+export type FillInKind = "cards" | "balance" | "bank";
+export interface MoneyCard {
+  id: string;
+  name: string;
+  owed: number | null;
+  owedAsOf: string | null;
+  apr: number | null;
+  minimum: number | null;
+  dueDay: number | null;
+}
 export interface MoneyState {
   active: boolean;
   plan: { name: string; start: string; end: string } | null;
@@ -680,13 +690,23 @@ export interface MoneyState {
     shortfall: number;
     horizonEnd: string;
     horizonReason: "next income" | "30 days";
-    ifEmiDue: { spendable: number; shortfall: number; emi: number } | null;
+    ifEmiDue: { spendable: number; shortfall: number; emi: number; date: string | null } | null;
+    /** False when the balance is more than 3 days old: show the facts and ask for today's balance, never a shortfall or limit. */
+    trusted: boolean;
+    /** The plan's everyday allowance per day, a guide while the balance can't be trusted. */
+    planPerDay: number;
     lines: { label: string; amount: number; date: string | null }[];
     /** Living budget from the last balance to horizonEnd: spent so far, left, per day, and how far over. */
     living: { since: string; budget: number; spent: number; left: number; perDay: number; over: number } | null;
     /** Spending limit until horizonEnd: the plan's everyday allowance, or less when cash can't cover it (tight). */
     limit: { total: number; perDay: number; days: number; planPerDay: number; tight: boolean } | null;
   } | null;
+  /** Credit cards you told Nikki about (debt, never cash): owed now, APR, monthly minimum, due day. Highest APR first. */
+  cards: MoneyCard[];
+  /** Total owed on cards whose balance you gave (null when none given). */
+  cardDebt: number | null;
+  /** Open tasks that take an answer right on the task (a small form), e.g. the card register. */
+  fillIns: { taskId: string; kind: FillInKind }[];
   /** This month's spending by category (expenses you told Nikki about), largest first. */
   spendByCategory: { category: string; amount: number }[];
   nextBills: { title: string; amount: number; date: string | null; conditional: boolean }[];

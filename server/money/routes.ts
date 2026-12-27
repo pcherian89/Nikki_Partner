@@ -5,7 +5,8 @@ import { UserFacingError } from "../errors.js";
 import { localNow } from "../time.js";
 import { resolveTimezone } from "../planOps.js";
 import { logActivity } from "../system/activity.js";
-import { markBillPaid, setReserveAside, addEntry, addSnapshot, correctSnapshot, ensureAccount, findAccount, getMoratorium, removeSnapshot, setMoratorium, undoEntry, updateTemplate } from "./ledger.js";
+import { completeFillIn } from "./fillin.js";
+import { setCardRegister, markBillPaid, setReserveAside, addEntry, addSnapshot, correctSnapshot, ensureAccount, findAccount, getMoratorium, removeSnapshot, setMoratorium, undoEntry, updateTemplate } from "./ledger.js";
 import { getPlanMeta, loadPlan, parseSeed, summarise } from "./plan.js";
 import { moneyDetail } from "./summary.js";
 import { setMilestone } from "./health.js";
@@ -54,6 +55,32 @@ moneyRouter.post(
     const to = b.toAccount ? (findAccount(d, b.toAccount) ?? ensureAccount(d, b.toAccount, b.kind === "debt_payment" ? "card" : "bank")) : null;
     addEntry(d, { date, kind: b.kind, category: b.category, amount: b.amount, accountId: acc?.id ?? null, toAccountId: to?.id ?? null, inSnapshot: b.inSnapshot, note: b.note });
     res.json({ money: detail() });
+  }),
+);
+
+const Percent = z.number().min(0).max(100);
+const Card = z.object({ name: Name, owed: Rupees.nullable().optional(), apr: Percent.nullable().optional(), minimum: Rupees.nullable().optional(), dueDay: z.number().int().min(1).max(31).nullable().optional() });
+
+/** The card register: every card's balance, APR, minimum and due day in one save, from a task's Fill in form or Money. */
+moneyRouter.post(
+  "/api/money/cards",
+  h((req, res) => {
+    const b = parse(z.object({ cards: z.array(Card).min(1).max(12), taskId: z.string().max(80).nullable().optional(), markDone: z.boolean().default(false) }), req.body);
+    const d = db();
+    if (b.cards.some((c) => /\d{6,}/.test(c.name))) throw new UserFacingError("Please use a short name for each card, like “SBI”, never the card number.", 400, "money_number");
+    setCardRegister(d, b.cards.map((c) => ({ name: c.name, owed: c.owed ?? null, apr: c.apr ?? null, minimum: c.minimum ?? null, dueDay: c.dueDay ?? null })), today());
+    const done = completeFillIn(d, b.taskId ?? null, "cards", b.markDone, today());
+    res.json({ money: detail(), ...done });
+  }),
+);
+
+/** After a Fill in form that saved through another route (today's balance, the bank's reply): tick the task if asked. */
+moneyRouter.post(
+  "/api/money/fill-in/done",
+  h((req, res) => {
+    const b = parse(z.object({ taskId: z.string().max(80), kind: z.enum(["balance", "bank"]), markDone: z.boolean().default(true) }), req.body);
+    const done = completeFillIn(db(), b.taskId, b.kind, b.markDone, today());
+    res.json({ money: detail(), ...done });
   }),
 );
 

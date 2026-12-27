@@ -392,3 +392,67 @@ function reconcileCombined(db: DB, combinedId: string, today: string) {
   // If that card's day has passed this month, the combined amount is next month's: this month's row goes.
   db.prepare("UPDATE fin_due SET status = 'removed', updated_at = ? WHERE template_id = ? AND month = ? AND status = 'open' AND due_date < ?").run(clockIso(), combinedId, month, today);
 }
+
+// ---------- card register (27 Dec, Pothen: "I should be able to write in all the balances for all 3 cards") ----------
+
+export interface CardInput {
+  /** The card's short name, like "SBI" (never a number). Stored as "<name> card". */
+  name: string;
+  /** What you owe on it now, in paise (null = not given). Debt, never cash. */
+  owed: number | null;
+  /** Interest rate a year, in percent (null = not given). */
+  apr: number | null;
+  /** Monthly minimum payment in paise (null = not given). */
+  minimum: number | null;
+  /** Day of the month the payment is due (null = not given). */
+  dueDay: number | null;
+}
+
+export interface CardView {
+  id: string;
+  name: string;
+  owed: number | null;
+  owedAsOf: string | null;
+  apr: number | null;
+  minimum: number | null;
+  dueDay: number | null;
+}
+
+const cardAlias = (name: string) => `${name.trim().replace(/\s+card$/i, "")} card`;
+
+/**
+ * Saves each card's balance, APR, minimum and due day in one go: the balance as a dated snapshot on the card account
+ * (never counted as cash), the APR on the card's terms, and the minimum and day as the card's monthly bill.
+ */
+export function setCardRegister(db: DB, cards: CardInput[], today: string): CardView[] {
+  db.transaction(() => {
+    for (const c of cards) {
+      const acc = ensureAccount(db, cardAlias(c.name), "card");
+      if (acc.kind !== "card") db.prepare("UPDATE fin_accounts SET kind = 'card', updated_at = ? WHERE id = ?").run(clockIso(), acc.id);
+      const row = db.prepare("SELECT terms FROM fin_accounts WHERE id = ?").get(acc.id) as { terms: string };
+      const terms = { ...JSON.parse(row.terms || "{}") } as Record<string, unknown>;
+      if (c.apr !== null) terms.apr = c.apr;
+      if (c.minimum !== null) terms.minimum = c.minimum;
+      if (c.dueDay !== null) terms.dueDay = c.dueDay;
+      db.prepare("UPDATE fin_accounts SET terms = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(terms), clockIso(), acc.id);
+      if (c.owed !== null) addSnapshot(db, { scope: "account", accountId: acc.id, amount: c.owed, asOfDate: today, source: "card_register" });
+      if (c.dueDay) setCardBill(db, c.name.trim().replace(/\s+card$/i, ""), c.minimum, c.dueDay, today);
+    }
+  })();
+  logActivity(db, "user", "money.card_register", null, { cards: cards.length });
+  return listCards(db);
+}
+
+/** Every card you told Nikki about: what you owe now (the last balance less payments to it since), APR, minimum, day. */
+export function listCards(db: DB): CardView[] {
+  const snaps = listSnapshots(db);
+  const entries = listEntries(db);
+  return listAccounts(db)
+    .filter((a) => a.kind === "card")
+    .map((a) => {
+      const snap = [...snaps].reverse().find((s) => s.scope === "account" && s.accountId === a.id);
+      const paid = snap ? entries.filter((e) => e.toAccountId === a.id && (e.kind === "debt_payment" || e.kind === "transfer") && e.date >= snap.asOfDate && !(e.date === snap.asOfDate && e.inSnapshot)).reduce((s, e) => s + e.amount, 0) : 0;
+      const t = a.terms as { apr?: number; minimum?: number; dueDay?: number };
+      return { id: a.id, name: a.alias.replace(/\s+card$/i, ""), owed: snap ? Math.max(0, snap.amount - paid) : null, owedAsOf: snap?.asOfDate ?? null, apr: typeof t.apr === "number" ? t.apr : null, minimum: typeof t.minimum === "number" ? t.minimum : null, dueDay: typeof t.dueDay === "number" ? t.dueDay : null };
+    });
+}
