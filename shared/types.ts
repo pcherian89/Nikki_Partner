@@ -711,9 +711,16 @@ export interface MonthAdvice {
   soFar: boolean;
   income: number;
   incomeBasis: string;
+  /** Bills that are certainly due that month (the EMI that depends on the bank is in emiIfDue, not here). */
   bills: number;
+  billList: { title: string; amount: number; date: string | null }[];
+  /** The education loan EMI if the bank doesn't pause it; after = what's left of the month once it is paid. */
+  emiIfDue: { amount: number; after: number } | null;
   lastMonthSpend: number;
   budget: number;
+  budgetBasis: string;
+  fromPlan: boolean;
+  planClosing: number | null;
   reserve: number;
   extra: number;
   extraTo: string | null;
@@ -727,7 +734,7 @@ export interface MoneyState {
   plan: { name: string; start: string; end: string } | null;
   /** All amounts are whole paise. null cash = no balance reported yet (unknown, not zero). */
   /** amount = the balance you gave (balance) plus money in (afterIn) less money out (afterOut) you told Nikki since. */
-  cash: { amount: number; asOfDate: string; stale: boolean; ageDays: number; missing: string[]; balance?: number; afterIn?: number; afterOut?: number } | null;
+  cash: { amount: number; asOfDate: string; stale: boolean; ageDays: number; missing: string[]; balance?: number; afterIn?: number; afterOut?: number; gap?: { since: string; sinceAmount: number; expected: number; gap: number } | null } | null;
   safe: {
     spendable: number;
     shortfall: number;
@@ -753,7 +760,7 @@ export interface MoneyState {
   /** This month's spending by category (expenses you told Nikki about), largest first. */
   spendByCategory: { category: string; amount: number }[];
   nextBills: { title: string; amount: number; date: string | null; conditional: boolean }[];
-  month: { month: string; income: number; spend: number; debtPaid: number; targetIncome: number | null; targetSpend: number | null; targetClosing: number | null } | null;
+  month: { month: string; income: number; spend: number; debtPaid: number; /** Balance changes you didn't tell Nikki about this month (+ more in / − more out). */ untold?: number; targetIncome: number | null; targetSpend: number | null; targetClosing: number | null } | null;
   goals: GoalStatusView[];
   asks: MoneyAsk[];
   moratorium: "approved" | "pending" | "denied" | "unknown";

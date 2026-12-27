@@ -61,7 +61,7 @@ export function MoneySection({ state, onOpen }: { state: AppState; actions: AppA
             <strong>
               <span className="money-in">{rupees(m.month.income)} in</span> · <span className="money-out">{rupees(m.month.spend)} out</span>
             </strong>
-            <span className="money-note">{m.month.targetIncome !== null ? `plan: ${rupees(m.month.targetIncome)} in` : "money in and out you told Nikki about, not your bank"}</span>
+            <span className="money-note">{m.month.untold ? `your bank balance also went ${m.month.untold > 0 ? "up" : "down"} ${rupees(Math.abs(m.month.untold))} more than this` : m.month.targetIncome !== null ? `plan: ${rupees(m.month.targetIncome)} in` : "money in and out you told Nikki about, not your bank"}</span>
           </button>
         )}
       </div>

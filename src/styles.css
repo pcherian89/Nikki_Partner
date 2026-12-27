@@ -5139,7 +5139,7 @@ button.money-figure:hover { background: rgba(var(--hue), 0.15); }
 
 /* Money's sub-tabs show one group of sections each. */
 .money-tab section.area-section, .money-tab .land-line { display: none; }
-.money-tab-overview section[aria-label="This month's money plan"], .money-tab-overview section[aria-label="Nikki needs from you"], .money-tab-overview section[aria-label="Where you stand"], .money-tab-overview section[aria-label="Everyday spending"], .money-tab-overview section[aria-label="Weekly review"], .money-tab-overview section[aria-label="Add"],
+.money-tab-overview section[aria-label="The month ahead"], .money-tab-overview section[aria-label="Nikki needs from you"], .money-tab-overview section[aria-label="Where you stand"], .money-tab-overview section[aria-label="Everyday spending"], .money-tab-overview section[aria-label="Weekly review"], .money-tab-overview section[aria-label="Add"],
 .money-tab-bills section[aria-label="Bills and income"], .money-tab-bills section[aria-label="Your cards"], .money-tab-bills section[aria-label="Accounts"],
 .money-tab-records section[aria-label="Entries"], .money-tab-records section[aria-label="Add"],
 .money-tab-plan section[aria-label="Goals"], .money-tab-plan section[aria-label="Something changed"], .money-tab-plan section[aria-label="The plan"], .money-tab-plan section[aria-label="Next 30 days"], .money-tab-plan section[aria-label="Plan file"] { display: block; }

@@ -28,23 +28,58 @@ const nextMonthOf = (m: string) => {
   return mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, "0")}`;
 };
 
+/** The loaded plan's month (living allowance and the cash it aims to end with), when the plan covers that month. */
+function planMonth(db: DB, month: string): { living: number; closing: number | null } | null {
+  const row = db.prepare("SELECT data FROM fin_forecasts WHERE kind = 'baseline' ORDER BY created_at LIMIT 1").get() as { data: string } | undefined;
+  if (!row) return null;
+  const m = (JSON.parse(row.data) as { months: Record<string, number | string>[] }).months.find((x) => x.month === month);
+  if (!m) return null;
+  const p = (k: string) => (m[k] === undefined || m[k] === null ? null : Math.round(Number(m[k]) * 100));
+  return { living: p("living_inr") ?? 0, closing: p("target_closing_cash_inr") };
+}
+
+/**
+ * 27 Dec review (owner: "what is this January plan"): the month plan must agree with the rest of Money.
+ * - The EMI that only falls due if the bank doesn't pause it is shown on its own, exactly as "Where you stand" does,
+ *   never mixed into the bills (it was added to them, which cut everyday spending to ₹0).
+ * - With a plan loaded, everyday spending is the plan's allowance, not what you happened to tell Nikki last month
+ *   (that is only part of what you spent). Without a plan: your everyday budget, or last month's spending.
+ * - The bills are listed one by one so every total can be checked.
+ */
 export function monthAdvice(db: DB, today: string): MonthAdvice | null {
   const ahead = Number(today.slice(8, 10)) >= ADVISE_NEXT_FROM_DAY;
   const month = ahead ? nextMonthOf(today.slice(0, 7)) : today.slice(0, 7);
   const last = prevMonth(month);
   const entries = listEntries(db);
   const lastAct = monthActuals(entries, last);
-  if (lastAct.spend <= 0 && lastAct.income <= 0) return null; // nothing to learn from yet
+  const plan = planMonth(db, month);
+  if (!plan && lastAct.spend <= 0 && lastAct.income <= 0) return null; // nothing to learn from yet
   const moratorium = getMoratorium(db);
   const occ = listOccurrences(db).filter((d) => d.month === month && d.status !== "removed");
   const expectedIn = occ.filter((d) => d.direction === "in").reduce((a, d) => a + (d.amount ?? 0), 0);
   const income = expectedIn > 0 ? expectedIn : lastAct.income;
   const incomeBasis = expectedIn > 0 ? `expected in ${monthName(month)}` : lastAct.income > 0 ? `what came in during ${monthName(last)}${ahead ? " so far" : ""}` : "not known";
-  const bills = occ
-    .filter((d) => d.direction === "out" && !(d.condition === "moratorium" && moratorium.status === "approved"))
-    .reduce((a, d) => a + (d.amount ?? 0), 0);
+  const outs = occ.filter((d) => d.direction === "out" && !(d.condition === "moratorium" && moratorium.status === "approved"));
+  // Only if the bank says no (or hasn't answered): the paused EMI. A refusal makes it an ordinary bill.
+  const ifRefused = moratorium.status === "denied" ? [] : outs.filter((d) => d.condition === "moratorium");
+  const regular = outs.filter((d) => !ifRefused.includes(d));
+  const billList = regular.map((d) => ({ title: d.title, amount: d.amount ?? 0, date: d.dueDate })).filter((b) => b.amount > 0).sort((a, b) => b.amount - a.amount);
+  const bills = billList.reduce((a, b) => a + b.amount, 0);
+  const emi = ifRefused.reduce((a, d) => a + (d.amount ?? 0), 0);
   const left = income - bills;
-  let budget = round500(lastAct.spend) || getLivingMonthly(db);
+  const living = getLivingMonthly(db);
+  let budget: number;
+  let budgetBasis: string;
+  if (plan && plan.living > 0) {
+    budget = plan.living;
+    budgetBasis = "what your plan allows";
+  } else if (living > 0) {
+    budget = living;
+    budgetBasis = "your everyday budget";
+  } else {
+    budget = round500(lastAct.spend);
+    budgetBasis = `what you told Nikki you spent in ${monthName(last)}${ahead ? " so far" : ""}`;
+  }
   let reserve = 0;
   let extra = 0;
   const cards = listCards(db).filter((c) => (c.owed ?? 0) > 0);
@@ -52,16 +87,27 @@ export function monthAdvice(db: DB, today: string): MonthAdvice | null {
   const byApr = cards.some((c) => c.apr !== null);
   const top = [...cards].sort((a, b) => (byApr ? (b.apr ?? -1) - (a.apr ?? -1) : (a.owed ?? 0) - (b.owed ?? 0)))[0] ?? null;
   const lines: string[] = [];
+  const afterAll = left - budget;
   if (income > 0) {
-    if (budget > left) {
-      budget = Math.max(0, round500(left));
-      lines.push(`Money is tight: after ${monthName(month)}'s bills only ${rupees(Math.max(0, left))} is left, so the everyday budget is cut to that. Nothing goes to extra payments or savings.`);
+    if (afterAll < 0) {
+      lines.push(`${monthName(month)} is short by ${rupees(-afterAll)}: the bills and everyday spending come to more than what's coming in. The money you have now has to cover the gap, so keep your spending to the limit.`);
+    } else if (plan) {
+      // The plan already decides what happens to what's left: it is kept as cash (its target for the month's end).
+      reserve = afterAll;
+      lines.push(`Your plan keeps what's left in the bank${plan.closing !== null ? `, to end ${monthName(month)} with ${rupees(plan.closing)} or more` : ""}.`);
     } else {
-      const rest = left - budget;
-      reserve = round500(rest * RESERVE_SHARE);
-      extra = Math.max(0, rest - reserve);
+      reserve = round500(afterAll * RESERVE_SHARE);
+      extra = Math.max(0, afterAll - reserve);
     }
   } else lines.push(`Income for ${monthName(month)} isn't known, so this is only an everyday budget. Tell me what you expect to come in.`);
+  const emiIfDue = emi > 0 ? { amount: emi, after: afterAll - emi } : null;
+  if (emiIfDue) {
+    lines.push(
+      emiIfDue.after >= 0
+        ? `If the bank doesn't pause the education loan EMI, ${rupees(emi)} more is due; that would use ${rupees(emi)} of what's left.`
+        : `If the bank doesn't pause the education loan EMI, ${rupees(emi)} more is due and ${monthName(month)} would be short by ${rupees(-emiIfDue.after)}. When you tell Nikki the bank has agreed, this goes away.`,
+    );
+  }
   const share = lastAct.spend > 0 ? budget / lastAct.spend : 1;
   const categories = Object.entries(lastAct.spendByCategory)
     .sort((a, b) => b[1] - a[1])
@@ -75,13 +121,18 @@ export function monthAdvice(db: DB, today: string): MonthAdvice | null {
     income,
     incomeBasis,
     bills,
+    billList,
+    emiIfDue,
     lastMonthSpend: lastAct.spend,
     budget,
+    budgetBasis,
+    fromPlan: !!plan,
+    planClosing: plan?.closing ?? null,
     reserve,
     extra,
     extraTo: extra > 0 ? (top ? top.name : "savings") : null,
     extraWhy: extra > 0 ? (top ? (byApr ? `${top.name} has the highest interest${top.apr !== null ? ` (${top.apr}% a year)` : ""}, so every rupee there saves the most.` : `${top.name} has the smallest balance, so it is cleared first and that minimum stops.`) : "No card is owed, so what's left goes to savings.") : null,
-    categories,
+    categories: plan ? [] : categories,
     lines,
     approved: !!approved,
   };

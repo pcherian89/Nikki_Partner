@@ -85,11 +85,12 @@ export function MoneyView({ state, actions, tab }: { state: AppState; actions: A
             <span className="money-note">{d.cash ? (old ? `on ${dayWord(d.cash.asOfDate, today)}, ${d.cash.ageDays} days ago` : cashNote(d.cash, today)) : "Add your balance above"}</span>
           </div>
           <div className={`money-figure tone-${!s || old ? "none" : s.shortfall > 0 ? "bad" : (s.ifEmiDue?.shortfall ?? 0) > 0 ? "warn" : "good"}`}>
-            <span className="money-label">{s ? `Spare until ${dayWord(s.horizonEnd, today)}` : "Spare"}</span>
+            <span className="money-label">{s ? `${s.shortfall > 0 && !old ? "Before" : "Left over after"} ${dayWord(s.horizonEnd, today)}` : "Left over"}</span>
             <strong>{!s ? "Unknown" : old ? "Needs today's balance" : s.shortfall > 0 ? `Short ${rupees(s.shortfall)}` : rupees(s.spendable)}</strong>
-            <span className="money-note">{!s ? "needs your balance" : old ? "an old balance can't tell what's spare" : s.shortfall > 0 ? "you need more than you have" : "what you can spend on extras"}</span>
+            <span className="money-note">{!s ? "needs your balance" : old ? "an old balance can't tell what's spare" : s.shortfall > 0 ? "you need more than you have" : "not for extras: it carries on to the bills after that"}</span>
           </div>
         </div>
+        {d.cash?.gap && !old && <BalanceGapNote g={d.cash.gap} cash={d.cash} today={today} />}
         {s && old && (
           <div className="money-lines-old">
             <p className="muted small">
@@ -111,12 +112,12 @@ export function MoneyView({ state, actions, tab }: { state: AppState; actions: A
             {s.lines.map((l, i) => (
               <li key={i}>
                 <span>
-                  − {/^Everyday living/.test(l.label) ? `Everyday living until ${dayWord(s.horizonEnd, today)}${s.living ? ` (${rupees(s.living.budget)} by your plan${s.living.spent > 0 ? `, less ${rupees(s.living.spent)} already spent` : ""})` : ""}` : `${l.label}${l.date ? ` (due ${dayWord(l.date, today)})` : ""}`}
+                  − {/^Everyday living/.test(l.label) ? `Everyday living until ${dayWord(s.horizonEnd, today)}${s.living ? ` (${rupees(d.livingMonthly)} a month = ${rupees(s.living.budget)} for ${s.limit?.days ?? ""} day${s.limit?.days === 1 ? "" : "s"}${s.living.spent > 0 ? `, less ${rupees(s.living.spent)} already spent` : ""})` : ""}` : `${l.label}${l.date ? ` (due ${dayWord(l.date, today)})` : ""}`}
                 </span>
                 <span>{rupees(l.amount)}</span>
               </li>
             ))}
-            <li className="total"><span>{s.shortfall > 0 ? "You're short by" : "Spare"}</span><span>{s.shortfall > 0 ? rupees(s.shortfall) : rupees(s.spendable)}</span></li>
+            <li className="total"><span>{s.shortfall > 0 ? "You're short by" : `Left over after ${dayWord(s.horizonEnd, today)}`}</span><span>{s.shortfall > 0 ? rupees(s.shortfall) : rupees(s.spendable)}</span></li>
             {s.ifEmiDue && (
               <li className="warn"><span>Separately: if the bank doesn't pause the education loan EMI, {rupees(s.ifEmiDue.emi)} is due{s.ifEmiDue.date ? ` on ${dayWord(s.ifEmiDue.date, today)}` : ""}</span><span>{s.ifEmiDue.shortfall > 0 ? "not covered" : "covered"}</span></li>
             )}
@@ -171,7 +172,7 @@ export function MoneyView({ state, actions, tab }: { state: AppState; actions: A
               <strong>{s.limit.total > 0 ? `${rupees(s.limit.perDay)} a day` : "Essentials only"}</strong>
               <span className="muted small">
                 {s.limit.total > 0
-                  ? `until ${dayWord(s.horizonEnd, today)}, ${rupees(s.limit.total)} in all. ${s.limit.tight ? `Your plan allows ${rupees(s.limit.planPerDay)} a day, but your cash is short, so stay under this.` : "This is what your plan allows."}`
+                  ? `until ${dayWord(s.horizonEnd, today)}, ${rupees(s.limit.total)} in all. ${s.limit.tight ? `Your plan allows ${rupees(s.limit.planPerDay)} a day, but your cash is short, so stay under this.` : `Your plan's ${rupees(d.livingMonthly)} a month, spread over the ${s.limit.days} day${s.limit.days === 1 ? "" : "s"} to ${dayWord(s.horizonEnd, today)}.`}`
                   : `Until ${dayWord(s.horizonEnd, today)} your cash doesn't even cover the bills due, so spend only on what you can't avoid. Your plan normally allows ${rupees(s.limit.planPerDay)} a day.`}
                 {d.cash && d.cash.asOfDate !== today ? ` Based on your balance from ${dayWord(d.cash.asOfDate, today)}; give Nikki today's balance for an exact figure.` : ""}
               </span>
@@ -627,20 +628,45 @@ function WeekReviewCard({ r, today, onDone }: { r: WeekReview; today: string; on
 /** The next 30 days, drafted from where things stand. Nothing is added until you approve. */
 const MONTH = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleString("en-GB", { month: "long", timeZone: "UTC" });
 
-/** The money advisor's month (27 Dec): proposed from last month's real spending, approved with one tap. */
+/** Why the balance changed more than what you told Nikki: she works it out from the bank balance itself. */
+function BalanceGapNote({ g, cash, today }: { g: { since: string; sinceAmount: number; expected: number; gap: number }; cash: { asOfDate: string }; today: string }) {
+  const up = g.gap > 0;
+  return (
+    <p className="small money-gap">
+      Nikki expected {rupees(g.expected)}: your {dayWord(g.since, today)} balance of {rupees(g.sinceAmount)}, plus and minus what you told her since. Your bank says {rupees(g.expected + g.gap)}{cash.asOfDate === today ? " today" : ` on ${dayWord(cash.asOfDate, today)}`}, so {rupees(Math.abs(g.gap))} {up ? "more came in (or less went out)" : "more went out (or less came in)"} than you told her. Nikki goes by your bank.
+    </p>
+  );
+}
+
+/** The month ahead (27 Dec review): the same rules as "Where you stand", every bill listed, the EMI on its own. */
 function MonthAdviceCard({ a, call }: { a: MonthAdvice; call: (url: string, body?: unknown) => Promise<boolean> }) {
   const cap = (c: string) => c.charAt(0).toUpperCase() + c.slice(1);
+  const left = a.income - a.bills - a.budget;
+  const intro = a.fromPlan
+    ? `${MONTH(a.month)} by your plan, with the bills Nikki knows today.`
+    : `From what you spent in ${MONTH(a.basedOn)}${a.soFar ? " so far" : ""}. ${a.approved ? "You approved it; your spending limit uses it." : "Nothing changes until you approve it."}`;
   return (
-    <section className="card area-section month-advice" aria-label="This month's money plan">
-      {head2(`${MONTH(a.month)}: Nikki's money plan`, `From what you really spent in ${MONTH(a.basedOn)}${a.soFar ? " so far" : ""}. ${a.approved ? "You approved it; your spending limit uses it." : "Nothing changes until you approve it."}`)}
-      <ul className="dash-list">
-        {a.income > 0 && <li className="dash-row"><span className="dash-row-main"><span className="dash-row-title">Coming in</span><span className="dash-row-detail">{a.incomeBasis}</span></span><span>{rupees(a.income)}</span></li>}
-        <li className="dash-row"><span className="dash-row-main"><span className="dash-row-title">Bills in {MONTH(a.month)}</span><span className="dash-row-detail">cards, loan and other bills Nikki knows</span></span><span>{rupees(a.bills)}</span></li>
-        <li className="dash-row"><span className="dash-row-main"><span className="dash-row-title">Everyday spending</span><span className="dash-row-detail">you spent {rupees(a.lastMonthSpend)} in {MONTH(a.basedOn)}</span></span><strong>{rupees(a.budget)}</strong></li>
-        {a.reserve > 0 && <li className="dash-row"><span className="dash-row-main"><span className="dash-row-title">Keep as a reserve</span><span className="dash-row-detail">for surprises</span></span><span>{rupees(a.reserve)}</span></li>}
-        {a.extra > 0 && <li className="dash-row"><span className="dash-row-main"><span className="dash-row-title">{a.extraTo === "savings" ? "To savings" : `Extra on ${a.extraTo}`}</span><span className="dash-row-detail">{a.extraWhy}</span></span><span>{rupees(a.extra)}</span></li>}
+    <section className="card area-section month-advice" aria-label="The month ahead">
+      {head2(a.fromPlan ? `${MONTH(a.month)} at a glance` : `${MONTH(a.month)}: Nikki's money plan`, intro)}
+      <ul className="money-lines">
+        <li><span>Coming in ({a.incomeBasis})</span><span>{a.income > 0 ? rupees(a.income) : "not known"}</span></li>
+        {a.billList.map((b, i) => (
+          <li key={i}><span>− {b.title}</span><span>{rupees(b.amount)}</span></li>
+        ))}
+        <li><span>− Everyday spending ({a.budgetBasis})</span><span>{rupees(a.budget)}</span></li>
+        <li className="total"><span>{left >= 0 ? "Left at the end of the month" : "Short by"}</span><span>{rupees(Math.abs(left))}</span></li>
+        {a.emiIfDue && (
+          <li className="warn"><span>Separately: if the bank doesn't pause the education loan EMI, {rupees(a.emiIfDue.amount)} more</span><span>{a.emiIfDue.after >= 0 ? `${rupees(a.emiIfDue.after)} left` : `short ${rupees(-a.emiIfDue.after)}`}</span></li>
+        )}
       </ul>
-      {a.lines.map((l) => <p key={l} className="small">{l}</p>)}
+      {!a.fromPlan && (a.reserve > 0 || a.extra > 0) && (
+        <ul className="money-lines">
+          {a.reserve > 0 && <li><span>Of what's left: keep as a reserve for surprises</span><span>{rupees(a.reserve)}</span></li>}
+          {a.extra > 0 && <li><span>{a.extraTo === "savings" ? "Of what's left: to savings" : `Of what's left: extra on ${a.extraTo}. ${a.extraWhy}`}</span><span>{rupees(a.extra)}</span></li>}
+        </ul>
+      )}
+      {a.lines.filter((l) => !(a.emiIfDue && l.startsWith("If the bank doesn't pause"))).map((l) => <p key={l} className="small">{l}</p>)}
+      {a.emiIfDue && <p className="small muted">When you tell Nikki the bank has agreed to pause the EMI, the yellow line goes away.</p>}
       {a.categories.length > 0 && (
         <details>
           <summary className="section-summary">By category</summary>
@@ -651,7 +677,7 @@ function MonthAdviceCard({ a, call }: { a: MonthAdvice; call: (url: string, body
           </ul>
         </details>
       )}
-      {!a.approved && <button className="btn small primary" onClick={() => void call("/api/money/month-advice")}>Approve {MONTH(a.month)}'s plan</button>}
+      {!a.approved && !a.fromPlan && <button className="btn small primary" onClick={() => void call("/api/money/month-advice")}>Approve {MONTH(a.month)}'s plan</button>}
     </section>
   );
 }

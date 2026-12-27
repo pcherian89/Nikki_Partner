@@ -7,7 +7,7 @@ import type { MoneyState } from "../../shared/types.js";
 import { syncBillTasks } from "./bills.js";
 import { notifyTz } from "../system/notifications.js";
 import { allAmounts, rupees } from "./amount.js";
-import type { AccountKind, EntryKind } from "./calc.js";
+import { balanceGaps, type AccountKind, type EntryKind } from "./calc.js";
 import {
   addEntry,
   addDueTemplate,
@@ -18,6 +18,8 @@ import {
   ensureAccount,
   findAccount,
   getMoratorium,
+  listAccounts,
+  listEntries,
   listOccurrences,
   listSnapshots,
   listTemplates,
@@ -461,6 +463,9 @@ export function applyProposal(db: DB, p: MoneyProposal, today: string): MoneyRep
         const acc = p.scope === "account" && p.account ? ensureAccount(db, p.account, p.accountKind) : null;
         addSnapshot(db, { scope: acc ? "account" : "total", accountId: acc?.id ?? null, amount: p.amount, asOfDate: p.date });
         done = `Recorded ${rupees(p.amount)} as ${acc ? `the ${acc.alias} balance` : "your total balance"}.`;
+        // Work out what moved without being told (owner's review, 27 Dec).
+        const g = balanceGaps(listAccounts(db), listSnapshots(db), listEntries(db)).at(-1);
+        if (g && g.date === p.date && (acc || g.actual === p.amount)) done += ` I expected ${rupees(g.expected)} from your ${new Date(`${g.prevDate}T00:00:00Z`).toLocaleString("en-US", { month: "long", day: "numeric", timeZone: "UTC" })} balance and what you told me since, so ${rupees(Math.abs(g.gap))} ${g.gap > 0 ? "more came in (or less went out)" : "more went out (or less came in)"} than you told me. I'll go by your bank. If you remember what it was, tell me and your spending picture stays complete.`;
         break;
       }
       case "entry": {
