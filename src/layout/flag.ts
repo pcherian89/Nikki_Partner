@@ -1,16 +1,16 @@
 /**
  * The tab layout (design review, 27 Dec): sections at the bottom on phones and on top on laptops (Home, Tasks,
- * Nikki, Plans, Money), with sub-tabs at the top of each section. A preview until Pothen chooses it: turned on with
- * /?layout=tabs (remembered) and off with /?layout=classic.
+ * Nikki, Plans, Money), with sub-tabs at the top of each section. Pothen chose it on 27 Dec: on by default; the old
+ * layout stays reachable with /?layout=classic (remembered; /?layout=tabs switches back).
  */
 const KEY = "nikki.layout";
 export function tabsLayout(): boolean {
   try {
     const q = new URLSearchParams(location.search).get("layout");
     if (q === "tabs" || q === "classic") localStorage.setItem(KEY, q);
-    return localStorage.getItem(KEY) === "tabs";
+    return localStorage.getItem(KEY) !== "classic";
   } catch {
-    return false;
+    return true;
   }
 }
 export const TABS = tabsLayout();

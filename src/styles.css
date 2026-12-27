@@ -5139,7 +5139,7 @@ button.money-figure:hover { background: rgba(var(--hue), 0.15); }
 
 /* Money's sub-tabs show one group of sections each. */
 .money-tab section.area-section, .money-tab .land-line { display: none; }
-.money-tab-overview section[aria-label="Nikki needs from you"], .money-tab-overview section[aria-label="Where you stand"], .money-tab-overview section[aria-label="Everyday spending"], .money-tab-overview section[aria-label="Weekly review"], .money-tab-overview section[aria-label="Add"],
+.money-tab-overview section[aria-label="This month's money plan"], .money-tab-overview section[aria-label="Nikki needs from you"], .money-tab-overview section[aria-label="Where you stand"], .money-tab-overview section[aria-label="Everyday spending"], .money-tab-overview section[aria-label="Weekly review"], .money-tab-overview section[aria-label="Add"],
 .money-tab-bills section[aria-label="Bills and income"], .money-tab-bills section[aria-label="Your cards"], .money-tab-bills section[aria-label="Accounts"],
 .money-tab-records section[aria-label="Entries"], .money-tab-records section[aria-label="Add"],
 .money-tab-plan section[aria-label="Goals"], .money-tab-plan section[aria-label="Something changed"], .money-tab-plan section[aria-label="The plan"], .money-tab-plan section[aria-label="Next 30 days"], .money-tab-plan section[aria-label="Plan file"] { display: block; }
@@ -5207,3 +5207,11 @@ button.money-figure:hover { background: rgba(var(--hue), 0.15); }
   .tabs-layout .area-chips::-webkit-scrollbar { display: none; }
   .tabs-layout .area-chip { flex: none; }
 }
+
+/* Plan page: what we're tracking (27 Dec) */
+.measure-list { display: grid; gap: 12px; margin: 8px 0; }
+.measure-input { width: 7.5rem; min-height: 40px; }
+.measure-bar { height: 6px; border-radius: 999px; background: var(--line, rgba(127,127,127,.25)); margin-top: 6px; overflow: hidden; }
+.measure-bar > span { display: block; height: 100%; background: var(--accent, #4ade80); border-radius: inherit; }
+.measure-add { display: grid; gap: 8px; margin-top: 8px; }
+.measure-add .row > .input { flex: 1; min-width: 0; }

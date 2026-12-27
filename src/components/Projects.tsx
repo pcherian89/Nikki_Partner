@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import type { AppState, ProjectDraft, ProjectView, Task } from "../../shared/types";
+import type { AppState, ProjectDraft, ProjectMeasure, ProjectView, Task } from "../../shared/types";
 import type { AppActions } from "../App";
 import { fmtDate, fmtDuration } from "../util";
 import { ActionSheet } from "./MoveSheet";
@@ -53,7 +53,7 @@ export function ProjectsSection({ state, actions, onOpen }: { state: AppState; a
   );
 }
 
-export function ProjectPage({ state, actions, projectId, onBack }: { state: AppState; actions: AppActions; projectId: string; onBack: () => void }) {
+export function ProjectPage({ state, actions, projectId, onBack, backLabel = "Projects" }: { state: AppState; actions: AppActions; projectId: string; onBack: () => void; backLabel?: string }) {
   const p = state.projects.find((x) => x.id === projectId);
   const timers = useTimerControls(state, actions);
   const complete = useCompletion(state, actions);
@@ -63,7 +63,7 @@ export function ProjectPage({ state, actions, projectId, onBack }: { state: AppS
     return (
       <div className="page">
         <button className="btn ghost" onClick={onBack}>
-          ← Projects
+          ← {backLabel}
         </button>
         <p className="muted">That project no longer exists.</p>
       </div>
@@ -73,14 +73,14 @@ export function ProjectPage({ state, actions, projectId, onBack }: { state: AppS
   const next = p.progress.nextActionIds.map((id) => byId.get(id)).filter(Boolean) as Task[];
   const open = (t: Task) => t.status !== "done";
   const setStatus = (status: string) => actions.mutate("POST", `/api/projects/${p.id}/status`, { status });
-  const row = (t: Task) => <TaskRow key={t.id} task={t} state={state} actions={actions} timers={timers} plan={null} onToggle={complete} isToday={false} />;
+  const row = (t: Task) => <TaskRow key={t.id} task={t} state={state} actions={actions} timers={timers} plan={null} onToggle={complete} isToday={t.plannedDate === state.today} />;
   const loose = tasks.filter((t) => !t.milestoneId);
 
   return (
     <div className="page project-page">
       <div className="row between center-y">
         <button className="btn ghost small" onClick={onBack}>
-          ← Projects
+          ← {backLabel}
         </button>
         <button className="icon-btn" aria-label="Project options" onClick={() => setMenu(true)}>
           ⋯
@@ -104,9 +104,11 @@ export function ProjectPage({ state, actions, projectId, onBack }: { state: AppS
           ) : (
             <p className="muted small">{p.progress.tasksTotal ? "Nothing open. Ask Nikki for the next steps." : "No tasks yet."}</p>
           )}
-          <p className="muted small">These don’t appear on Today until you add them.</p>
+          <p className="muted small">Nikki puts the next step on Today each morning. Move it to another day if it doesn’t fit.</p>
         </section>
       )}
+      <MeasuresCard p={p} state={state} actions={actions} />
+
       {p.status !== "active" && <p className="muted small">This project is {p.status}. Its tasks stay saved but nothing is suggested.</p>}
 
       <section className="card">
@@ -224,7 +226,7 @@ export function ProjectPlanPreview({ draft, state }: { draft: ProjectDraft; stat
       )}
       {draft.tasks.length > 0 && (
         <div>
-          <div className="eyebrow">Tasks ({draft.tasks.length}) · not added to Today</div>
+          <div className="eyebrow">Tasks ({draft.tasks.length}) · the next one goes on Today each day</div>
           <ul className="project-preview-list">
             {draft.tasks.map((t) => (
               <li key={t.ref}>
@@ -248,7 +250,119 @@ export function ProjectPlanPreview({ draft, state }: { draft: ProjectDraft; stat
           <ul>{draft.dependencies.map((a) => <li key={a}>{a}</li>)}</ul>
         </details>
       )}
+      {(draft.measures?.length ?? 0) > 0 && (
+        <div>
+          <div className="eyebrow">Numbers to track</div>
+          <ul className="plain-list">
+            {draft.measures!.map((m) => (
+              <li key={m.name} className="small">
+                {m.name}
+                {m.target !== null && (
+                  <span className="muted">
+                    {" "}
+                    · target {m.target}
+                    {m.unit ? ` ${m.unit}` : ""}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {draft.reason && <p className="muted small">{draft.reason}</p>}
     </div>
+  );
+}
+
+const num = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1).replace(/\.0$/, ""));
+
+/** "What we're tracking": the numbers that show the plan is working. Log a value here or just tell Nikki. */
+function MeasuresCard({ p, state, actions }: { p: ProjectView; state: AppState; actions: AppActions }) {
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState("");
+  const [unit, setUnit] = useState("");
+  const [target, setTarget] = useState("");
+  if (p.status === "archived" && !p.measures.length) return null;
+  const save = async () => {
+    if (!name.trim()) return;
+    const t = target.trim() ? Number(target) : null;
+    await actions.mutate("POST", `/api/projects/${p.id}/measures`, { name: name.trim(), unit: unit.trim(), target: t !== null && Number.isFinite(t) ? t : null });
+    setName("");
+    setUnit("");
+    setTarget("");
+    setAdding(false);
+  };
+  return (
+    <section className="card measures-card" aria-label="What we're tracking">
+      <div className="row between center-y">
+        <h3 className="h3">What we’re tracking</h3>
+        {!adding && (
+          <button className="btn small ghost" onClick={() => setAdding(true)}>
+            + Add a number
+          </button>
+        )}
+      </div>
+      {!p.measures.length && !adding && <p className="muted small">No numbers yet. Add one, like “Longest run, km, 21”, or ask Nikki what to track.</p>}
+      <ul className="plain-list measure-list">
+        {p.measures.map((m) => (
+          <MeasureRow key={m.id} m={m} state={state} actions={actions} />
+        ))}
+      </ul>
+      {adding && (
+        <div className="measure-add">
+          <input className="input" placeholder="What to track (e.g. Longest run)" value={name} onChange={(e) => setName(e.target.value)} aria-label="What to track" />
+          <div className="row gap">
+            <input className="input" placeholder="Unit (km)" value={unit} onChange={(e) => setUnit(e.target.value)} aria-label="Unit" />
+            <input className="input" placeholder="Target (21.1)" inputMode="decimal" value={target} onChange={(e) => setTarget(e.target.value)} aria-label="Target" />
+          </div>
+          <div className="row gap">
+            <button className="btn small primary" onClick={save} disabled={!name.trim()}>
+              Save
+            </button>
+            <button className="btn small ghost" onClick={() => setAdding(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      {p.measures.length > 0 && <p className="muted small">You can also just tell Nikki, like “ran 6 km today”.</p>}
+    </section>
+  );
+}
+
+function MeasureRow({ m, state, actions }: { m: ProjectMeasure; state: AppState; actions: AppActions }) {
+  const [val, setVal] = useState("");
+  const u = m.unit ? ` ${m.unit}` : "";
+  const log = async () => {
+    const v = Number(val);
+    if (!val.trim() || !Number.isFinite(v)) return;
+    await actions.mutate("POST", `/api/measures/${m.id}/values`, { value: v });
+    setVal("");
+  };
+  return (
+    <li className="measure">
+      <div className="row between center-y wrap gap">
+        <span>
+          <strong>{m.name}</strong>
+          <span className="muted small">
+            {" "}
+            · {m.latest !== null ? `${num(m.latest)}${u}` : "no value yet"}
+            {m.target !== null && ` of ${num(m.target)}${u}`}
+            {m.latestDate && m.latestDate !== state.today && ` (${fmtDate(m.latestDate, false)})`}
+          </span>
+        </span>
+        <span className="row gap center-y">
+          <input className="input measure-input" inputMode="decimal" placeholder="New value" value={val} onChange={(e) => setVal(e.target.value)} onKeyDown={(e) => e.key === "Enter" && log()} aria-label={`New value for ${m.name}`} />
+          <button className="btn small" onClick={log} disabled={!val.trim()}>
+            Save
+          </button>
+        </span>
+      </div>
+      {m.pct !== null && (
+        <div className="measure-bar" role="img" aria-label={`${m.pct}% of the way to the target`}>
+          <span style={{ width: `${m.pct}%` }} />
+        </div>
+      )}
+    </li>
   );
 }

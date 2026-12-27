@@ -78,7 +78,7 @@ async function createLaunch() {
   return (await state()).projects[0];
 }
 
-test("a three-month goal is proposed, not saved, until the user confirms; nothing lands on Today", async () => {
+test("a three-month goal is proposed, not saved, until the user confirms; then only its next step lands on Today", async () => {
   fakeReply({ questions: ["How many hours a week can you give it?"], message: "One question first." });
   const q = await chat("I want to build and launch an AI application over the next three months.");
   assert.equal(q.json.state.projects.length, 0);
@@ -98,8 +98,9 @@ test("a three-month goal is proposed, not saved, until the user confirms; nothin
   assert.equal(p.milestones.length, 3);
   assert.deepEqual(p.assumptions, ["About 10 hours a week", "Solo build"]);
   assert.equal(after.tasks.length, 3);
-  assert.ok(after.tasks.every((t: any) => t.projectId === p.id && t.plannedDate === null), "tasks are linked and unassigned");
-  assert.equal(after.days[0].openIds.length, 0, "the project did not flood Today");
+  assert.ok(after.tasks.every((t: any) => t.projectId === p.id), "tasks are linked");
+  assert.equal(after.tasks.filter((t: any) => t.plannedDate).length, 1, "only the next step gets a day");
+  assert.equal(after.days[0].openIds.length, 1, "the project did not flood Today: one step, the next one");
   const spec = after.tasks.find((t: any) => t.title.startsWith("Write the one-page"));
   assert.equal(spec.estimateMinutes, null, "no invented estimate");
   assert.equal(after.tasks.find((t: any) => t.title.startsWith("Set up")).estimateMinutes, null, "the user never stated one, so it isn't kept");

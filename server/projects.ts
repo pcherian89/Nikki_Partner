@@ -1,7 +1,8 @@
 import type { Milestone, Project, ProjectDraft, ProjectProgress, ProjectStatus, ProjectView, Task } from "../shared/types.js";
-import { clockIso, createTask, DB, getTask, listTasks, newId, updateTask } from "./db.js";
+import { clockIso, createTask, DB, getSetting, getTask, listTasks, newId, setSetting, updateTask } from "./db.js";
 import { UserFacingError } from "./errors.js";
 import { isValidDate } from "./time.js";
+import { addMeasure, listMeasures } from "./measures.js";
 
 /**
  * Long-term goals. Project → Milestones → Tasks → Work sessions, where tasks are the ordinary Nikki tasks (they just
@@ -104,8 +105,35 @@ export function projectViews(db: DB, tasks: Task[], today: string): ProjectView[
       nextActionIds: p.status === "active" ? ranked.slice(0, 3).map((t) => t.id) : [],
       overdueMilestoneIds: p.milestones.filter((m) => m.status === "open" && m.targetDate && m.targetDate < today).map((m) => m.id),
     };
-    return { ...p, progress };
+    return { ...p, progress, measures: listMeasures(db, p.id) };
   });
+}
+
+/**
+ * Goal steps reach Tasks by themselves (27 Dec, "one plan page for every plan"): once a day each active plan keeps
+ * one step in front of you (a new plan gets its first step the day you approve it). If none of its open steps has a day, its next step is planned for today; an open step
+ * left on an earlier day moves to today. A step you moved to a later day is respected, and so is a plan with
+ * steps already on the calendar (the recovery plan plans its own 14 days). Returns the tasks it planned.
+ */
+export function syncGoalSteps(db: DB, today: string): string[] {
+  const planned: string[] = [];
+  db.transaction(() => {
+    const tasks = listTasks(db);
+    for (const p of projectViews(db, tasks, today)) {
+      if (p.status !== "active") continue;
+      // Once a day per plan: a step you take off today stays off until tomorrow.
+      if (getSetting(db, `goal_step_day:${p.id}`) === today) continue;
+      setSetting(db, `goal_step_day:${p.id}`, today);
+      const open = tasks.filter((t) => t.projectId === p.id && t.type === "action" && t.status === "open");
+      if (open.some((t) => t.plannedDate && t.plannedDate >= today)) continue;
+      const late = open.filter((t) => t.plannedDate && t.plannedDate < today).sort((a, b) => a.plannedDate!.localeCompare(b.plannedDate!));
+      const pick = late[0]?.id ?? p.progress.nextActionIds[0];
+      if (!pick) continue;
+      updateTask(db, pick, { plannedDate: today });
+      planned.push(pick);
+    }
+  })();
+  return planned;
 }
 
 // ---------- proposals: validate and apply ----------
@@ -199,6 +227,7 @@ export function applyProjectDraft(db: DB, d: ProjectDraft, opts: { source: Proje
       });
       createdTaskIds.push(created.id);
     }
+    for (const m of d.measures ?? []) addMeasure(db, id!, { name: m.name, unit: m.unit, target: m.target });
     return { projectId: id!, createdTaskIds, changedTarget };
   })();
 }

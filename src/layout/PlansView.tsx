@@ -27,8 +27,8 @@ export function PlansView({ state, actions, open, onOpen }: { state: AppState; a
 
   const back = <button className="link small plans-back" onClick={() => onOpen(null)}>← Plans</button>;
   if (open === "recovery") return <div>{back}<MoneyView state={state} actions={actions} tab="plan" /></div>;
-  if (open === "land") return <LandView state={state} actions={actions} onBack={() => onOpen(null)} />;
-  if (open?.startsWith("project:")) return <ProjectPage state={state} actions={actions} projectId={open.slice(8)} onBack={() => onOpen(null)} />;
+  if (open === "land") return <LandView state={state} actions={actions} onBack={() => onOpen(null)} backLabel="Plans" />;
+  if (open?.startsWith("project:")) return <ProjectPage state={state} actions={actions} projectId={open.slice(8)} onBack={() => onOpen(null)} backLabel="Plans" />;
 
   const today = state.today;
   const plan = state.money?.plan;

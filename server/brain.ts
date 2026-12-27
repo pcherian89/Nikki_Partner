@@ -6,6 +6,7 @@ import { landState } from "./land.js";
 import { getProfile } from "./db.js";
 import { listProjects } from "./projects.js";
 import { AREAS } from "../shared/areas.js";
+import { watchLines } from "./watch.js";
 
 /**
  * What Nikki knows (27 Dec, Pothen: "I don't feel like everything is linked to Nikki's brain"). One summary, written by
@@ -26,6 +27,8 @@ export interface BrainFacts {
   /** Every goal she knows, from all sources: what you wrote in Context, goals she saved from chat, and your projects (goals with a plan). */
   your_goals: { stated: string[]; remembered: string[]; with_a_plan: { title: string; goal: string; target: string | null; status: string; next_milestone: string | null }[] };
   areas: string[];
+  /** The Watchman: what is slipping today (at most three lines, by code). */
+  watch: string[];
   unknown_facts_to_ask_for: string[];
 }
 
@@ -52,6 +55,9 @@ export function brainFacts(db: DB, today: string): BrainFacts | null {
       cards: m.cards.map((c) => `${c.name}: ${c.owed !== null ? `${rupees(c.owed)} owed` : "balance not given"}${c.apr !== null ? `, ${c.apr}% APR` : ""}${c.minimum !== null ? `, minimum ${rupees(c.minimum)}` : ""}${c.dueDay ? `, due day ${c.dueDay}` : ""}`),
       card_debt_total: m.cardDebt !== null ? rupees(m.cardDebt) : "not given yet",
       pay_extra_first: m.cards.find((c) => c.apr !== null)?.name ?? null,
+      month_advice: m.advice
+        ? `${m.advice.approved ? "Approved" : "Proposed, not approved yet"} for ${m.advice.month} (from ${m.advice.basedOn}'s real spending): everyday ${rupees(m.advice.budget)}${m.advice.reserve ? `, reserve ${rupees(m.advice.reserve)}` : ""}${m.advice.extra ? `, ${rupees(m.advice.extra)} to ${m.advice.extraTo}` : ""}. ${m.advice.lines.join(" ")}`.trim()
+        : "not enough records from last month yet",
       this_month: m.month ? `${rupees(m.month.income)} in, ${rupees(m.month.spend)} out (what you told Nikki)` : null,
     };
   }
@@ -91,6 +97,7 @@ export function brainFacts(db: DB, today: string): BrainFacts | null {
     email_findings_waiting: findings,
     your_goals: (() => { try { return yourGoals(db); } catch { return { stated: [], remembered: [], with_a_plan: [] }; } })(),
     areas: AREAS.map((a) => a.name),
+    watch: safe(() => watchLines(db, today)),
     unknown_facts_to_ask_for: asks.slice(0, 4),
   };
 }
@@ -114,6 +121,7 @@ export function brainLines(f: BrainFacts | null): string[] {
   }
   if (f.recovery_plan) out.push(`Recovery plan: ${(f.recovery_plan.goals as string[]).slice(0, 3).join(" ")}`);
   if (f.land_sale) out.push(`Land sale: ${f.land_sale.status}`);
+  for (const w of f.watch) out.push(`Watch: ${w}`);
   if (f.unknown_facts_to_ask_for.length) out.push(`Nikki needs from you: ${f.unknown_facts_to_ask_for[0]}`);
   return out;
 }

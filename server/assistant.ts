@@ -51,7 +51,7 @@ import {
 import { estimationInsight } from "./learning.js";
 import { declinedForModel, filterSuggestions } from "./contextMemory.js";
 import { demoRespond } from "./demo.js";
-import { buildAppState, boundedHistory, SYSTEM_PROMPT } from "./prompt.js";
+import { buildAppState, boundedHistory, pickSkills, systemPrompt } from "./prompt.js";
 import { getProvider } from "./provider/index.js";
 import { ProviderError, ProviderMessage } from "./provider/types.js";
 import { ModelResponse, RESPONSE_JSON_SCHEMA } from "./schema.js";
@@ -161,6 +161,7 @@ function modelFacts(db: DB, tz: string, profile: ReturnType<typeof getProfile>, 
           progress: { tasks_done: p.progress.tasksDone, tasks_total: p.progress.tasksTotal, milestones_done: p.progress.milestonesDone, milestones_total: p.progress.milestonesTotal, minutes_recorded: p.progress.workedMinutes, minutes_last_14_days: recent.get(p.id) ?? 0, unassigned_open_tasks: p.progress.unassigned },
           overdue_milestones: p.progress.overdueMilestoneIds,
           next_actions: p.progress.nextActionIds.map((id) => ({ task_id: id, title: tasks.find((t) => t.id === id)?.title })),
+          measures: p.measures.map((m) => ({ measure_id: m.id, name: m.name, unit: m.unit, target: m.target, latest: m.latest, latest_date: m.latestDate })),
         })),
         other_projects: all.length - live.length,
       };
@@ -389,6 +390,7 @@ export function resolveResponse(
       dependencies: pp.dependencies,
       milestones: pp.milestones.map((m) => ({ id: m.id, ref: m.ref, title: m.title.trim(), targetDate: dateOk(m.target_date), remove: m.remove })),
       tasks: pp.tasks.map((t) => ({ ref: t.ref, title: t.title.trim(), milestoneRef: t.milestone_ref, priority: t.priority, estimateMinutes: t.estimate_minutes && statedDuration(ctx.userText) ? t.estimate_minutes : null })),
+      measures: pp.measures.map((m) => ({ name: m.name.trim(), unit: m.unit.trim(), target: m.target })),
       reason: pp.reason,
     };
     const existing = projectPlan.projectId ? (ctx.projectOn?.(projectPlan.projectId) ?? null) : null;
@@ -899,6 +901,13 @@ async function runTurnInner(input: TurnInput): Promise<{ message: ChatMessage; p
       const last = messages[messages.length - 1];
       last.content = `${last.content}\n\n${appState}`;
 
+      // One brain, the skills this message needs (27 Dec): the core always, plus Money advisor, Outreach, Coach or
+      // Watchman when the last few things the user said are about them.
+      const skills = pickSkills(
+        [...history.filter((m) => m.role === "user").map((m) => m.text), input.text ?? ""].filter(Boolean),
+        input.kind ?? null,
+      );
+      const SYSTEM_PROMPT = systemPrompt(skills);
       let raw = await provider.generate({ system: SYSTEM_PROMPT, messages, schema: RESPONSE_JSON_SCHEMA });
       let parsed = parseModelJson(raw.text);
       let attempts = 1;

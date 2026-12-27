@@ -1,4 +1,5 @@
 import { addMessage, getSetting, setSetting, type DB } from "../db.js";
+import { watchLines } from "../watch.js";
 import type { ChatMessage, MoneyState } from "../../shared/types.js";
 import { limitLine, pictureLine } from "./chat.js";
 import { syncBillTasks } from "./bills.js";
@@ -107,6 +108,8 @@ export function morningNote(db: DB, today: string, s: MoneyState): string | null
   } else lines.push("• No plan tasks today.");
   const land = landState(db, today);
   if (land.active && land.brokers.length) lines.push(`• Land sale: ${land.line}`);
+  // The Watchman's lines (slipping steps, follow-ups due); the old-balance line is already the ask below.
+  for (const w of watchLines(db, today).filter((x) => !x.startsWith("Your balance is")).slice(0, 2)) lines.push(`• ${w}`);
   const ask = s.asks[0] ?? land.decisions.find((d) => d.key === "deadline");
   if (ask) lines.push(`• I need from you: ${ask.text}`);
   if (s.review) lines.push(`• Weekly review: ${s.review.priorities[0] ?? "five minutes on cash, this week's bills and your goals."} Open Money to go through it.`);

@@ -106,6 +106,16 @@ if (process.env.PREVIEW_SCENARIO === "feb") {
   applyProjectDraft(db, { projectId: null, title: "Run a half marathon", goal: "Finish a half marathon in under 2 hours 15 minutes by June 2027.", targetDate: "2027-06-13", assumptions: [], dependencies: [],
     milestones: [{ id: null, ref: "m1", title: "Run 5 km without stopping", targetDate: "2027-01-31" }, { id: null, ref: "m2", title: "Run 10 km", targetDate: "2027-03-15" }, { id: null, ref: "m3", title: "Race day", targetDate: "2027-06-13" }],
     tasks: [{ ref: "t1", title: "Buy running shoes", milestoneRef: "m1", priority: "normal", estimateMinutes: 60 }, { ref: "t2", title: "First 20-minute run", milestoneRef: "m1", priority: "normal", estimateMinutes: 30 }] } as any, { source: "user", tasksSource: "user" } as any);
+  // Invented: the plan's numbers to track, and last month's spending for the monthly money advice.
+  const ms = await import("../server/measures.js");
+  const pid = (db.prepare("SELECT id FROM projects WHERE title = 'Run a half marathon'").get() as { id: string }).id;
+  const run = ms.addMeasure(db, pid, { name: "Longest run", unit: "km", target: 21.1 });
+  ms.logMeasure(db, run.id, 2, "2026-12-20");
+  ms.logMeasure(db, run.id, 4.5, "2026-12-26");
+  ms.addMeasure(db, pid, { name: "Runs this week", unit: "", target: 3 });
+  for (const [category, amount] of [["groceries", 1_100_000], ["fuel", 450_000], ["eating out", 380_000], ["shopping", 270_000]] as const)
+    ledger.addEntry(db, { date: "2026-12-14", kind: "expense", category, amount, accountId: null, toAccountId: null, inSnapshot: true, note: category });
+  ledger.addEntry(db, { date: "2026-12-01", kind: "receipt", category: "salary", amount: 6_000_000, accountId: null, toAccountId: null, inSnapshot: true, note: "salary" });
   const { moneyAnswer } = await import("../server/money/chat.js");
   for (const q of ["How much can I spend today?", "Beta replied"]) {
     if (q === "Beta replied") {

@@ -21,7 +21,7 @@ const STAGES: { id: LandStage; word: string }[] = [
 ];
 const QUESTIONS = ["Handled 5 acres or more in this area?", "Completed sales of similar land?", "Buyers looking for large plots now?", "Can market the whole plot without splitting it?", "Brokerage fee and terms?"];
 
-export function LandView({ state, actions, onBack }: { state: AppState; actions: AppActions; onBack: () => void }) {
+export function LandView({ state, actions, onBack, backLabel = "Back" }: { state: AppState; actions: AppActions; onBack: () => void; backLabel?: string }) {
   const [land, setLand] = useState<LandState | null>(null);
   const [paste, setPaste] = useState("");
   const [deadline, setDeadline] = useState("");
@@ -54,7 +54,7 @@ export function LandView({ state, actions, onBack }: { state: AppState; actions:
 
   return (
     <div className="dash area-view land-view">
-      <button className="link small" onClick={onBack}>← Back</button>
+      <button className="link small" onClick={onBack}>← {backLabel}</button>
       <div className="area-head">
         <h1 className="dash-title">Land sale</h1>
         <p className="muted small">Find the right broker and buyer for your land. Nikki tracks every broker, writes the messages and reminds you when to follow up. You send every message yourself. Sale money never counts as cash until it is in your account.</p>
