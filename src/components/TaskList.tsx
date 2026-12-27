@@ -1,3 +1,4 @@
+import { FillInSheet, fillInFor } from "./FillIn";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useAreaFilter } from "../areaFilter";
 import { createPortal } from "react-dom";
@@ -276,8 +277,9 @@ export function TaskRow({
   isToday: boolean;
 }) {
   const [menu, setMenu] = useState(false);
-  const [sheet, setSheet] = useState<null | "priority" | "deadline" | "time" | "move" | "remind" | "schedule" | "area">(null);
+  const [sheet, setSheet] = useState<null | "priority" | "deadline" | "time" | "move" | "remind" | "schedule" | "area" | "fill">(null);
   const minutes = useTimerMinutes(task);
+  const fill = task.status === "open" ? fillInFor(state, task.id) : null;
   const running = !!task.timerStartedAt;
   const move = useMoveTask(state, actions, onToggle);
   const primary = running ? (
@@ -332,6 +334,11 @@ export function TaskRow({
           <StepList task={task} actions={actions} compact />
         </div>
         <div className="task-actions row gap center-y">
+          {fill && (
+            <button className="btn small primary-soft" onClick={() => setSheet("fill")} aria-label={`Fill in the answer for ${task.title}`}>
+              Fill in
+            </button>
+          )}
           {primary}
           <button className="btn small ghost move-btn" onClick={() => setSheet("move")} aria-label={`Move ${task.title} to another day`}>
             Move
@@ -362,6 +369,7 @@ export function TaskRow({
           ]}
         />
       )}
+      {sheet === "fill" && fill && <FillInSheet task={task} kind={fill} state={state} actions={actions} onClose={() => setSheet(null)} />}
       {sheet === "deadline" && <DeadlineSheet task={task} state={state} actions={actions} onClose={() => setSheet(null)} />}
       {sheet === "schedule" && <ScheduleSheet task={task} state={state} actions={actions} date={isToday ? state.today : state.tomorrow.date} onClose={() => setSheet(null)} />}
       {sheet === "remind" && <ReminderSheet state={state} actions={actions} task={task} onClose={() => setSheet(null)} />}

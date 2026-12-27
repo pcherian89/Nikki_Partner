@@ -136,7 +136,7 @@ test("safe to spend: both outcomes while loan relief is pending; refused relief 
   const base = { cash, dues, earmarks: [{ id: "r", name: "Emergency reserve", amount: P(30000) }], today: TODAY, livingMonthly: P(15000), livingOverride: { amount: P(9000), until: "2027-01-01" } };
   const pending = calc.safeToSpend({ ...base, moratorium: { status: "pending", from: null, until: null, written: false } });
   assert.equal(pending.spendable, P(4000));
-  assert.deepEqual(pending.ifEmiDue, { spendable: 0, shortfall: P(66000), emi: P(70000) });
+  assert.deepEqual(pending.ifEmiDue, { spendable: 0, shortfall: P(66000), emi: P(70000), date: null });
   const denied = calc.safeToSpend({ ...base, moratorium: { status: "denied", from: null, until: null, written: false } });
   assert.equal(denied.spendable, 0);
   assert.equal(denied.shortfall, P(66000));
@@ -321,9 +321,8 @@ test("chat: can I afford it? answers from the calculator with both loan outcomes
   const m = await say("Can I afford ₹15,000 for a trip?");
   // No reserve has been set aside yet (the plan's reserve is a target), so it isn't subtracted.
   assert.match(m.text, /you have ₹34,000 you could spend/);
-  assert.match(m.text, /₹36,000 short of covering what's due/);
-  assert.match(m.text, /I wouldn't commit to ₹15,000 for the trip/);
-  assert.match(m.text, /Is your next EMI date confirmed\?/);
+  assert.match(m.text, /If the EMI is still due, your cash wouldn't cover it/);
+  assert.match(m.text, /I wouldn't commit to ₹15,000 for the trip yet/);
 });
 
 test("chat: loan relief news updates the debt goal; a property offer is never cash", async () => {

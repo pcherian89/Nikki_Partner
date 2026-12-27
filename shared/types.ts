@@ -380,6 +380,8 @@ export interface AppState {
   itemAreas: Record<string, string>;
   /** Money and the recovery plan (Home's Money section). */
   money: MoneyState;
+  /** The land sale (personal space only; null elsewhere). */
+  land: LandState | null;
   /** One responsibility (final release): what is attached to a task: your promise, and the email it came from. */
   taskLinks?: Record<string, TaskLinks>;
   /** Today and the next six days, computed once for Today, Tomorrow and Week. */
@@ -670,6 +672,16 @@ export interface NextPlanDraft {
   made: string;
   items: { date: string; title: string; area: string; goalId: string | null; session: boolean }[];
 }
+export type FillInKind = "cards" | "balance" | "bank";
+export interface MoneyCard {
+  id: string;
+  name: string;
+  owed: number | null;
+  owedAsOf: string | null;
+  apr: number | null;
+  minimum: number | null;
+  dueDay: number | null;
+}
 export interface MoneyState {
   active: boolean;
   plan: { name: string; start: string; end: string } | null;
@@ -680,13 +692,23 @@ export interface MoneyState {
     shortfall: number;
     horizonEnd: string;
     horizonReason: "next income" | "30 days";
-    ifEmiDue: { spendable: number; shortfall: number; emi: number } | null;
+    ifEmiDue: { spendable: number; shortfall: number; emi: number; date: string | null } | null;
+    /** False when the balance is more than 3 days old: show the facts and ask for today's balance, never a shortfall or limit. */
+    trusted: boolean;
+    /** The plan's everyday allowance per day, a guide while the balance can't be trusted. */
+    planPerDay: number;
     lines: { label: string; amount: number; date: string | null }[];
     /** Living budget from the last balance to horizonEnd: spent so far, left, per day, and how far over. */
     living: { since: string; budget: number; spent: number; left: number; perDay: number; over: number } | null;
     /** Spending limit until horizonEnd: the plan's everyday allowance, or less when cash can't cover it (tight). */
     limit: { total: number; perDay: number; days: number; planPerDay: number; tight: boolean } | null;
   } | null;
+  /** Credit cards you told Nikki about (debt, never cash): owed now, APR, monthly minimum, due day. Highest APR first. */
+  cards: MoneyCard[];
+  /** Total owed on cards whose balance you gave (null when none given). */
+  cardDebt: number | null;
+  /** Open tasks that take an answer right on the task (a small form), e.g. the card register. */
+  fillIns: { taskId: string; kind: FillInKind }[];
   /** This month's spending by category (expenses you told Nikki about), largest first. */
   spendByCategory: { category: string; amount: number }[];
   nextBills: { title: string; amount: number; date: string | null; conditional: boolean }[];
@@ -713,4 +735,45 @@ export interface MoneyDetail extends MoneyState {
   closedMonths: { month: string; income: number; spend: number; debtPaid: number; closing: number }[];
   planProgress: { total: number; done: number; onList: number; sessions: number; nextUp: { id: string; title: string; date: string | null }[] } | null;
   windowDay: string | null;
+}
+
+// ---------- the land sale (27 Dec) ----------
+export type LandStage = "not_contacted" | "message_sent" | "replied" | "working" | "buyer_enquiry" | "site_visit" | "not_fit";
+export interface LandBroker {
+  id: string;
+  name: string;
+  place: string;
+  phone: string;
+  priority: "A" | "B";
+  stage: LandStage;
+  notFitReason: string;
+  /** The five questions, by index ("0".."4"), each with the broker's answer in a few words. */
+  answers: Record<string, string>;
+  feeTerms: string;
+  priceView: string;
+  notes: string;
+  exclusiveAsked: boolean;
+  messagedOn: string | null;
+  visitOn: string | null;
+}
+export interface LandState {
+  active: boolean;
+  brokers: LandBroker[];
+  /** Targets counted from the broker cards, never typed by hand. */
+  counters: { key: string; label: string; n: number; target: number; by: string }[];
+  /** Worked back from your deadline (empty until you give one). */
+  checkpoints: { label: string; date: string; passed: boolean }[];
+  /** Real decisions only: the deadline question, exclusive rights asked, the review's "widen the search?". */
+  decisions: { key: string; text: string; choices: string[] }[];
+  start: string;
+  review: string;
+  deadline: string | null;
+  priceLow: number | null;
+  priceHigh: number | null;
+  message: string;
+  followup: string;
+  /** Open land sale tasks due today or earlier. */
+  todo: number;
+  /** One line for Home, the morning note and Nikki's summary. */
+  line: string;
 }

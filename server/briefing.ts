@@ -1,3 +1,4 @@
+import { brainFacts, brainLines } from "./brain.js";
 import { searchDocuments, sourceLine } from "./google/drive.js";
 import { clockIso, currentPlan, getProfile, getSetting, setSetting, type DB } from "./db.js";
 import { aboutMeBlock } from "./contextMemory.js";
@@ -177,6 +178,9 @@ export async function gatherDay(db: DB, tz: string, date?: string, o: { useAi?: 
   if (proposals) waitingOnYou.push({ text: `${proposals} suggestion${proposals === 1 ? "" : "s"} waiting for your Confirm`, source: "Chat" });
   if (approvals) waitingOnYou.push({ text: `${approvals} action${approvals === 1 ? "" : "s"} waiting for your approval`, source: "Context → Approvals" });
   if (waitingOnYou.length) sections.push({ id: "waiting", heading: "Waiting on you in Nikki", lines: waitingOnYou });
+  // One brain: the same money, plan and land sale facts the chat and Home use (27 Dec).
+  const brain = brainLines(brainFacts(db, today));
+  if (brain.length) sections.push({ id: "brain", heading: "Money, plan and land sale", lines: brain.map((text) => ({ text, source: "Nikki's money and plan records" })) });
 
   return { title: `${dayName(day, today)}, ${weekdayOf(day)} ${Number(day.slice(8))}`, sections: sections.filter((s) => s.lines.length || s.id === "schedule"), notes };
 }

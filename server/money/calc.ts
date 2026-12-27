@@ -8,7 +8,9 @@
  * - Not cash, ever: card limits, loans, investments, expected salary, property value or offers.
  * - Safe to spend now = cash − unpaid essential bills and debt payments until the next reliable income (30 days when
  *   unknown) − living costs until then − money set aside. Shown at zero or above; a shortfall is shown separately.
- * - A balance older than 7 days is labelled stale, never shown as precise.
+ * - A balance older than 3 days can't be trusted: Nikki asks for today's instead of showing a shortfall or a limit
+ *   worked out from it (you rarely tell her every spend, so an old balance minus the spends she knows is a guess).
+ * - Everyday living runs from the balance's date, so it is only used while that balance is recent (see above).
  */
 
 export type AccountKind = "bank" | "cash" | "card" | "loan";
@@ -63,7 +65,7 @@ export interface Moratorium {
   written: boolean;
 }
 
-export const STALE_DAYS = 7;
+export const STALE_DAYS = 3;
 
 const dayDiff = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
 
@@ -105,7 +107,8 @@ const isAfter = (e: Entry, snapDate: string) => e.date > snapDate || (e.date ===
 
 export function reconciledCash(accounts: Account[], snapshots: Snapshot[], entries: Entry[], today: string): CashResult {
   const liquid = new Set(accounts.filter((a) => LIQUID.includes(a.kind)).map((a) => a.id));
-  const live = [...snapshots].sort((a, b) => (a.asOf < b.asOf ? -1 : a.asOf > b.asOf ? 1 : 0));
+  // Only bank and cash balances are cash: a card or loan balance is debt and never starts (or zeroes) the sum.
+  const live = snapshots.filter((s) => s.scope === "total" || (s.accountId !== null && liquid.has(s.accountId))).sort((a, b) => (a.asOf < b.asOf ? -1 : a.asOf > b.asOf ? 1 : 0));
   const none: CashResult = { amount: null, asOfDate: null, mode: "none", stale: false, ageDays: null, missing: [], afterIn: 0, afterOut: 0 };
   if (!live.length) return none;
   const latestTotal = [...live].reverse().find((s) => s.scope === "total");
@@ -180,7 +183,11 @@ export interface SafeResult {
   /** How far short you are of covering everything (0 when covered). */
   shortfall: number;
   /** When the loan relief isn't confirmed: the same sum if the EMI is due after all. */
-  ifEmiDue: { spendable: number; shortfall: number; emi: number } | null;
+  ifEmiDue: { spendable: number; shortfall: number; emi: number; date: string | null } | null;
+  /** False when the balance is too old to work from: no shortfall, spare money or limit is shown, only the facts. */
+  trusted: boolean;
+  /** The plan's everyday allowance per day (whole rupees), shown as a guide when the balance can't be trusted. */
+  planPerDay: number;
   /** The living budget for this stretch: from your last balance to the horizon, what you've spent of it, what's left. */
   living?: { since: string; budget: number; spent: number; left: number; perDay: number; over: number } | null;
   /**
@@ -218,6 +225,7 @@ export function safeToSpend(o: {
   const horizonEnd = nextIncome ?? addDaysIso(today, 30);
   const lines: SafeLine[] = [];
   let emi = 0;
+  let emiDate: string | null = null;
   for (const d of o.dues) {
     if (d.direction !== "out" || !d.essential) continue;
     const left = (d.amount ?? 0) - d.paid;
@@ -227,6 +235,7 @@ export function safeToSpend(o: {
     if (d.condition === "moratorium") {
       if (o.moratorium.status === "approved" && reliefCovers(o.moratorium, d.dueDate)) continue;
       emi += left;
+      if (d.dueDate && (!emiDate || d.dueDate < emiDate)) emiDate = d.dueDate;
       continue;
     }
     lines.push({ label: d.title, amount: left, date: d.dueDate });
@@ -243,8 +252,9 @@ export function safeToSpend(o: {
   const livingInfo = override === null && o.livingMonthly > 0 ? { since, budget, spent, left: Math.max(0, budget - spent), perDay: days > 0 ? Math.floor(Math.max(0, budget - spent) / days / 100) * 100 : 0, over: Math.max(0, spent - budget) } : null;
   for (const e of o.earmarks) if (e.amount > 0) lines.push({ label: `Set aside: ${e.name}`, amount: e.amount, date: null });
   const committed = lines.reduce((s, l) => s + l.amount, 0);
+  const planPerDay = Math.floor(o.livingMonthly / 30 / 100) * 100;
   if (o.cash.amount === null) {
-    return { known: false, horizonEnd, horizonReason: nextIncome ? "next income" : "30 days", cash: null, lines, spendable: 0, shortfall: 0, ifEmiDue: null, living: livingInfo };
+    return { known: false, horizonEnd, horizonReason: nextIncome ? "next income" : "30 days", cash: null, lines, spendable: 0, shortfall: 0, ifEmiDue: null, living: livingInfo, trusted: false, planPerDay };
   }
   const denied = o.moratorium.status === "denied";
   // Relief refused: the EMI is simply one of the bills. Relief pending or unknown: show both outcomes.
@@ -252,7 +262,7 @@ export function safeToSpend(o: {
   const available = o.cash.amount - (committed - living) - (denied ? emi : 0);
   const total = Math.max(0, Math.min(living, available));
   const limitDays = Math.max(1, days);
-  const limit = { total, perDay: Math.floor(total / limitDays / 100) * 100, days: limitDays, planPerDay: Math.floor(o.livingMonthly / 30 / 100) * 100, tight: available < living };
+  const limit = { total, perDay: Math.floor(total / limitDays / 100) * 100, days: limitDays, planPerDay, tight: available < living };
   if (denied && emi) lines.push({ label: "Education loan EMI", amount: emi, date: null });
   const pendingEmi = !denied && emi > 0;
   return {
@@ -263,9 +273,11 @@ export function safeToSpend(o: {
     lines,
     spendable: Math.max(0, base),
     shortfall: Math.max(0, -base),
-    ifEmiDue: pendingEmi ? { spendable: Math.max(0, base - emi), shortfall: Math.max(0, emi - base), emi } : null,
+    ifEmiDue: pendingEmi ? { spendable: Math.max(0, base - emi), shortfall: Math.max(0, emi - base), emi, date: emiDate } : null,
     living: livingInfo,
     limit,
+    trusted: !o.cash.stale,
+    planPerDay,
   };
 }
 

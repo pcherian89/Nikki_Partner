@@ -4,6 +4,8 @@ import type { AppActions } from "../App";
 import { api } from "../api";
 import { dayWord, monthWord, rupees, STATUS_WORD, typedRupees } from "../money";
 import { AskRow } from "./MoneySection";
+import { CardsSheet } from "./FillIn";
+import { openLand } from "./NikkiAsks";
 
 /**
  * The Money page: everything behind Home's Money section. Where your cash stands and why, your goals, upcoming bills and
@@ -13,6 +15,7 @@ import { AskRow } from "./MoneySection";
 export function MoneyView({ state, actions }: { state: AppState; actions: AppActions }) {
   const [d, setD] = useState<MoneyDetail | null>(null);
   const [failed, setFailed] = useState(false);
+  const [cardsOpen, setCardsOpen] = useState(false);
   const today = state.today;
   const load = useCallback(async () => {
     try {
@@ -52,6 +55,8 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
   if (failed) return <div className="dash area-view money-view"><p className="muted">Couldn't load your money. Try again in a moment.</p></div>;
   if (!d) return <div className="dash area-view money-view"><p className="muted">Loading…</p></div>;
   const s = d.safe;
+  // A balance more than 3 days old: show the facts and ask for today's balance; never a shortfall or limit from it.
+  const old = !!s && !s.trusted;
 
   return (
     <div className="dash area-view money-view" data-area="money">
@@ -73,17 +78,32 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
         {head("Where you stand", s ? `What you have, minus what you'll need before your next income on ${dayWord(s.horizonEnd, today)}` : "What you have, minus what you'll need before your next income")}
         <div className="money-figures">
           <div className={`money-figure tone-cash ${d.cash ? "" : "empty"} ${d.cash?.stale ? "stale" : ""}`}>
-            <span className="money-label">You have</span>
+            <span className="money-label">{old ? "Last balance" : "You have"}</span>
             <strong>{d.cash ? rupees(d.cash.amount) : "Not known yet"}</strong>
-            <span className="money-note">{d.cash ? `on ${dayWord(d.cash.asOfDate, today)}${d.cash.stale ? ", out of date" : ""}` : "Add your balance above"}</span>
+            <span className="money-note">{d.cash ? `on ${dayWord(d.cash.asOfDate, today)}${old ? `, ${d.cash.ageDays} days ago` : ""}` : "Add your balance above"}</span>
           </div>
-          <div className={`money-figure tone-${!s ? "none" : s.shortfall > 0 ? "bad" : (s.ifEmiDue?.shortfall ?? 0) > 0 ? "warn" : "good"}`}>
+          <div className={`money-figure tone-${!s || old ? "none" : s.shortfall > 0 ? "bad" : (s.ifEmiDue?.shortfall ?? 0) > 0 ? "warn" : "good"}`}>
             <span className="money-label">{s ? `Spare until ${dayWord(s.horizonEnd, today)}` : "Spare"}</span>
-            <strong>{s ? (s.shortfall > 0 ? `Short ${rupees(s.shortfall)}` : rupees(s.spendable)) : "Unknown"}</strong>
-            <span className="money-note">{s ? (s.shortfall > 0 ? "you need more than you have" : "what you can spend on extras") : "needs your balance"}</span>
+            <strong>{!s ? "Unknown" : old ? "Needs today's balance" : s.shortfall > 0 ? `Short ${rupees(s.shortfall)}` : rupees(s.spendable)}</strong>
+            <span className="money-note">{!s ? "needs your balance" : old ? "an old balance can't tell what's spare" : s.shortfall > 0 ? "you need more than you have" : "what you can spend on extras"}</span>
           </div>
         </div>
-        {s && (
+        {s && old && (
+          <div className="money-lines-old">
+            <p className="muted small">
+              Your last balance is {d.cash!.ageDays} days old, and Nikki may not know everything you've spent since, so she won't guess what's spare. Tell her today's balance under "Nikki needs from you" or in the chat.
+            </p>
+            {s.lines.filter((l) => !/^Everyday living|^Set aside: /.test(l.label)).length > 0 && (
+              <ul className="money-lines">
+                {s.lines.filter((l) => !/^Everyday living|^Set aside: /.test(l.label)).map((l, i) => (
+                  <li key={i}><span>{l.label}{l.date ? ` (due ${dayWord(l.date, today)})` : ""}</span><span>{rupees(l.amount)}</span></li>
+                ))}
+              </ul>
+            )}
+            {s.ifEmiDue && <p className="muted small">If the bank doesn't pause the education loan EMI, {rupees(s.ifEmiDue.emi)} is due{s.ifEmiDue.date ? ` on ${dayWord(s.ifEmiDue.date, today)}` : ""}.</p>}
+          </div>
+        )}
+        {s && !old && (
           <ul className="money-lines">
             <li><span>You have</span><span>{rupees(d.cash!.amount)}</span></li>
             {s.lines.map((l, i) => (
@@ -96,17 +116,55 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
             ))}
             <li className="total"><span>{s.shortfall > 0 ? "You're short by" : "Spare"}</span><span>{s.shortfall > 0 ? rupees(s.shortfall) : rupees(s.spendable)}</span></li>
             {s.ifEmiDue && (
-              <li className="warn"><span>If the bank doesn't pause the education loan EMI ({rupees(s.ifEmiDue.emi)}), you'd be</span><span>{s.ifEmiDue.shortfall > 0 ? `short ${rupees(s.ifEmiDue.shortfall)}` : `${rupees(s.ifEmiDue.spendable)} spare`}</span></li>
+              <li className="warn"><span>Separately: if the bank doesn't pause the education loan EMI, {rupees(s.ifEmiDue.emi)} is due{s.ifEmiDue.date ? ` on ${dayWord(s.ifEmiDue.date, today)}` : ""}</span><span>{s.ifEmiDue.shortfall > 0 ? "not covered" : "covered"}</span></li>
             )}
           </ul>
         )}
         {d.cash?.missing.length ? <p className="muted small">Not included: {d.cash.missing.join(", ")} (no balance yet).</p> : null}
       </section>
 
+      <button className="card area-section land-line" onClick={openLand} aria-label="Open Land sale">
+        <span className="section-title">Land sale</span>
+        <span className="muted small">{state.land?.active && state.land.brokers.length ? state.land.line : "Track brokers and the sale. Sale money never counts as cash until it arrives."}</span>
+        <span className="chip-link">Open →</span>
+      </button>
+
+      <section className="card area-section" aria-label="Your cards">
+        {head("Your cards", "What you owe on each credit card. Debt, never counted as cash. Pay extra on the highest interest rate first.")}
+        {d.cards.length ? (
+          <>
+            <table className="money-cards">
+              <thead><tr><th>Card</th><th>Owed</th><th>APR</th><th>Minimum</th><th>Due</th></tr></thead>
+              <tbody>
+                {d.cards.map((c) => (
+                  <tr key={c.id}>
+                    <td>{c.name}</td>
+                    <td>{c.owed !== null ? rupees(c.owed) : "—"}</td>
+                    <td>{c.apr !== null ? `${c.apr}%` : "—"}</td>
+                    <td>{c.minimum !== null ? rupees(c.minimum) : "—"}</td>
+                    <td>{c.dueDay ? `day ${c.dueDay}` : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {d.cardDebt !== null && <p className="muted small">Owed on cards in all: {rupees(d.cardDebt)}{d.cards.find((c) => c.owed !== null) ? `, as of ${dayWord(d.cards.filter((c) => c.owedAsOf).map((c) => c.owedAsOf!).sort()[0], today)}, less payments you've told Nikki about since` : ""}.</p>}
+          </>
+        ) : null}
+        <button className="btn small" onClick={() => setCardsOpen(true)}>{d.cards.length ? "Update cards" : "Add your cards"}</button>
+        {cardsOpen && <CardsSheet state={state} actions={actions} onClose={() => setCardsOpen(false)} />}
+      </section>
+
       {s?.living && s.living.budget > 0 && (
         <section className="card area-section" aria-label="Everyday spending">
           {head("Everyday spending", `Food, fuel, shopping and other day-to-day costs. Your plan allows ${rupees(d.livingMonthly)} a month. Tell Nikki each spend in the chat, like “spent 400 on lunch”, and it shows here.`)}
-          {s.limit && (
+          {old && (
+            <div className="money-limit">
+              <span className="money-label">Your spending limit</span>
+              <strong>Needs today's balance</strong>
+              <span className="muted small">{s.planPerDay > 0 ? `Until then, your plan allows about ${rupees(s.planPerDay)} a day.` : "Tell Nikki today's balance."}</span>
+            </div>
+          )}
+          {s.limit && !old && (
             <div className="money-limit">
               <span className="money-label">Your spending limit</span>
               <strong>{s.limit.total > 0 ? `${rupees(s.limit.perDay)} a day` : "Essentials only"}</strong>
@@ -118,7 +176,7 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
               </span>
             </div>
           )}
-          <div className="money-budget">
+          {!old && <div className="money-budget">
             <div className="row between small">
               <span>Spent since {dayWord(s.living.since, today)}</span>
               <span>
@@ -133,7 +191,7 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
                 ? `${rupees(s.living.over)} more than your plan allows until ${dayWord(s.horizonEnd, today)}. Hold anything that can wait.`
                 : `${rupees(s.living.left)} of your plan's allowance left until ${dayWord(s.horizonEnd, today)}.`}
             </p>
-          </div>
+          </div>}
           {d.spendByCategory.length > 0 ? (
             <ul className="money-cats" aria-label="This month by category">
               {d.spendByCategory.map((c) => (
@@ -157,7 +215,7 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
 
       {d.goals.length > 0 && (
         <section className="card area-section" aria-label="Goals">
-          {head("Goals", "Judged on evidence, never on tasks ticked. A goal shows its worst part, so a risk is never averaged away. Tap one to update it.")}
+          {head("Recovery plan goals", "Judged on evidence (what you fill in or tell Nikki), not on tasks ticked. A goal shows its worst part, so a risk is never averaged away. Tap one to update it.")}
           <ul className="dash-list">
             {d.goals.map((g) => (
               <li key={g.id} className={`goal-item s-${g.status}`}>
@@ -230,7 +288,7 @@ export function MoneyView({ state, actions }: { state: AppState; actions: AppAct
 
       {d.planProgress && (
         <section className="card area-section" aria-label="The plan">
-          {head("The plan", "Each step joins your task list 14 days ahead, in its area. Finish, move or remove it there as usual.")}
+          {head("Recovery plan steps", "Each step joins your task list 14 days ahead, in its area. Finish, move or remove it there as usual.")}
           <p className="small">{d.planProgress.done} of {d.planProgress.total} steps done · {d.planProgress.onList} on your task list · {d.planProgress.sessions} coaching sessions (provisional)</p>
           {d.planProgress.nextUp.length > 0 && (
             <ul className="dash-list">

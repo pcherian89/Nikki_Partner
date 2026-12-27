@@ -89,6 +89,31 @@ if (process.env.PREVIEW_SCENARIO === "feb") {
   addMessage(db, { role: "user", text: "Spent 450 on snacks and 300 on software", meta: { kind: "chat" } });
   const sp = await moneyAnswer(db, "Spent 450 on snacks and 300 on software", today);
   addMessage(db, { role: "assistant", text: sp!.text, meta: { kind: "chat", ...sp!.meta } });
+} else if (process.env.PREVIEW_SCENARIO === "brain") {
+  // One brain (27 Dec), example figures and INVENTED brokers only: a 9-day-old balance, a card-register plan step,
+  // the land sale started, and three chat turns (an old-balance question, a card register, a broker update).
+  seed.tasks[1] = { ...seed.tasks[1], task: "List all card balances, APRs and due dates.", planned_date: "2027-01-02" };
+  loadPlan(db, parseSeed(seed), "2026-12-18");
+  ledger.addSnapshot(db, { scope: "total", accountId: null, amount: 412_300, asOfDate: "2026-12-18" });
+  ledger.setMoratorium(db, { status: "pending", from: null, until: null, written: false }, "2026-12-17");
+  const land = await import("../server/land.js");
+  land.addBrokers(db, "Example Realty, Town One, A\nSample Lands, Town Two, A\nDemo Homes, Town Three, A\nTest Plots, Town Four, B");
+  const { syncPlanWindow } = await import("../server/money/plan.js");
+  syncPlanWindow(db, today, true);
+  land.syncLandTasks(db, today);
+  const { moneyAnswer } = await import("../server/money/chat.js");
+  for (const q of ["How much can I spend today?", "Beta replied"]) {
+    if (q === "Beta replied") {
+      const t = "Sample replied, has sold big plots, wants 2% fee";
+      addMessage(db, { role: "user", text: t, meta: { kind: "chat" } });
+      const r = land.landAnswer(db, t, today);
+      addMessage(db, { role: "assistant", text: r!.text, meta: { kind: "chat" } });
+      continue;
+    }
+    addMessage(db, { role: "user", text: q, meta: { kind: "chat" } });
+    const a = await moneyAnswer(db, q, today);
+    addMessage(db, { role: "assistant", text: a!.text, meta: { kind: "chat", ...a!.meta } });
+  }
 } else if (!process.env.PREVIEW_NOPLAN) loadPlan(db, parseSeed(seed), today);
 
 if (!process.env.PREVIEW_EMPTY && !process.env.PREVIEW_NOPLAN && !process.env.PREVIEW_SCENARIO) {

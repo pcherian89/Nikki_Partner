@@ -12,6 +12,7 @@ import { getPlanMeta, syncPlanWindow } from "./plan.js";
 import { recordStatuses } from "./health.js";
 import { moneyTidyV2, moneyTidyV3 } from "./rules.js";
 import { moneyState } from "./summary.js";
+import { landState } from "../land.js";
 
 /**
  * Nikki's morning money check (7:30 AM your time, and on the first look at the app each day if the server was asleep):
@@ -49,7 +50,8 @@ export async function moneyDaily(db: DB, today: string, force = false): Promise<
     for (const b of soon) {
       if (b.condition === "moratorium" && s.moratorium === "approved") continue;
       const left = (b.amount ?? 0) - b.paid;
-      if (s.cash.amount < left || s.safe.shortfall > 0) await send(`bill:${b.id}`, `${b.title} due ${day(b.dueDate!)}`, `${rupees(left)} is due and your cash doesn't cover everything before then. Open Money to see what can wait.`, true);
+      if (!s.safe.trusted) await send(`bill:${b.id}`, `${b.title} due ${day(b.dueDate!)}`, `${rupees(left)} is due. Tell Nikki today's balance so she can check it's covered.`, true);
+      else if (s.cash.amount < left || s.safe.shortfall > 0) await send(`bill:${b.id}`, `${b.title} due ${day(b.dueDate!)}`, `${rupees(left)} is due and your cash doesn't cover everything before then. Open Money to see what can wait.`, true);
     }
   }
   const fresh = s.suggestions.filter((x) => !x.done && x.date === today);
@@ -97,13 +99,15 @@ export function morningNote(db: DB, today: string, s: MoneyState): string | null
   const l = s.safe?.living;
   const lim = limitLine(s, today);
   if (lim) lines.push(`• ${lim}`);
-  if (l && l.budget > 0 && s.safe && l.spent > 0) lines.push(l.over > 0 ? `• Everyday spending is ${rupees(l.over)} over what your plan allows until ${day(s.safe.horizonEnd)}. Only what can't wait, please.` : `• Spent so far: ${rupees(l.spent)} of the ${rupees(l.budget)} your plan allows until ${day(s.safe.horizonEnd)}.`);
+  if (l && l.budget > 0 && s.safe?.trusted && l.spent > 0) lines.push(l.over > 0 ? `• Everyday spending is ${rupees(l.over)} over what your plan allows until ${day(s.safe.horizonEnd)}. Only what can't wait, please.` : `• Spent so far: ${rupees(l.spent)} of the ${rupees(l.budget)} your plan allows until ${day(s.safe.horizonEnd)}.`);
   if (todays.length) lines.push(`• From your plan today: ${todays.slice(0, 3).map((t) => t.title).join("; ")}${todays.length > 3 ? ` (and ${todays.length - 3} more in Today)` : ""}.`);
   else if (today < meta.start) {
     const first = db.prepare("SELECT title FROM tasks WHERE deleted = 0 AND status = 'open' AND project_id = ? AND planned_date >= ? ORDER BY planned_date LIMIT 1").get(project, today) as { title: string } | undefined;
     lines.push(`• Your plan starts ${day(meta.start)}.${first ? ` First up: ${first.title}.` : ""}`);
   } else lines.push("• No plan tasks today.");
-  const ask = s.asks[0];
+  const land = landState(db, today);
+  if (land.active && land.brokers.length) lines.push(`• Land sale: ${land.line}`);
+  const ask = s.asks[0] ?? land.decisions.find((d) => d.key === "deadline");
   if (ask) lines.push(`• I need from you: ${ask.text}`);
   if (s.review) lines.push(`• Weekly review: ${s.review.priorities[0] ?? "five minutes on cash, this week's bills and your goals."} Open Money to go through it.`);
   lines.push("Tell me what you spend as you go (\"spent 400 on lunch\") and I'll keep your cash up to date.");

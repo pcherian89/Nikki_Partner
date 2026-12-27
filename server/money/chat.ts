@@ -22,10 +22,13 @@ import {
   setLivingOverride,
   setMoratorium,
   setCardBill,
+  setCardRegister,
+  type CardInput,
   undoEntry,
   updateTemplate,
 } from "./ledger.js";
 import { moneyState } from "./summary.js";
+import { verifyMatchingMilestone } from "./fillin.js";
 
 /**
  * Talking to Nikki about money. Plain messages ("I spent ₹3,500 on groceries", "salary came in", "my balance is 80k",
@@ -42,7 +45,8 @@ export type MoneyProposal =
   | { type: "template_day"; templateId: string; title: string; day: number }
   | { type: "living_override"; amount: number; until: string }
   | { type: "due"; title: string; amount: number; date: string; category: string }
-  | { type: "cards"; cards: { name: string; amount: number | null; day: number }[] };
+  | { type: "cards"; cards: { name: string; amount: number | null; day: number }[] }
+  | { type: "card_register"; cards: CardInput[] };
 
 export interface MoneyReply {
   text: string;
@@ -145,10 +149,17 @@ function accountIn(db: DB, text: string, after = /\b(?:in|from)\b/): string | nu
   return n.replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+/**
+ * Something to do, not money that already moved (27 Dec: "Follow up with Ravi who paid me 20000" was saved as income,
+ * "Call the bank about the 50k loan balance" became a balance). These go to Nikki's understanding step and planner.
+ */
+const TASK_LIKE = /^\s*(?:please\s+|can you\s+|could you\s+)?(?:follow[ -]?up|remind|call|ring|phone|ask|e-?mail|mail|message|msg|text|whatsapp|chase|check (?:with|on|if|whether)|talk to|speak to|meet|tell|send|book|plan|schedule|pay|transfer|move|get|collect|find|look into|sort out|arrange)\b|\b(?:follow[ -]?up|remind me|don'?t forget|need to|have to|has to|got to|must|todo|to-do)\b/i;
+
 /** True when the message is about money and Nikki's money step should answer it rather than the planner. */
 export function isMoneyMessage(text: string): boolean {
   if (text.length > 400 || NOT_MONEY.test(text)) return false;
   if (AFFORD.test(text) || STATUS.test(text)) return true;
+  if (TASK_LIKE.test(text)) return false;
   if (NOT_CASH.test(text)) return false;
   if (spendParts(text)) return true;
   if (RELIEF.test(text) && RELIEF_NEWS.test(text)) return true;
@@ -186,6 +197,45 @@ export function parseCards(text: string): { name: string; amount: number | null;
   return out.length ? out : null;
 }
 
+const OWED = /\b(?:balance|owe[sd]?|outstanding|debt|used|spent on it)\b/i;
+const APR_RE = /(\d{1,2}(?:\.\d{1,2})?)\s*%|\b(?:apr|interest(?: rate)?)\s*(?:of|is|at|:)?\s*(\d{1,2}(?:\.\d{1,2})?)\b/i;
+const MIN_RE = /\b(?:min(?:imum)?(?:\s+(?:payment|due|amount))?)\s*(?:of|is|:)?\s*((?:₹|rs\.?|inr)?\s*[\d,.]+\s*(?:k|lakhs?|l|thousand)?)/i;
+
+/**
+ * The card register in one message (27 Dec): "SBI card balance 45k at 42%, minimum 2,250 due 10th; Axis 30,000 at
+ * 36% due 7th; IndusInd owes 20k, 40% APR". Each card named by its bank, with what is owed and, when given, its APR,
+ * minimum and due day. Debt, never cash. Null when the message isn't that.
+ */
+export function parseCardRegister(text: string): CardInput[] | null {
+  if (!/\bcards?\b/i.test(text) || !(OWED.test(text) || APR_RE.test(text))) return null;
+  const hits: { at: number; name: string }[] = [];
+  for (const [re, name] of BANKS) {
+    const g = new RegExp(re.source, "gi");
+    let m: RegExpExecArray | null;
+    while ((m = g.exec(text))) hits.push({ at: m.index, name });
+  }
+  hits.sort((a, b) => a.at - b.at);
+  const uniq = hits.filter((h, i) => i === 0 || h.name !== hits[i - 1].name);
+  if (!uniq.length) return null;
+  const out: CardInput[] = [];
+  uniq.forEach((h, i) => {
+    let part = text.slice(h.at, i + 1 < uniq.length ? uniq[i + 1].at : undefined);
+    const aprM = APR_RE.exec(part);
+    const apr = aprM ? Number(aprM[1] ?? aprM[2]) : null;
+    if (aprM) part = part.replace(aprM[0], " ");
+    const minM = MIN_RE.exec(part);
+    const minimum = minM ? allAmounts(minM[1])[0] ?? null : null;
+    if (minM) part = part.replace(minM[0], " ");
+    const dayM = DAY_RE.exec(part);
+    const day = dayM ? Number(dayM[1] ?? dayM[2] ?? dayM[3] ?? dayM[4]) : null;
+    if (dayM) part = part.replace(dayM[0], " ");
+    const owed = allAmounts(part)[0] ?? null;
+    if (owed === null && apr === null && minimum === null) return;
+    out.push({ name: h.name, owed, apr: apr !== null && apr > 0 && apr <= 100 ? apr : null, minimum, dueDay: day && day >= 1 && day <= 31 ? day : null });
+  });
+  return out.length && out.some((c) => c.owed !== null || c.apr !== null) ? out : null;
+}
+
 /** Reads a money message with code. Returns a proposal, an answer, or null when the code can't tell. */
 export function parseMoney(db: DB, text: string, today: string): { proposal: MoneyProposal } | { answer: "afford" | "status"; amount: number | null; what: string } | null {
   const t = text.trim();
@@ -195,6 +245,8 @@ export function parseMoney(db: DB, text: string, today: string): { proposal: Mon
     return { answer: "afford", amount: amounts[0] ?? null, what: what.replace(/\?$/, "") };
   }
   if (STATUS.test(t) && !amounts.length) return { answer: "status", amount: null, what: "" };
+  const register = parseCardRegister(t);
+  if (register) return { proposal: { type: "card_register", cards: register } };
   const cards = parseCards(t);
   if (cards) return { proposal: { type: "cards", cards } };
   if (RELIEF.test(t) && RELIEF_NEWS.test(t)) {
@@ -314,6 +366,10 @@ export function describeProposal(db: DB, p: MoneyProposal, today: string): Money
       return { text: `${p.title}: ${rupees(p.amount)} due ${nice(p.date, today)}. Shall I add it to your bills?`, meta: { moneyProposal: p, quickReplies: ["Yes, add it", "No"] } };
     case "cards":
       return applyProposal(db, p, today);
+    case "card_register": {
+      const list = p.cards.map((c) => `${c.name}: ${[c.owed !== null ? `${rupees(c.owed)} owed` : "", c.apr !== null ? `${c.apr}% APR` : "", c.minimum !== null ? `minimum ${rupees(c.minimum)}` : "", c.dueDay ? `due on day ${c.dueDay}` : ""].filter(Boolean).join(", ")}`).join("; ");
+      return { text: `Your cards (what you owe, not cash): ${list}. Shall I save them to your money record?`, meta: { moneyProposal: p, quickReplies: ["Yes, save them", "No"] } };
+    }
   }
 }
 
@@ -387,13 +443,22 @@ export function applyProposal(db: DB, p: MoneyProposal, today: string): MoneyRep
         done = `Saved your card due dates: ${list}. Each is now its own monthly bill.${missing.length ? ` What's the minimum due on ${missing.length === 1 ? `your ${missing[0]} card` : missing.join(", ").replace(/, ([^,]*)$/, " and $1") + " cards"}? Say, for example, "${missing[0]} card minimum 3,000 due on ${ord(p.cards.find((c) => c.name === missing[0])!.day)}". Until then I keep counting your card minimums as one amount on the earliest date, so nothing is missed.` : ""}`;
         break;
       }
+      case "card_register": {
+        const saved = setCardRegister(db, p.cards, today);
+        const verified = verifyMatchingMilestone(db, "cards", today, "From the cards you told Nikki in chat.");
+        const owed = saved.filter((c) => c.owed !== null).reduce((a, c) => a + (c.owed ?? 0), 0);
+        const top = [...saved].filter((c) => c.apr !== null).sort((a, b) => (b.apr ?? 0) - (a.apr ?? 0))[0];
+        const gaps = saved.filter((c) => c.owed === null || c.apr === null || c.minimum === null || !c.dueDay).map((c) => c.name);
+        done = `Saved. You owe ${rupees(owed)} on your cards in all (debt, not counted as cash).${top ? ` ${top.name} charges the most interest (${top.apr}%), so any extra payment goes there first.` : ""}${verified ? " I've ticked the card register step in your plan." : ""}${gaps.length ? ` Still missing for ${gaps.join(", ")}: the balance, APR, minimum or due day. Tell me when you have them.` : ""}`;
+        break;
+      }
       case "due":
         addOneOffDue(db, { direction: "out", title: p.title, category: p.category, essential: true, amount: p.amount, dueDate: p.date, confirmed: true });
         done = `Added ${p.title} (${rupees(p.amount)}, due ${nice(p.date, today)}) to your bills.`;
         break;
     }
   })();
-  if (p.type === "cards" || p.type === "due" || p.type === "template_day") syncBillTasks(db, today, notifyTz(db));
+  if (p.type === "cards" || p.type === "card_register" || p.type === "due" || p.type === "template_day") syncBillTasks(db, today, notifyTz(db));
   const s = moneyState(db, today);
   const budget = p.type === "entry" && p.kind === "expense" ? `${budgetLine(s, today)} ${limitLine(s, today)}`.trim() : "";
   return { text: `${done} ${pictureLine(s, today)} ${budget}`.trim(), meta: entryId ? { money: true, entryId } : { money: true } };
@@ -401,11 +466,11 @@ export function applyProposal(db: DB, p: MoneyProposal, today: string): MoneyRep
 
 /**
  * After a spend: where you are against the living budget (your plan's monthly amount, counted from your last balance
- * to your next income), so every spend gets an answer, not just a receipt.
+ * to your next income), so every spend gets an answer, not just a receipt. Only with a balance recent enough to trust.
  */
 export function budgetLine(s: MoneyState, today: string): string {
   const l = s.safe?.living;
-  if (!l || !s.safe || l.budget <= 0) return "";
+  if (!l || !s.safe || !s.safe.trusted || l.budget <= 0) return "";
   const until = nice(s.safe.horizonEnd, today);
   const when = nice(l.since, today);
   const from = l.since === today ? "Everyday spending today" : when === "yesterday" ? "Everyday spending since yesterday" : `Everyday spending since ${when}`;
@@ -416,7 +481,8 @@ export function budgetLine(s: MoneyState, today: string): string {
 /** Your spending limit in one sentence: per day and in total until your next income, and why when it's tight. */
 export function limitLine(s: MoneyState, today: string): string {
   const L = s.safe?.limit;
-  if (!L || !s.safe || !s.cash) return "";
+  // An old balance gives no limit: pictureLine already asks for today's balance and gives the plan's daily guide.
+  if (!L || !s.safe || !s.cash || !s.safe.trusted) return "";
   const until = nice(s.safe.horizonEnd, today);
   const fresh = s.cash.asOfDate === today ? "" : ` This uses your balance from ${nice(s.cash.asOfDate, today)}; tell me today's balance for an exact figure.`;
   if (L.total <= 0) return `Spending limit until ${until}: nothing beyond essentials, because your cash doesn't cover what's due.${fresh}`;
@@ -424,19 +490,45 @@ export function limitLine(s: MoneyState, today: string): string {
   return L.tight ? `${base} That's less than the ${rupees(L.planPerDay)} a day your plan allows, because your cash is short.${fresh}` : `${base}${fresh}`;
 }
 
-/** Where money stands, in plain words: what you have, what you'll need before your next income, and what's left. */
+/** The education loan EMI as its own fact with its date: a "what if", never added into a headline shortfall. */
+export function emiLine(s: MoneyState, today: string): string {
+  const e = s.safe?.ifEmiDue;
+  if (!e || !s.safe) return "";
+  const when = e.date ? ` on ${nice(e.date, today)}` : "";
+  const base = `If the bank doesn't pause the education loan EMI, ${rupees(e.emi)} is due${when}`;
+  if (!s.safe.trusted) return `${base}.`;
+  return e.shortfall > 0 ? `${base}, which your cash wouldn't cover, so the bank's answer matters.` : `${base}; you could still cover it.`;
+}
+
+const billLabel = (label: string) => label.replace(/^\w/, (c) => c.toLowerCase());
+
+/**
+ * Where money stands, in plain words. With a recent balance: what you have, what you'll need before your next income,
+ * and what's left. With an old one: only the facts Nikki knows, and a request for today's balance, because an old
+ * balance minus the spends she was told about is a guess, never a shortfall.
+ */
 export function pictureLine(s: MoneyState, today: string): string {
-  if (!s.cash) return "I still need your current bank balance to work out what's spare.";
+  if (!s.cash) return "I don't know your bank balance yet. Tell me what's in your bank today and I'll work out what's spare and your daily limit.";
   const w = nice(s.cash.asOfDate, today);
+  const on = w === "yesterday" || w === "today" ? w : `on ${w}`;
+  const emi = emiLine(s, today);
+  if (s.safe && !s.safe.trusted) {
+    const until = nice(s.safe.horizonEnd, today);
+    let line = `Your last balance is from ${on}, ${s.cash.ageDays} days ago, so I don't know what you have today. Tell me today's balance and I'll work out what's spare and your daily limit.`;
+    if (s.safe.planPerDay > 0) line += ` Until then, your plan allows about ${rupees(s.safe.planPerDay)} a day for everyday spending.`;
+    const bills = s.safe.lines.filter((l) => !/^Everyday living/.test(l.label) && !/^Set aside: /.test(l.label));
+    if (bills.length) line += ` Due before ${until}: ${bills.map((b) => `${billLabel(b.label)} ${rupees(b.amount)}`).join(", ")}.`;
+    return emi ? `${line} ${emi}` : line;
+  }
   const since = s.safe?.living?.spent ? ", less what you've told me you spent since" : "";
-  let line = s.cash.asOfDate === today && !since ? `You have ${rupees(s.cash.amount)}.` : `You have ${rupees(s.cash.amount)} (from your balance ${w === "yesterday" || w === "today" ? w : `on ${w}`}${since}${s.cash.stale ? "; that balance is out of date" : ""}).`;
+  let line = s.cash.asOfDate === today && !since ? `You have ${rupees(s.cash.amount)}.` : `You have ${rupees(s.cash.amount)} (from your balance ${on}${since}).`;
   if (s.safe) {
     const until = nice(s.safe.horizonEnd, today);
     const need = s.safe.lines.reduce((a, l) => a + l.amount, 0);
-    const what = s.safe.lines.map((l) => (/^Everyday living/.test(l.label) ? "everyday living" : l.label.replace(/^Set aside: /, "").replace(/^\w/, (c) => c.toLowerCase()))).join(", ");
+    const what = s.safe.lines.map((l) => (/^Everyday living/.test(l.label) ? "everyday living" : billLabel(l.label.replace(/^Set aside: /, "")))).join(", ");
     line += need ? ` Until ${until} you need about ${rupees(need)}${what ? ` (${what})` : ""}` : ` Nothing is due before ${until}`;
     line += s.safe.shortfall > 0 ? `, so you're ${rupees(s.safe.shortfall)} short.` : need ? `, so ${rupees(s.safe.spendable)} is spare.` : `, so all of it is spare.`;
-    if (s.safe.ifEmiDue) line += s.safe.ifEmiDue.shortfall > 0 ? ` If the bank doesn't pause the education loan EMI (${rupees(s.safe.ifEmiDue.emi)}), you'd be ${rupees(s.safe.ifEmiDue.shortfall)} short.` : ` Even with the education loan EMI you'd have ${rupees(s.safe.ifEmiDue.spendable)} spare.`;
+    if (emi) line += ` ${emi}`;
   }
   return line;
 }
@@ -446,19 +538,19 @@ export function affordAnswer(s: MoneyState, amount: number | null, what: string,
   const thing = amount ? (art ? `${art[1].toLowerCase() === "the" ? "the" : "a"} ${rupees(amount)} ${art[2]}` : `${rupees(amount)}${what ? ` for ${/^(a|an|the|my|your)\s/i.test(what) || /s$/i.test(what) ? what : `the ${what}`}` : ""}`) : what || "that";
   if (!s.cash) return `I can't tell yet, because I don't know your current balance. What's in your bank today? Once I have that, I'll work it out against your bills, living costs and reserve.`;
   if (!s.safe) return pictureLine(s, today);
+  if (!s.safe.trusted) return `I can't say safely yet: your last balance is ${s.cash.ageDays} days old, and I may not know everything you've spent since. What's in your bank today? Then I'll check ${thing} against your bills and living costs.`;
   const facts = s.safe.lines.map((l) => `${l.label.replace(/^Set aside: /, "")} ${rupees(l.amount)}`).join(", ");
   const until = nice(s.safe.horizonEnd, today);
-  const stale = s.cash.stale ? ` Your balance is ${s.cash.ageDays} days old, so check it first.` : "";
   if (s.safe.ifEmiDue) {
-    const relief = s.safe.spendable > 0 ? `If the bank has approved zero EMI payments and there are no other bills, you have ${rupees(s.safe.spendable)} you could spend until ${until}.` : `Even if the bank has approved zero EMI payments, nothing is free to spend until ${until}.`;
-    const emi = s.safe.ifEmiDue.shortfall > 0 ? ` If the EMI is still due, you can't safely spend anything: you'd be ${rupees(s.safe.ifEmiDue.shortfall)} short of covering what's due, and you need to talk to the lender urgently.` : ` Even with the EMI due you'd have ${rupees(s.safe.ifEmiDue.spendable)}.`;
-    const verdict = amount && amount <= Math.min(s.safe.spendable, s.safe.ifEmiDue.spendable) ? ` ${cap(thing)} fits either way.` : amount ? ` I wouldn't commit to ${thing}.` : "";
-    return `${relief}${emi}${verdict} Is your next EMI date confirmed?${stale}\n\nWorked from: cash ${rupees(s.cash.amount)}; ${facts}.`;
+    const relief = s.safe.spendable > 0 ? `If the bank pauses the EMI, you have ${rupees(s.safe.spendable)} you could spend until ${until}.` : `Even if the bank pauses the EMI, nothing is free to spend until ${until}.`;
+    const emi = s.safe.ifEmiDue.shortfall > 0 ? ` If the EMI is still due, your cash wouldn't cover it, so I'd wait for the bank's answer before spending on extras.` : ` Even with the EMI due you'd have ${rupees(s.safe.ifEmiDue.spendable)}.`;
+    const verdict = amount && amount <= Math.min(s.safe.spendable, s.safe.ifEmiDue.spendable) ? ` ${cap(thing)} fits either way.` : amount ? ` I wouldn't commit to ${thing} yet.` : "";
+    return `${relief}${emi}${verdict}\n\nWorked from: cash ${rupees(s.cash.amount)}; ${facts}.`;
   }
-  if (s.safe.shortfall > 0) return `Not safely. You're already ${rupees(s.safe.shortfall)} short of covering bills, living costs and money set aside until ${until}, so I wouldn't commit to ${thing}.${stale}\n\nWorked from: cash ${rupees(s.cash.amount)}; ${facts}.`;
-  if (amount === null) return `${pictureLine(s, today)}${stale}`;
-  if (amount <= s.safe.spendable) return `Yes, it fits. After ${thing} you'd still have ${rupees(s.safe.spendable - amount)} free until ${until}, with bills, living costs and your reserve covered.${stale}\n\nWorked from: cash ${rupees(s.cash.amount)}; ${facts}.`;
-  return `Not safely. You have ${rupees(s.safe.spendable)} free until ${until}; ${thing} would eat ${rupees(amount - s.safe.spendable)} into money for bills or your reserve.${stale}\n\nWorked from: cash ${rupees(s.cash.amount)}; ${facts}.`;
+  if (s.safe.shortfall > 0) return `Not safely. You're already ${rupees(s.safe.shortfall)} short of covering bills, living costs and money set aside until ${until}, so I wouldn't commit to ${thing}.\n\nWorked from: cash ${rupees(s.cash.amount)}; ${facts}.`;
+  if (amount === null) return pictureLine(s, today);
+  if (amount <= s.safe.spendable) return `Yes, it fits. After ${thing} you'd still have ${rupees(s.safe.spendable - amount)} free until ${until}, with bills, living costs and your reserve covered.\n\nWorked from: cash ${rupees(s.cash.amount)}; ${facts}.`;
+  return `Not safely. You have ${rupees(s.safe.spendable)} free until ${until}; ${thing} would eat ${rupees(amount - s.safe.spendable)} into money for bills or your reserve.\n\nWorked from: cash ${rupees(s.cash.amount)}; ${facts}.`;
 }
 
 export function statusAnswer(s: MoneyState, today: string): string {

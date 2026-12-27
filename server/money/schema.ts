@@ -187,7 +187,28 @@ CREATE TABLE IF NOT EXISTS fin_month_close (
   closing_source TEXT NOT NULL,
   closed_at TEXT NOT NULL
 );
+-- Schema 18 (additive): the land sale (27 Dec). One row per broker: stage, priority, the five answers, fee terms, the
+-- broker's view of the price, and the next step. Names and numbers are app data only, never in the code.
+CREATE TABLE IF NOT EXISTS land_brokers (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  place TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  priority TEXT NOT NULL DEFAULT 'A',
+  stage TEXT NOT NULL DEFAULT 'not_contacted',
+  not_fit_reason TEXT NOT NULL DEFAULT '',
+  answers TEXT NOT NULL DEFAULT '{}',
+  fee_terms TEXT NOT NULL DEFAULT '',
+  price_view TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  exclusive_asked INTEGER NOT NULL DEFAULT 0,
+  messaged_on TEXT,
+  visit_on TEXT,
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 `;
 
 /** Exported with "Export my data" and restored by "Import from a file". */
-export const MONEY_TABLES = ["fin_accounts", "fin_snapshots", "fin_entries", "fin_due", "fin_earmarks", "fin_forecasts", "fin_goals", "plan_items", "fin_milestones", "fin_goal_status", "fin_suggestions", "fin_events", "fin_month_close"];
+export const MONEY_TABLES = ["fin_accounts", "fin_snapshots", "fin_entries", "fin_due", "fin_earmarks", "fin_forecasts", "fin_goals", "plan_items", "fin_milestones", "fin_goal_status", "fin_suggestions", "fin_events", "fin_month_close", "land_brokers"];

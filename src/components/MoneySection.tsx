@@ -27,9 +27,11 @@ export function MoneySection({ state, onOpen }: { state: AppState; actions: AppA
     );
   }
   const s = m.safe;
-  const short = s ? s.shortfall > 0 : false;
-  const emiShort = s?.ifEmiDue?.shortfall ?? 0;
-  const safeTone = !s ? "none" : short ? "bad" : emiShort > 0 ? "warn" : "good";
+  // A balance more than 3 days old can't be worked from: no shortfall or limit, just a request for today's balance.
+  const old = !!s && !s.trusted;
+  const short = s && !old ? s.shortfall > 0 : false;
+  const emiShort = s && !old ? s.ifEmiDue?.shortfall ?? 0 : 0;
+  const safeTone = !s || old ? "none" : short ? "bad" : emiShort > 0 ? "warn" : "good";
   const count = (k: string[]) => m.goals.filter((g) => k.includes(g.status)).length;
   const bad = count(["off_track", "at_risk", "blocked"]);
   const good = count(["on_track", "ahead", "achieved"]);
@@ -44,14 +46,14 @@ export function MoneySection({ state, onOpen }: { state: AppState; actions: AppA
 
       <div className="money-figures">
         <button type="button" className={`money-figure tone-cash ${m.cash ? "" : "empty"} ${m.cash?.stale ? "stale" : ""}`} onClick={onOpen}>
-          <span className="money-label">You have</span>
+          <span className="money-label">{old ? "Last balance" : "You have"}</span>
           <strong>{m.cash ? rupees(m.cash.amount) : "Not told yet"}</strong>
-          <span className="money-note">{m.cash ? `balance from ${dayWord(m.cash.asOfDate, today)}${m.cash.stale ? " · out of date" : ""}` : "tell Nikki your balance"}</span>
+          <span className="money-note">{m.cash ? (old ? `from ${dayWord(m.cash.asOfDate, today)} · tell Nikki today's` : `balance from ${dayWord(m.cash.asOfDate, today)}`) : "tell Nikki your balance"}</span>
         </button>
         <button type="button" className={`money-figure tone-${safeTone}`} onClick={onOpen}>
           <span className="money-label">Spending limit</span>
-          <strong>{s?.limit ? (s.limit.total > 0 ? `${rupees(s.limit.perDay)} a day` : "Essentials only") : "Not known yet"}</strong>
-          <span className="money-note">{s?.limit ? `until ${dayWord(s.horizonEnd, today)}${s.limit.total > 0 ? ` · ${rupees(s.limit.total)} in all` : ""}${short ? ` · short ${rupees(s.shortfall)}` : emiShort > 0 ? ` · short ${rupees(emiShort)} if the EMI is due` : ""}` : "needs your balance"}</span>
+          <strong>{old ? "Needs today's balance" : s?.limit ? (s.limit.total > 0 ? `${rupees(s.limit.perDay)} a day` : "Essentials only") : "Not known yet"}</strong>
+          <span className="money-note">{old ? (s!.planPerDay > 0 ? `your plan allows about ${rupees(s!.planPerDay)} a day` : "tell Nikki your balance") : s?.limit ? `until ${dayWord(s.horizonEnd, today)}${s.limit.total > 0 ? ` · ${rupees(s.limit.total)} in all` : ""}${short ? ` · short ${rupees(s.shortfall)}` : emiShort > 0 ? " · EMI not covered if due" : ""}` : "needs your balance"}</span>
         </button>
         {m.month && (
           <button type="button" className="money-figure tone-month" onClick={onOpen}>
@@ -64,7 +66,7 @@ export function MoneySection({ state, onOpen }: { state: AppState; actions: AppA
         )}
       </div>
 
-      {(goalBits.length > 0 || m.asks.length > 0 || m.review || m.nextPlan) && (
+      {(goalBits.length > 0 || m.review || m.nextPlan) && (
         <p className="money-glance">
           {goalBits.length > 0 && (
             <span>
@@ -73,10 +75,9 @@ export function MoneySection({ state, onOpen }: { state: AppState; actions: AppA
               {goalBits.filter((b) => !b.endsWith("attention")).join(" · ")}
             </span>
           )}
-          {(m.asks.length > 0 || m.review || m.nextPlan) && (
+          {(m.review || m.nextPlan) && (
             <button type="button" className="money-needs" onClick={onOpen}>
               {[
-                m.asks.length ? `${m.asks.length} ${m.asks.length === 1 ? "answer" : "answers"} needed` : "",
                 m.review ? "weekly review" : "",
                 m.nextPlan ? "next 30 days to approve" : "",
               ].filter(Boolean).join(" · ")} →

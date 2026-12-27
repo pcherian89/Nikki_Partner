@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { moneyState } from "./money/summary.js";
+import { landState, syncLandTasks } from "./land.js";
 import { syncPlanWindow } from "./money/plan.js";
 import type { AppState, TaskLinks, OverrunPreview, Plan, PlanBlock, PlanDraft, Profile, Task, Workspace } from "../shared/types.js";
 import { CONTEXT_FIELDS } from "../shared/types.js";
@@ -60,7 +61,7 @@ import { LIST_FIELDS, recordDecision } from "./contextMemory.js";
 import { addDays, currentInstant, fromMinutes, isValidTimeZone, isValidTime, localDateOf, localNow, toMinutes, weekdayOf } from "./time.js";
 import { freeMinutes, validatePlanDraft, WORK_KINDS, workMinutes } from "./validate.js";
 
-const EMPTY_MONEY: AppState["money"] = { active: false, plan: null, cash: null, safe: null, spendByCategory: [], nextBills: [], month: null, goals: [], asks: [], moratorium: "unknown", suggestions: [], review: null, nextPlan: null };
+const EMPTY_MONEY: AppState["money"] = { active: false, plan: null, cash: null, safe: null, cards: [], cardDebt: null, fillIns: [], spendByCategory: [], nextBills: [], month: null, goals: [], asks: [], moratorium: "unknown", suggestions: [], review: null, nextPlan: null };
 
 export function resolveTimezone(profile: Profile, headerTz: string | undefined): string {
   if (isValidTimeZone(profile.timezone)) return profile.timezone;
@@ -74,6 +75,8 @@ export function buildState(db: DB, ws: Workspace, headerTz: string | undefined, 
   const now = localNow(tz);
   // The recovery plan's next 14 days go onto the task list once a day (no-op without a plan).
   if (ws === "personal") syncPlanWindow(db, now.date);
+  // The land sale's tasks (first messages, follow-ups, site visits) come from its broker cards, before tasks are listed.
+  if (ws === "personal") syncLandTasks(db, localNow(tz).date, tz);
   const tasks = listTasks(db);
   const plan = currentPlan(db, now.date);
   let proposal = latestPendingProposal(db);
@@ -155,6 +158,7 @@ export function buildState(db: DB, ws: Workspace, headerTz: string | undefined, 
     taskMeta,
     itemAreas: effectiveItemAreas(db),
     money: ws === "personal" ? moneyState(db, now.date) : EMPTY_MONEY,
+    land: ws === "personal" ? landState(db, now.date) : null,
     taskLinks: taskLinks(db),
     days: computeDays(tasks, facts),
     carryovers: computeCarryovers(db, tasks, facts),

@@ -335,9 +335,23 @@ function taskNotes(db: DB, r: ItemRow): string {
  * task, linked back to its plan item, so finishing, moving or deleting it works as usual. Never creates a task twice.
  * Also notes what happened to earlier ones (done, or removed by you) so the plan's history stays right.
  */
+/**
+ * The task is the one copy you edit (27 Dec, one brain): each plan step takes its status and its day from its task on
+ * every look, not once a day. Done, deleted or moved on the task list shows on the plan straight away.
+ */
+export function followPlanTasks(db: DB): void {
+  const rows = db.prepare("SELECT p.id, p.status, p.planned_date, t.status AS t_status, t.deleted, t.planned_date AS t_day FROM plan_items p LEFT JOIN tasks t ON t.id = p.task_id WHERE p.task_id IS NOT NULL AND p.status IN ('planned', 'scheduled', 'done', 'cancelled')").all() as { id: string; status: string; planned_date: string | null; t_status: string | null; deleted: number | null; t_day: string | null }[];
+  for (const r of rows) {
+    const next = r.t_status === null || r.deleted ? "cancelled" : r.t_status === "done" ? "done" : "scheduled";
+    const day = r.t_day && next === "scheduled" ? r.t_day : r.planned_date;
+    if (next !== r.status || day !== r.planned_date) db.prepare("UPDATE plan_items SET status = ?, planned_date = ?, updated_at = ? WHERE id = ?").run(next, day, clockIso(), r.id);
+  }
+}
+
 export function syncPlanWindow(db: DB, today: string, force = false): number {
   const meta = getPlanMeta(db);
   if (!meta) return 0;
+  followPlanTasks(db);
   if (!force && getSetting(db, "plan_window_day") === today) return 0;
   const horizon = addDaysIso(today, WINDOW_DAYS - 1);
   let created = 0;

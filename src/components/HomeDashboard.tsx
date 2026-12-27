@@ -11,6 +11,8 @@ import { useMoveTask } from "./Today";
 import { AREA_EVENT, AreaView } from "./AreaView";
 import { MoneySection } from "./MoneySection";
 import { MoneyView } from "./MoneyView";
+import { LandView } from "./LandView";
+import { LAND_EVENT, LandLine, NikkiAsks, askCount } from "./NikkiAsks";
 
 /**
  * Home: how the day looks, what needs you, what's next and what Nikki did, in a few seconds.
@@ -37,6 +39,15 @@ type Item = {
 const areaCount = (a: AreaSum) => a.tasks + a.emails + a.owed + (a.meetingsWeek ?? 0) + (a.remindersWeek ?? 0);
 type AreaSum = { id: string; name: string; short: string; tasks: number; dueToday: number; reminders: number; owed: number; emails: number; meetingsWeek?: number; remindersWeek?: number; line: string; alert: boolean };
 type Tile = { count: number; line: string; alert: boolean };
+/** The server counts decisions from email, drafts and promises; the answers Nikki needs (money, land sale) are counted
+ * here from the same state the list uses, so the sentence never says "nothing" above a list that has questions. */
+export function withAnswers(briefing: string, decisions: number, answers: number): string {
+  if (!answers) return briefing;
+  const n = decisions + answers;
+  const line = `${n === 1 ? "One thing below needs" : `${n} things below need`} your decision.`;
+  return briefing.replace(/(One thing below needs|\d+ things below need) your decision\.|Nothing is waiting for a decision\./, line);
+}
+
 type Dashboard = { summary: string; next: Item | null; tiles: { tasks: Tile; schedule: Tile; reminders: Tile; commitments: Tile }; attention: Item[]; areas: AreaSum[]; noArea: number; done?: { kind: "task" | "reminder" | "commitment"; title: string; at: string }[]; more: number; moreToday: number; focus: Item[]; briefing: string; plannedOnToday: number; unsorted: number; notes: string[]; gmail: number };
 
 /** Where each item comes from, said first, so you always know what it is: a task, an email, your calendar… */
@@ -106,14 +117,26 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
       return false;
     }
   });
+  const [landOpen, setLandOpen] = useState(false);
   // The Home tab (or Nikki's name) takes you from an area page back to Home.
   useEffect(() => {
     const back = () => {
       setAreaView(null);
       setMoneyOpen(false);
+      setLandOpen(false);
+    };
+    // The land sale page opens from Home, the Money page and the Personal area.
+    const land = () => {
+      setAreaView(null);
+      setMoneyOpen(false);
+      setLandOpen(true);
     };
     window.addEventListener("nikki:home-tab", back);
-    return () => window.removeEventListener("nikki:home-tab", back);
+    window.addEventListener(LAND_EVENT, land);
+    return () => {
+      window.removeEventListener("nikki:home-tab", back);
+      window.removeEventListener(LAND_EVENT, land);
+    };
   }, []);
   const [pickArea, setPickArea] = useState<Item | null>(null);
   const [more, setMore] = useState<Item | null>(null);
@@ -348,13 +371,14 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
   // The simpler Home (preview): a briefing, one list of what genuinely needs you, and what Nikki did.
   function simpleHome() {
     const focus = d?.focus ?? [];
+    const answers = askCount(state);
     const shown = showAllAttention ? focus : focus.slice(0, 5);
     return (
       <div className="dash simple">
         <div className="dash-greeting">
           {greeting}
           <p className="dash-summary brief" role="status">
-            {!d ? (failed ? "Here's where things stand." : "Looking at your day…") : d.briefing}
+            {!d ? (failed ? "Here's where things stand." : "Looking at your day…") : withAnswers(d.briefing, d.focus.length, answers)}
           </p>
           <div className="brief-links">
             <button className="chip-link primary" onClick={() => actions.setView("today")}>
@@ -380,14 +404,17 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
         )}
 
         <MoneySection state={state} actions={actions} onOpen={() => setMoneyOpen(true)} />
+        <LandLine state={state} onOpen={() => setLandOpen(true)} />
 
         <section className="dash-card focus" aria-label="Needs your decision">
           <div className="dash-card-head">
             <span>
               <h2 className="dash-title">Needs your decision</h2>
-              <p className="dash-sub">{!d ? "Checking…" : focus.length ? "New things that aren't decided yet, most important first. Make it a task, handle it, or let it go. Once decided, it moves to Today." : "Nothing is waiting for a decision. Nikki will put anything new and important here."}</p>
+              <p className="dash-sub">{!d ? "Checking…" : focus.length || answers ? "New things that aren't decided yet, most important first. Make it a task, handle it, or let it go. Once decided, it moves to Today." : "Nothing is waiting for a decision. Nikki will put anything new and important here."}</p>
             </span>
           </div>
+          {/* One place to answer Nikki: money questions and land sale decisions sit here too (27 Dec). */}
+          <NikkiAsks state={state} actions={actions} />
           {d && focus.length > 0 && (
             <ul className="dash-list">
               {shown.map((it) => (
@@ -418,8 +445,9 @@ export function HomeDashboard({ state, actions, greeting, ask }: { state: AppSta
     );
   }
 
+  if (landOpen) return <LandView state={state} actions={actions} onBack={() => setLandOpen(false)} />;
   if (moneyOpen) return <MoneyView state={state} actions={actions} />;
-  if (areaView) return <AreaView id={areaView} actions={actions} onBack={() => { setAreaView(null); void load(); }} />;
+  if (areaView) return <AreaView id={areaView} actions={actions} state={state} onBack={() => { setAreaView(null); void load(); }} />;
   if (SIMPLE) return simpleHome();
   const next = d?.next;
   const attention = d?.attention ?? [];

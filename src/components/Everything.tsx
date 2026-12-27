@@ -20,6 +20,7 @@ import { ActualTime } from "./DayRhythm";
 import { AutoTextarea } from "./AutoTextarea";
 import { takeEdit } from "../editRequest";
 import { dueLabel, TaskLinkChips } from "./TaskList";
+import { FillInSheet, fillInFor } from "./FillIn";
 import { ProjectPage, ProjectsSection } from "./Projects";
 
 type Group = { key: string; title: string; hint: string; items: Task[] };
@@ -268,7 +269,10 @@ function TaskRow({ task, state, actions, onToggle }: { task: Task; state: AppSta
     rowRef.current?.scrollIntoView({ block: "center" });
   }, [task.id]);
   const [promoting, setPromoting] = useState(false);
-  const [sheet, setSheet] = useState<"actions" | "move" | null>(null);
+  const [sheet, setSheet] = useState<"actions" | "move" | "fill" | null>(null);
+  // A task that asks for figures (card balances, today's balance, the bank's reply) takes them right here (27 Dec):
+  // the same Fill in form as Today, so it works wherever the task is listed.
+  const fill = task.status === "open" ? fillInFor(state, task.id) : null;
   const move = useMoveTask(state, actions, onToggle);
   const [estimate, setEstimate] = useState("");
   const [f, setF] = useState({
@@ -336,11 +340,17 @@ function TaskRow({ task, state, actions, onToggle }: { task: Task; state: AppSta
           )}
         </div>
         <div className="task-actions">
+          {fill && (
+            <button className="btn small primary-soft" onClick={() => setSheet("fill")} aria-label={`Fill in the answer for ${task.title}`}>
+              Fill in
+            </button>
+          )}
           <button className="icon-btn" aria-label={`Actions for ${task.title}`} onClick={() => setSheet("actions")}>
             ⋯
           </button>
         </div>
       </div>
+      {sheet === "fill" && fill && <FillInSheet task={task} kind={fill} state={state} actions={actions} onClose={() => setSheet(null)} />}
       {sheet === "actions" && (
         <ActionSheet
           title={task.title}

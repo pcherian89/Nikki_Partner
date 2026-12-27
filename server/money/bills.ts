@@ -1,10 +1,10 @@
-import { createTask, getSetting, getTask, setSetting, updateTask, type DB } from "../db.js";
+import { clockIso, createTask, getSetting, getTask, setSetting, updateTask, type DB } from "../db.js";
 import { setItemArea } from "../areas.js";
 import { createReminder } from "../reminders.js";
 import { suggestReminderTime } from "../autoRemind.js";
 import { rupees } from "./amount.js";
 import { addDaysIso } from "./calc.js";
-import { getMoratorium, listOccurrences, markBillPaid } from "./ledger.js";
+import { getMoratorium, listOccurrences, markBillPaid, undoEntry } from "./ledger.js";
 
 /**
  * Bills you pay become tasks with a reminder (22 Dec, Pothen: a card due date should be a reminder and a task).
@@ -62,14 +62,42 @@ export function syncBillTasks(db: DB, today: string, tz: string): number {
   return made;
 }
 
-/** Keeps each bill and its task in step: task ticked → bill paid; bill marked paid → task ticked. */
+/**
+ * Keeps each bill and its task in step, both ways: task ticked → bill paid; bill marked paid → task ticked; and a task
+ * you untick after it paid the bill puts the bill back to unpaid (27 Dec: before, Nikki ticked it again and you could
+ * never reopen it).
+ */
 export function settleBillTasks(db: DB, today: string): void {
   const map = readMap(db);
+  const byTask = readPaidByTask(db);
+  let changed = false;
   for (const [billId, taskId] of Object.entries(map)) {
     const bill = db.prepare("SELECT status FROM fin_due WHERE id = ?").get(billId) as { status: string } | undefined;
     const task = getTask(db, taskId);
     if (!bill || !task) continue;
-    if (task.status === "done" && bill.status === "open") markBillPaid(db, billId, today);
-    else if (bill.status === "paid" && task.status !== "done" && !(task as { deleted?: boolean }).deleted) updateTask(db, taskId, { status: "done" });
+    if (task.status === "done" && bill.status === "open") {
+      markBillPaid(db, billId, today);
+      byTask[billId] = true;
+      changed = true;
+    } else if (bill.status === "paid" && task.status !== "done") {
+      if (byTask[billId]) {
+        // You reopened the task: the payment it recorded is taken back, so the bill counts as due again.
+        const entries = db.prepare("SELECT id FROM fin_entries WHERE due_id = ? AND status = 'active' AND kind = 'debt_payment'").all(billId) as { id: string }[];
+        if (entries.length) for (const e of entries) undoEntry(db, e.id);
+        else db.prepare("UPDATE fin_due SET paid_paise = 0, status = 'open', updated_at = ? WHERE id = ?").run(clockIso(), billId);
+        delete byTask[billId];
+        changed = true;
+      } else updateTask(db, taskId, { status: "done" });
+    }
+  }
+  if (changed) setSetting(db, PAID_BY_TASK, JSON.stringify(byTask));
+}
+
+const PAID_BY_TASK = "bill_paid_by_task";
+function readPaidByTask(db: DB): Record<string, boolean> {
+  try {
+    return JSON.parse(getSetting(db, PAID_BY_TASK) || "{}") as Record<string, boolean>;
+  } catch {
+    return {};
   }
 }
