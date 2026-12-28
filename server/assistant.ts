@@ -1,3 +1,4 @@
+import { reviewPlan } from "./planReview.js";
 import { syncScheduleReminders } from "./scheduleReminders.js";
 import { listSeries, seriesFromWords, stopSeries, syncMeetingSeries } from "./meetingSeries.js";
 import { answerAccount, answerProposal, answerUndo, isMoneyMessage, moneyAnswer, type MoneyProposal } from "./money/chat.js";
@@ -944,6 +945,18 @@ async function runTurnInner(input: TurnInput): Promise<{ message: ChatMessage; p
         resolved.draft = null;
         resolved.projectPlan = null;
         resolved.memoryUpdates = [];
+      }
+      // A plan for a goal goes through the expert review before it is shown (28 Dec): research, then a panel check.
+      if (resolved.projectPlan && resp.project_plan) {
+        const review = await reviewPlan(db, provider, { draft: resp.project_plan, said: input.text ?? "", today: now.date });
+        if ("plan" in review) {
+          const reviewed = { ...resp, project_plan: review.plan };
+          const again = resolveResponse(reviewed, ctx);
+          if (!again.planErrors.length && again.projectPlan) {
+            resp = { ...reviewed, message: `${resp.message}\n\n${review.note}` };
+            resolved = again;
+          } else resp = { ...resp, message: `${resp.message}\n\nThe review panel's changes didn't pass the app's checks, so this is my own draft, not yet reviewed.` };
+        } else resp = { ...resp, message: `${resp.message}\n\n${review.skipped}` };
       }
     }
 
