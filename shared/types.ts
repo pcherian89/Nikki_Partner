@@ -731,7 +731,8 @@ export interface MonthAdvice {
 }
 export interface MoneyState {
   active: boolean;
-  plan: { name: string; start: string; end: string } | null;
+  /** `targetsEnd`: the last day of the plan's last monthly target, which can be later than its steps' `end`. */
+  plan: { name: string; start: string; end: string; targetsEnd?: string | null } | null;
   /** All amounts are whole paise. null cash = no balance reported yet (unknown, not zero). */
   /** amount = the balance you gave (balance) plus money in (afterIn) less money out (afterOut) you told Nikki since. */
   cash: { amount: number; asOfDate: string; stale: boolean; ageDays: number; missing: string[]; balance?: number; afterIn?: number; afterOut?: number; gap?: { since: string; sinceAmount: number; expected: number; gap: number } | null } | null;

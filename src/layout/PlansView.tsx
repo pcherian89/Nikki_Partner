@@ -36,7 +36,10 @@ export function PlansView({ state, actions, open, onOpen }: { state: AppState; a
   const own = state.projects.filter((p) => p.title !== plan?.name);
   const live = own.filter((p) => p.status === "active" || p.status === "paused");
   const finished = own.filter((p) => p.status === "completed" || p.status === "archived");
-  const planLive = !!plan && plan.end >= today;
+  // The plan file's steps can stop before its monthly targets do (steps are added 30 days at a time): the plan stays
+  // active until its last target month ends.
+  const targetsEnd = plan?.targetsEnd ?? null;
+  const planLive = !!plan && (plan.end >= today || (!!targetsEnd && targetsEnd >= today));
   const land = state.land;
   const goals = state.money?.goals ?? [];
   return (
@@ -53,7 +56,7 @@ export function PlansView({ state, actions, open, onOpen }: { state: AppState; a
               <button className="plan-card" data-kind="money" onClick={() => onOpen("recovery")}>
                 <span className="plan-kind">Money plan</span>
                 <strong className="plan-title">{plan!.name}</strong>
-                <span className="muted small">{fmtDate(plan!.start, false)} to {fmtDate(plan!.end, false)}{steps ? ` · ${steps.done} of ${steps.total} steps done` : ""}</span>
+                <span className="muted small">{targetsEnd && targetsEnd > plan!.end ? `${fmtDate(plan!.start, false)} to ${fmtDate(targetsEnd, false)} · steps planned to ${fmtDate(plan!.end, false)}` : `${fmtDate(plan!.start, false)} to ${fmtDate(plan!.end, false)}`}{steps ? ` · ${steps.done} of ${steps.total} steps done` : ""}</span>
                 {steps && <span className="plan-bar" aria-hidden><span style={{ width: `${Math.round((100 * steps.done) / Math.max(1, steps.total))}%` }} /></span>}
                 {goals.length > 0 && (
                   <span className="plan-goals">
@@ -73,7 +76,7 @@ export function PlansView({ state, actions, open, onOpen }: { state: AppState; a
               <button className="plan-card" data-kind="land" onClick={() => onOpen("land")}>
                 <span className="plan-kind">{planLive ? "Part of the recovery plan" : "Sale"}</span>
                 <strong className="plan-title">Land sale</strong>
-                <span className="muted small">{!land.brokers.length ? "No brokers added yet: open it and paste your list" : land.deadline ? `Money needed by ${fmtDate(land.deadline, false)}` : "Deadline not set yet"}</span>
+                <span className="muted small">{!land.brokers.length ? "No brokers added yet: open it and paste your list" : land.deadline ? `Hoped-for date: ${fmtDate(land.deadline, false)}` : "Deadline not set yet"}</span>
                 <span className="plan-goals">
                   {land.counters.slice(0, 3).map((c) => (
                     <span key={c.key} className="plan-goal">

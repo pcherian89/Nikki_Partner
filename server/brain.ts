@@ -68,7 +68,7 @@ export function brainFacts(db: DB, today: string): BrainFacts | null {
     const items = listPlanItems(db);
     recovery_plan = {
       name: meta.name,
-      runs: `${day(meta.start)} to ${day(meta.end)}`,
+      runs: m.plan?.targetsEnd && m.plan.targetsEnd > meta.end ? `${day(meta.start)} to ${day(m.plan.targetsEnd)} (monthly targets); steps planned to ${day(meta.end)}, more added 30 days at a time` : `${day(meta.start)} to ${day(meta.end)}`,
       goals: m.goals.map((g) => `${g.name}: ${g.status.replace(/_/g, " ")}. ${g.line}`),
       steps_done: `${items.filter((i) => i.status === "done").length} of ${items.length}`,
       next_steps: items.filter((i) => i.status !== "done" && i.status !== "cancelled" && !i.session).slice(0, 5).map((i) => `${day(i.plannedDate)}: ${i.title}`),

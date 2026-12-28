@@ -71,7 +71,7 @@ export function LandView({ state, actions, onBack, backLabel = "Back" }: { state
         </ul>
         {land.deadline ? (
           <>
-            <p>You need the money by <b>{dayWord(land.deadline, today)}</b>.</p>
+            <p>Your hoped-for date: <b>{dayWord(land.deadline, today)}</b>.</p>
             {land.deadlineNote && <p className={`small${land.deadline < (land.checkpoints.at(-1)?.earliest ?? "") ? " land-warn" : ""}`}>{land.deadlineNote}</p>}
             <button className="link small" onClick={() => void run("POST", "/api/land/settings", { deadline: null })}>Change the deadline</button>
           </>
