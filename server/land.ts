@@ -249,6 +249,14 @@ export function syncLandTasks(db: DB, today: string, tz: string | null = null): 
   const has = (id: string, kind: Link["kind"]) => Object.entries(links).some(([tid, l]) => l.brokerId === id && l.kind === kind && !!getTask(db, tid));
   const days = outreachDays(db, today);
   const horizon = addDaysIso(today, 14);
+  // Outreach start moved later ("not today, start January 2"): an open first-message task planned before its broker's
+  // new day moves to that day. A task you moved later yourself stays where you put it.
+  for (const [taskId, l] of Object.entries(links)) {
+    if (l.kind !== "message") continue;
+    const t = getTask(db, taskId);
+    const day = days.get(l.brokerId);
+    if (t && t.status === "open" && day && t.plannedDate && t.plannedDate < day) updateTask(db, taskId, { plannedDate: day });
+  }
   for (const b of fresh) {
     const day = days.get(b.id);
     if (b.stage === "not_contacted" && day && day <= horizon && !has(b.id, "message")) {
