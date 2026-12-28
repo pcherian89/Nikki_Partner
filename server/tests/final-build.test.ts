@@ -373,7 +373,8 @@ test("expert review 28 Dec: the loan pause's end is watched against the land sal
   await api("POST", "/api/plan/load", examplePlan("2027-02"));
   await api("POST", "/api/money/relief", { status: "approved", until: "2027-03-31", written: true });
   const lines = watchLines(getDb("personal"), "2027-02-03");
-  assert.match(lines[0], /^The education loan pause ends March 31; then the ₹50,000 EMI is due again\. The land sale hasn't started in Nikki yet\. If there's no sale agreement by February 14, ask the bank about extending the pause\./);
+  assert.match(lines[0], /^The education loan pause ends March 31; then the ₹50,000 EMI is due again\. The land sale hasn't started in Nikki yet\. The pause can't be extended, so if there's no sale agreement by February 14, start keeping your cash for the EMI\./);
+  assert.match(watchLines(getDb("personal"), "2027-03-01")[0], /If there's no sale agreement yet, keep your cash for the EMI, pay only card minimums/);
   assert.ok(!watchLines(getDb("personal"), "2026-12-20").some((l) => l.includes("loan pause")), "quiet until 90 days before");
   await api("POST", "/api/money/cards", { cards: [{ name: "Card A", owed: 40000, minimum: 2000 }] });
   const m = (await api("GET", "/api/money")).json.money;
