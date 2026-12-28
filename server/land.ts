@@ -282,12 +282,12 @@ function closeLinkedTasks(db: DB, brokerId: string, stage: LandStage) {
 /**
  * A realistic timeline, counted FORWARD from the outreach start (owner's review, 28 Dec: checkpoints worked back from
  * the deadline gave "buyer chosen" five days away). Each stage has a typical range for a large rural plot: brokers
- * talking 2–3 weeks; enquiries and site visits 1–3 months; price agreed 2–4 weeks; buyer's checks, agreement and
+ * talking 1–2 weeks (matches the first-round targets); enquiries and site visits 1–3 months; price agreed 2–4 weeks; buyer's checks, agreement and
  * advance 2–4 weeks; registration and full payment 1–3 months after the agreement. Typical ranges, not promises.
  * A stage the broker cards show as reached is marked done; a stage running late pushes the ones after it.
  */
 const TIMELINE: { label: string; min: number; max: number; reached: number | null }[] = [
-  { label: "Brokers talking to you", min: 14, max: 21, reached: RANK.replied },
+  { label: "Brokers talking to you", min: 7, max: 14, reached: RANK.replied },
   { label: "Buyer enquiries and site visits", min: 28, max: 90, reached: RANK.site_visit },
   { label: "Price agreed, buyer chosen", min: 14, max: 28, reached: null },
   { label: "Buyer's checks, sale agreement and advance", min: 14, max: 28, reached: null },
