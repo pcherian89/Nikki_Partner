@@ -13,7 +13,8 @@ const longDay = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleString("en-US"
 /**
  * The expert review of the recovery plan (28 Dec): the biggest risk is the education loan pause ending before the land
  * sale pays. From 90 days before the pause ends, Nikki says so every day until a sale agreement is near, with the
- * date by which to ask the bank about extending it. Interest keeps being added to the loan during the pause.
+ * date after which to plan for the EMI without the sale (the pause can't be extended). Interest keeps being added
+ * to the loan during the pause.
  */
 export function loanPauseLine(db: DB, today: string): string | null {
   const m = getMoratorium(db);
@@ -24,7 +25,7 @@ export function loanPauseLine(db: DB, today: string): string | null {
   const land = landState(db, today);
   const ask = addDays(end, -45);
   const sale = land.active ? `Land sale so far: ${land.line.replace(/ Today:.*$/, "")}` : "The land sale hasn't started in Nikki yet.";
-  return `The education loan pause ends ${longDay(end)}${emi ? `; then the ${rupees(emi)} EMI is due again` : ""}. ${sale} If there's no sale agreement by ${longDay(ask)}, ask the bank about extending the pause.`;
+  return `The education loan pause ends ${longDay(end)}${emi ? `; then the ${rupees(emi)} EMI is due again` : ""}. ${sale} ${today < ask ? `The pause can't be extended, so if there's no sale agreement by ${longDay(ask)}, start keeping your cash for the EMI.` : `If there's no sale agreement yet, keep your cash for the EMI, pay only card minimums, and ask your brokers about more buyers or the price.`}`;
 }
 
 /**
