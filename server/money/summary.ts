@@ -90,7 +90,7 @@ export function moneyState(db: DB, today: string): MoneyState {
     .map((d) => ({ title: d.title, amount: (d.amount ?? 0) - d.paid, date: d.dueDate, conditional: d.condition === "moratorium" }));
   return {
     active: true,
-    plan: meta ? { name: meta.name, start: meta.start, end: meta.end } : null,
+    plan: meta ? { name: meta.name, start: meta.start, end: meta.end, targetsEnd: targetsEnd(db) } : null,
     cash: cash.amount === null ? null : { amount: cash.amount, asOfDate: cash.asOfDate!, stale: cash.stale, ageDays: cash.ageDays ?? 0, missing: cash.missing, balance: cash.amount - cash.afterIn + cash.afterOut, afterIn: cash.afterIn, afterOut: cash.afterOut, gap: lastGap ? { since: lastGap.prevDate, sinceAmount: lastGap.prevAmount, expected: lastGap.expected, gap: lastGap.gap } : null },
     safe: safe.known ? { spendable: safe.spendable, shortfall: safe.shortfall, horizonEnd: safe.horizonEnd, horizonReason: safe.horizonReason, ifEmiDue: safe.ifEmiDue, trusted: safe.trusted, planPerDay: safe.planPerDay, lines: safe.lines, living: safe.living ?? null, limit: safe.limit ?? null } : null,
     cards,
@@ -117,6 +117,13 @@ function byCategory(entries: { kind: string; category: string; amount: number; d
   const sums = new Map<string, number>();
   for (const e of entries) if (e.kind === "expense" && e.date.startsWith(month)) sums.set(e.category, (sums.get(e.category) ?? 0) + e.amount);
   return [...sums].map(([category, amount]) => ({ category, amount })).sort((a, b) => b.amount - a.amount);
+}
+
+/** The last day of the plan's last monthly target (null without a baseline). */
+export function targetsEnd(db: DB): string | null {
+  const row = db.prepare("SELECT data FROM fin_forecasts WHERE kind = 'baseline' ORDER BY created_at LIMIT 1").get() as { data: string } | undefined;
+  const last = row ? (JSON.parse(row.data) as { months: { month: string }[] }).months.map((m) => m.month).sort().pop() : undefined;
+  return last && /^\d{4}-\d{2}$/.test(last) ? new Date(Date.UTC(Number(last.slice(0, 4)), Number(last.slice(5, 7)), 0)).toISOString().slice(0, 10) : null;
 }
 
 function baselineMonth(db: DB, month: string) {

@@ -394,3 +394,12 @@ test("live check 28 Dec: no pause end date means no loan pause warning, and a mo
   assert.ok(!line.includes("NaN"), line);
   assert.match(line, /needs ₹90,000 or more/);
 });
+
+test("live check 28 Dec: a plan whose monthly targets run past its steps reports the later end", async () => {
+  const plan = examplePlan("2027-02");
+  plan.finance.baseline.months.push({ ...plan.finance.baseline.months[0], month: "2027-04" });
+  await api("POST", "/api/plan/load", plan);
+  const m = (await api("GET", "/api/money")).json.money;
+  assert.equal(m.plan.end, "2027-02-28");
+  assert.equal(m.plan.targetsEnd, "2027-04-30");
+});
