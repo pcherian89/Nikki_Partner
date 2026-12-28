@@ -617,7 +617,9 @@ function moveNote(it: Item): string {
 function PlansLine({ state }: { state: AppState }) {
   const rows: { id: string; title: string; line: string }[] = [];
   const plan = state.money?.plan;
-  if (plan && plan.end >= state.today) rows.push({ id: "recovery", title: plan.name, line: `Money plan · until ${plan.end.slice(8, 10).replace(/^0/, "")} ${new Date(`${plan.end}T00:00:00Z`).toLocaleString("en-GB", { month: "short", timeZone: "UTC" })}` });
+  // A plan runs until its last monthly target, which can be later than its last step (steps are added a month at a time).
+  const planEnd = plan ? (plan.targetsEnd && plan.targetsEnd > plan.end ? plan.targetsEnd : plan.end) : null;
+  if (plan && planEnd && planEnd >= state.today) rows.push({ id: "recovery", title: plan.name, line: `Money plan · until ${planEnd.slice(8, 10).replace(/^0/, "")} ${new Date(`${planEnd}T00:00:00Z`).toLocaleString("en-GB", { month: "short", timeZone: "UTC" })}` });
   // The land sale shows even before any broker is added, so its page (where the list is pasted) can be found.
   if (state.land) {
     const talking = state.land.counters.find((c) => c.key === "conversations");
