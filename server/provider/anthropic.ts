@@ -39,7 +39,7 @@ export class AnthropicProvider implements PlannerProvider {
   }
 
   private async call(req: ProviderRequest, structured: boolean): Promise<ProviderResult> {
-    const system = structured
+    const system = structured || req.freeText
       ? req.system
       : `${req.system}\n\nRespond with ONLY a single JSON object — no code fences, no text before or after it — that matches this JSON Schema:\n${JSON.stringify(req.schema)}`;
     const model = req.model || this.model;
@@ -51,7 +51,9 @@ export class AnthropicProvider implements PlannerProvider {
           max_tokens: 16000,
           system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
           messages: req.messages,
-          output_config: structured ? { effort: "medium", format: { type: "json_schema", schema: req.schema } } : { effort: "medium" },
+          output_config: structured && !req.freeText ? { effort: "medium", format: { type: "json_schema", schema: req.schema } } : { effort: "medium" },
+          // The plan builder's research step: the web search server tool, a few searches at most.
+          ...(req.webSearch ? { tools: [{ type: "web_search_20260318", name: "web_search", max_uses: req.webSearch }] as never } : {}),
           // If a safety classifier declines, the API retries on a suitable fallback model.
           ...fallback,
         },
@@ -61,7 +63,7 @@ export class AnthropicProvider implements PlannerProvider {
     if (response.stop_reason === "refusal") {
       throw new ProviderError("Claude declined this request. Try rephrasing it.", "refusal");
     }
-    if (response.stop_reason === "max_tokens") {
+    if (response.stop_reason === "max_tokens" && !req.freeText) {
       throw new ProviderError("Claude's reply was cut off before it finished. Please try again.", "truncated");
     }
     const text = response.content
@@ -73,7 +75,7 @@ export class AnthropicProvider implements PlannerProvider {
     return {
       text,
       model: response.model,
-      usage: { inputTokens: u.input_tokens, outputTokens: u.output_tokens, cacheReadTokens: u.cache_read_input_tokens ?? 0, cacheWriteTokens: u.cache_creation_input_tokens ?? 0 },
+      usage: { inputTokens: u.input_tokens, outputTokens: u.output_tokens, cacheReadTokens: u.cache_read_input_tokens ?? 0, cacheWriteTokens: u.cache_creation_input_tokens ?? 0, webSearches: u.server_tool_use?.web_search_requests ?? 0 },
     };
   }
 }

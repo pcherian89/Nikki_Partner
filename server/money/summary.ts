@@ -95,6 +95,7 @@ export function moneyState(db: DB, today: string): MoneyState {
     safe: safe.known ? { spendable: safe.spendable, shortfall: safe.shortfall, horizonEnd: safe.horizonEnd, horizonReason: safe.horizonReason, ifEmiDue: safe.ifEmiDue, trusted: safe.trusted, planPerDay: safe.planPerDay, lines: safe.lines, living: safe.living ?? null, limit: safe.limit ?? null } : null,
     cards,
     cardDebt: cards.some((c) => c.owed !== null) ? cards.reduce((a, c) => a + (c.owed ?? 0), 0) : null,
+    cardInterest: cards.some((c) => (c.owed ?? 0) > 0) ? cardInterest(cards.reduce((a, c) => a + (c.owed ?? 0), 0)) : null,
     fillIns: listFillIns(db, today),
     spendByCategory: byCategory(listEntries(db), month),
     nextBills,
@@ -108,6 +109,9 @@ export function moneyState(db: DB, today: string): MoneyState {
     advice: safeAdvice(db, today),
   };
 }
+
+/** Usual Indian card rates on a carried balance: 3.5%–3.75% a month (42%–45% a year). An estimate, rounded to ₹100. */
+export const cardInterest = (owed: number) => ({ low: Math.round((owed * 0.035) / 10000) * 10000, high: Math.round((owed * 0.0375) / 10000) * 10000 });
 
 function byCategory(entries: { kind: string; category: string; amount: number; date: string }[], month: string) {
   const sums = new Map<string, number>();

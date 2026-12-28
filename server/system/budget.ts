@@ -47,6 +47,8 @@ export interface Usage {
   outputTokens: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  /** Web searches by the plan builder's research step ($10 per 1,000). */
+  webSearches?: number;
 }
 
 /** Haiku 5.5 charges a higher rate for the whole call when the prompt is over 100K tokens. */
@@ -55,7 +57,7 @@ const HAIKU_LONG = { input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite: 0.625
 export function costOf(model: string, u: Usage) {
   const promptTokens = u.inputTokens + (u.cacheReadTokens ?? 0) + (u.cacheWriteTokens ?? 0);
   const p = model.replace(/-\d{8}$/, "") === "claude-haiku-5-5" && promptTokens > 100_000 ? HAIKU_LONG : priceFor(model);
-  return (u.inputTokens * p.input + u.outputTokens * p.output + (u.cacheReadTokens ?? 0) * p.cacheRead + (u.cacheWriteTokens ?? 0) * p.cacheWrite) / 1_000_000;
+  return (u.inputTokens * p.input + u.outputTokens * p.output + (u.cacheReadTokens ?? 0) * p.cacheRead + (u.cacheWriteTokens ?? 0) * p.cacheWrite) / 1_000_000 + (u.webSearches ?? 0) * 0.01;
 }
 
 export interface BudgetSettings {

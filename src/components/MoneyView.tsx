@@ -149,6 +149,7 @@ export function MoneyView({ state, actions, tab }: { state: AppState; actions: A
                 ))}
               </tbody>
             </table>
+            {d.cardInterest && <p className="small">Carrying this costs about {rupees(d.cardInterest.low)}–{rupees(d.cardInterest.high)} a month in interest, at the usual card rate of 3.5%–3.75% a month. Your own statements show the exact figure.</p>}
             {d.cardDebt !== null && <p className="muted small">Owed on cards in all: {rupees(d.cardDebt)}{d.cards.find((c) => c.owed !== null) ? `, as of ${dayWord(d.cards.filter((c) => c.owedAsOf).map((c) => c.owedAsOf!).sort()[0], today)}, less payments you've told Nikki about since` : ""}.</p>}
           </>
         ) : null}

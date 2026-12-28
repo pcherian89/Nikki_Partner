@@ -66,8 +66,15 @@ test("'Working on it' needs fee terms first; counters come from the cards; deadl
   assert.ok(s.decisions.some((d: any) => d.key === "deadline"), "asks for the deadline");
   land.saveLandSettings(db(), { deadline: "2027-06-30" });
   const s2 = land.landState(db(), "2026-12-29");
-  assert.equal(s2.checkpoints.at(-1).date, "2027-06-30");
-  assert.equal(s2.checkpoints[2].date, "2027-05-19", "agreement about 6 weeks before");
+  // Review 28 Dec: a realistic timeline counted forward, never squeezed back from the deadline.
+  assert.equal(s2.checkpoints[0].done, true, "brokers are already talking (from the cards)");
+  assert.deepEqual([s2.checkpoints[1].earliest, s2.checkpoints[1].likely], ["2027-01-26", "2027-03-29"]);
+  assert.deepEqual([s2.checkpoints.at(-1).earliest, s2.checkpoints.at(-1).likely], ["2027-03-25", "2027-08-22"]);
+  assert.match(s2.deadlineNote, /^June 30 is possible only if a buyer comes quickly/);
+  land.saveLandSettings(db(), { deadline: "2027-02-15" });
+  const s3 = land.landState(db(), "2026-12-29");
+  assert.match(s3.deadlineNote, /^February 15 is earlier than a realistic sale allows: the earliest is about March 25/);
+  assert.equal(s3.checkpoints.at(-1).earliest, "2027-03-25", "the deadline never moves the stages");
   // Review with fewer than 3 working: widen the search? Yes adds one task; Nikki never contacts anyone.
   const r = land.landState(db(), "2027-01-08");
   const widen = r.decisions.find((d: any) => d.key.startsWith("widen:"));

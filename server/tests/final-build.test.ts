@@ -327,3 +327,56 @@ test("review 27 Dec: telling Nikki a balance in chat says how far it is from wha
   assert.match(text, /I expected ₹9,000 from your January 28 balance/);
   assert.match(text, /₹22,000 more came in/);
 });
+
+test("expert plans 28 Dec: a goal's draft goes through research and the review panel before it is shown", async () => {
+  const calls: any[] = [];
+  const draft = marathon;
+  const reviewed = { ...marathon, target_date: "2027-06-06", milestones: [...marathon.milestones, { id: "", ref: "m3", title: "Race day", target_date: "2027-06-06", remove: false }] };
+  setProvider({
+    name: "fake",
+    model: "fake",
+    generate: async (req: any) => {
+      calls.push(req);
+      if (req.workflow === "plan_research") return { model: "fake", text: "- First-time half marathon training usually takes 12–20 weeks (https://example.org/training)" };
+      if (req.workflow === "plan_review")
+        return { model: "fake", text: JSON.stringify({ verdict: "Doable, but not by March.", changes: ["Moved race day to June: beginners need 12–20 weeks."], earliest: "2027-05-02", likely: "2027-06-06", stretch_note: "March 1 is earlier than realistic.", assumptions: ["You can run 3 times a week"], sources: ["https://example.org/training"], project_plan: reviewed }) };
+      return { model: "fake", text: JSON.stringify({ ...blank, message: "Here's a plan.", project_plan: draft }) };
+    },
+  });
+  const r = await chat("I have a goal: run a half marathon by March");
+  const last = r.json.state.messages.at(-1);
+  assert.deepEqual(calls.map((c) => c.workflow ?? "planner"), ["planner", "plan_research", "plan_review"]);
+  assert.equal(calls[1].webSearch, 3, "at most three searches");
+  assert.equal(calls[1].freeText, true);
+  assert.match(last.text, /Checked by my review panel .*with research: Doable, but not by March\./);
+  assert.match(last.text, /Realistic finish: earliest May 2, 2027, likely June 6, 2027\./);
+  assert.match(last.text, /Sources: https:\/\/example\.org\/training/);
+  assert.match(JSON.stringify(r.json.state.proposal), /Race day/, "the reviewed plan is the one proposed");
+});
+
+test("expert plans 28 Dec: if the review fails, Nikki says the draft isn't reviewed (never a silent expert label)", async () => {
+  setProvider({
+    name: "fake",
+    model: "fake",
+    generate: async (req: any) => {
+      if (req.workflow === "plan_research" || req.workflow === "plan_review") throw new Error("down");
+      return { model: "fake", text: JSON.stringify({ ...blank, message: "Here's a plan.", project_plan: marathon }) };
+    },
+  });
+  const r = await chat("I have a goal: run a half marathon");
+  const last = r.json.state.messages.at(-1);
+  assert.match(last.text, /not yet reviewed/);
+  assert.doesNotMatch(last.text, /Checked by my review panel/);
+});
+
+test("expert review 28 Dec: the loan pause's end is watched against the land sale, and card interest is estimated", async () => {
+  await api("POST", "/api/plan/load", examplePlan("2027-02"));
+  await api("POST", "/api/money/relief", { status: "approved", until: "2027-03-31", written: true });
+  const lines = watchLines(getDb("personal"), "2027-02-03");
+  assert.match(lines[0], /^The education loan pause ends March 31; then the ₹50,000 EMI is due again\. The land sale hasn't started in Nikki yet\. If there's no sale agreement by February 14, ask the bank about extending the pause\./);
+  assert.ok(!watchLines(getDb("personal"), "2026-12-20").some((l) => l.includes("loan pause")), "quiet until 90 days before");
+  await api("POST", "/api/money/cards", { cards: [{ name: "Card A", owed: 40000, minimum: 2000 }] });
+  const m = (await api("GET", "/api/money")).json.money;
+  assert.deepEqual(m.cardInterest, { low: 140000, high: 150000 });
+  assert.ok(m.advice.lines.some((l: string) => l.startsWith("Your cards cost about ₹1,400 a month in interest.")));
+});

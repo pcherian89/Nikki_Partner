@@ -18,6 +18,10 @@ export interface ProviderRequest {
   workflow?: string;
   /** Use a different model for this call (e.g. a cheaper one for understanding a message). Defaults to the planner's. */
   model?: string;
+  /** Let the model search the web, at most this many searches (the plan builder's research step only). */
+  webSearch?: number;
+  /** A plain-text answer (no JSON schema). Used with webSearch for research notes. */
+  freeText?: boolean;
 }
 
 export interface ProviderResult {
@@ -25,7 +29,7 @@ export interface ProviderResult {
   text: string;
   model: string;
   /** Token counts reported by the API, when the provider gives them. */
-  usage?: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number };
+  usage?: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number; webSearches?: number };
 }
 
 export interface PlannerProvider {

@@ -279,29 +279,70 @@ function closeLinkedTasks(db: DB, brokerId: string, stage: LandStage) {
 
 // ---------- the picture: counters, checkpoints, decisions ----------
 
+/**
+ * A realistic timeline, counted FORWARD from the outreach start (owner's review, 28 Dec: checkpoints worked back from
+ * the deadline gave "buyer chosen" five days away). Each stage has a typical range for a large rural plot: brokers
+ * talking 2–3 weeks; enquiries and site visits 1–3 months; price agreed 2–4 weeks; buyer's checks, agreement and
+ * advance 2–4 weeks; registration and full payment 1–3 months after the agreement. Typical ranges, not promises.
+ * A stage the broker cards show as reached is marked done; a stage running late pushes the ones after it.
+ */
+const TIMELINE: { label: string; min: number; max: number; reached: number | null }[] = [
+  { label: "Brokers talking to you", min: 14, max: 21, reached: RANK.replied },
+  { label: "Buyer enquiries and site visits", min: 28, max: 90, reached: RANK.site_visit },
+  { label: "Price agreed, buyer chosen", min: 14, max: 28, reached: null },
+  { label: "Buyer's checks, sale agreement and advance", min: 14, max: 28, reached: null },
+  { label: "Registration and full money in your account", min: 30, max: 90, reached: null },
+];
+export function landTimeline(brokers: LandBroker[], start: string, deadline: string | null, today: string) {
+  const best = Math.max(-1, ...brokers.map((b) => RANK[b.stage]));
+  let early = start;
+  let late = early;
+  const checkpoints: LandState["checkpoints"] = [];
+  for (const st of TIMELINE) {
+    const done = st.reached !== null && best >= st.reached;
+    if (done) {
+      checkpoints.push({ label: st.label, earliest: today, likely: today, done: true, late: false });
+      early = late = today;
+      continue;
+    }
+    const e = addDaysIso(early, st.min);
+    const l = addDaysIso(late, st.max);
+    // Running late: the stage can't finish before today, and everything after it moves too.
+    const ee = e < today ? today : e;
+    const ll = l < ee ? ee : l;
+    checkpoints.push({ label: st.label, earliest: ee, likely: ll, done: false, late: l < today });
+    early = ee;
+    late = ll;
+  }
+  const money = checkpoints[checkpoints.length - 1];
+  const fmt = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
+  let deadlineNote: string | null = null;
+  if (deadline && money && !money.done) {
+    if (deadline < money.earliest)
+      deadlineNote = `${fmt(deadline)} is earlier than a realistic sale allows: the earliest is about ${fmt(money.earliest)}, more likely around ${fmt(money.likely)}. By ${fmt(deadline)} an advance is possible, the full amount is unlikely. Your money plan doesn't count land money until it is in your account, so plan as if it isn't there.`;
+    else if (deadline < money.likely)
+      deadlineNote = `${fmt(deadline)} is possible only if a buyer comes quickly; more likely the money arrives around ${fmt(money.likely)}.`;
+    else deadlineNote = `${fmt(deadline)} fits a realistic timeline.`;
+  }
+  return { checkpoints, deadlineNote };
+}
+
 export function landState(db: DB, today: string): LandState {
   const brokers = listBrokers(db);
   const s = landSettings(db);
   if (!brokers.length && !getSetting(db, KEY)) return { active: false, brokers: [], counters: [], checkpoints: [], decisions: [], start: s.start, review: s.review, deadline: null, priceLow: null, priceHigh: null, message: s.message, followup: s.followup, todo: 0, line: "" };
   const at = (min: number) => brokers.filter((b) => RANK[b.stage] >= min).length;
   const counters = TARGETS.map((t) => ({ key: t.key, label: t.label, n: at(t.min), target: t.target, by: t.key === "contacted" ? workingDaysAfter(s.start, 3) : t.key === "buyers" || t.key === "visits" ? addDaysIso(s.review, 8) : s.review }));
-  const checkpoints = s.deadline
-    ? [
-        { label: "Site visits done", date: addDaysIso(s.deadline, -70) },
-        { label: "Buyer chosen", date: addDaysIso(s.deadline, -56) },
-        { label: "Sale agreement signed and advance paid", date: addDaysIso(s.deadline, -42) },
-        { label: "Money in your account", date: s.deadline },
-      ].map((c) => ({ ...c, passed: c.date < today }))
-    : [];
+  const { checkpoints, deadlineNote } = landTimeline(brokers, s.start, s.deadline, today);
   const decisions: LandState["decisions"] = [];
-  if (!s.deadline) decisions.push({ key: "deadline", text: "Land sale: by what date do you need the sale money in your account? Nikki plans the checkpoints back from it.", choices: [] });
+  if (!s.deadline) decisions.push({ key: "deadline", text: "Land sale: by what date do you need the sale money in your account? Nikki compares it with a realistic timeline.", choices: [] });
   for (const b of brokers) if (b.exclusiveAsked && !s.decided[`exclusive:${b.id}`]) decisions.push({ key: `exclusive:${b.id}`, text: `${b.name} asked for exclusive rights. Your rule: no exclusive rights at this stage.`, choices: ["Decline exclusive", "Discuss later"] });
   const working = at(RANK.working);
   if (today >= s.review && working < 3 && !s.decided[`widen:${s.review}`]) decisions.push({ key: `widen:${s.review}`, text: `Land sale review: ${working} of your brokers ${working === 1 ? "is" : "are"} working on it (fewer than 3). Widen the search to nearby towns and larger land brokers?`, choices: ["Yes, add a task to find 5 more", "Not now"] });
   const todo = (db.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE deleted = 0 AND status = 'open' AND planned_date <= ? AND id IN (SELECT value FROM json_each(?))`).get(today, JSON.stringify(Object.keys(readLinks(db)))) as { n: number }).n;
   const talking = at(RANK.replied);
   const line = brokers.length ? `${talking} of ${brokers.length} brokers talking, ${at(RANK.buyer_enquiry)} buyer enquir${at(RANK.buyer_enquiry) === 1 ? "y" : "ies"}.${todo ? ` Today: ${todo} land sale task${todo === 1 ? "" : "s"}.` : ""}` : "No brokers added yet.";
-  return { active: true, brokers, counters, checkpoints, decisions, start: s.start, review: s.review, deadline: s.deadline, priceLow: s.priceLow, priceHigh: s.priceHigh, message: s.message, followup: s.followup, todo, line };
+  return { active: true, brokers, counters, checkpoints, deadlineNote, decisions, start: s.start, review: s.review, deadline: s.deadline, priceLow: s.priceLow, priceHigh: s.priceHigh, message: s.message, followup: s.followup, todo, line };
 }
 
 /** Your answer on a land sale decision. "Yes" to widening adds one task; Nikki never searches or contacts anyone. */

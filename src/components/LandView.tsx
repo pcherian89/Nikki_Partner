@@ -5,8 +5,8 @@ import { api } from "../api";
 import { dayWord } from "../money";
 
 /**
- * The land sale page (plan approved 24 Dec). The goal, the targets counted from the broker cards, the checkpoints worked
- * back from your deadline, and one card per broker. Nikki writes the message; you copy it, send it in WhatsApp yourself
+ * The land sale page (plan approved 24 Dec). The goal, the targets counted from the broker cards, the realistic timeline counted forward (28 Dec; formerly worked
+ * back from your deadline), and one card per broker. Nikki writes the message; you copy it, send it in WhatsApp yourself
  * and tap Sent. She never contacts anyone, and sale money never counts as cash until it arrives.
  */
 
@@ -61,20 +61,23 @@ export function LandView({ state, actions, onBack, backLabel = "Back" }: { state
       </div>
 
       <section className="card area-section" aria-label="Deadline">
-        <h2 className="section-title">Deadline</h2>
+        <h2 className="section-title">Timeline and deadline</h2>
+        <p className="muted small">A realistic timeline from when outreach starts ({dayWord(land.start, today)}), using typical ranges for selling a large rural plot. They are not promises: a quick buyer is faster, a slow market slower. A stage turns done when the broker cards show it.</p>
+        <ul className="money-lines land-timeline">
+          <li className="muted small"><span>Stage</span><span>Earliest · likely</span></li>
+          {land.checkpoints.map((c) => (
+            <li key={c.label} className={c.late ? "warn" : ""}><span>{c.label}</span><span>{c.done ? "done" : `${dayWord(c.earliest, today)} · ${dayWord(c.likely, today)}`}</span></li>
+          ))}
+        </ul>
         {land.deadline ? (
           <>
-            <p>Money needed in your account by <b>{dayWord(land.deadline, today)}</b>. Checkpoints, worked back from it:</p>
-            <ul className="money-lines">
-              {land.checkpoints.map((c) => (
-                <li key={c.label} className={c.passed ? "warn" : ""}><span>{c.label}</span><span>{dayWord(c.date, today)}{c.passed ? " (passed)" : ""}</span></li>
-              ))}
-            </ul>
+            <p>You need the money by <b>{dayWord(land.deadline, today)}</b>.</p>
+            {land.deadlineNote && <p className={`small${land.deadline < (land.checkpoints.at(-1)?.earliest ?? "") ? " land-warn" : ""}`}>{land.deadlineNote}</p>}
             <button className="link small" onClick={() => void run("POST", "/api/land/settings", { deadline: null })}>Change the deadline</button>
           </>
         ) : (
-          <form className="row gap wrap" onSubmit={(e) => { e.preventDefault(); if (deadline) void run("POST", "/api/land/settings", { deadline }, "Deadline saved. Checkpoints are set."); }}>
-            <p className="muted small" style={{ flexBasis: "100%" }}>By what date do you need the sale money in your account? Nikki won't guess this. It sets the checkpoints and reminders.</p>
+          <form className="row gap wrap" onSubmit={(e) => { e.preventDefault(); if (deadline) void run("POST", "/api/land/settings", { deadline }, "Deadline saved."); }}>
+            <p className="muted small" style={{ flexBasis: "100%" }}>By what date do you need the sale money in your account? Nikki won't guess this. She tells you whether it fits the timeline above.</p>
             <input className="input" type="date" value={deadline} min={today} onChange={(e) => setDeadline(e.target.value)} aria-label="Date the sale money is needed" />
             <button className="btn small primary" disabled={busy || !deadline}>Save deadline</button>
           </form>

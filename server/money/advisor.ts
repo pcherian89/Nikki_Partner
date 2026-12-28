@@ -95,6 +95,10 @@ export function monthAdvice(db: DB, today: string): MonthAdvice | null {
       // The plan already decides what happens to what's left: it is kept as cash (its target for the month's end).
       reserve = afterAll;
       lines.push(`What's left is your savings cushion: keep it in the bank.${plan.closing !== null ? ` Your plan aims for ${rupees(plan.closing)} in the bank at the end of ${monthName(month)}.` : ""}`);
+      // Expert review (28 Dec): high-interest cards against cash kept for when the loan pause ends.
+      const owed = cards.reduce((t, c) => t + (c.owed ?? 0), 0);
+      if (owed > 0 && moratorium.status === "approved")
+        lines.push(`Your cards cost about ${rupees(Math.round((owed * 0.035) / 10000) * 10000)} a month in interest. Keep your plan's emergency reserve, and keep the rest in the bank until the land sale has a signed agreement and advance: it protects you when the loan pause ends. Once it does, use what's above the reserve to clear the cards, smallest first.`);
     } else {
       reserve = round500(afterAll * RESERVE_SHARE);
       extra = Math.max(0, afterAll - reserve);
