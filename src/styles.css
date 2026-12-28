@@ -5219,3 +5219,5 @@ button.money-figure:hover { background: rgba(var(--hue), 0.15); }
 /* Card form: each box says what it is, even when filled in (27 Dec review) */
 .fill-in-field { display: grid; gap: 4px; min-width: 0; }
 .fill-in-field .input { width: 100%; }
+
+.land-warn { color: var(--warn); font-weight: 600; }

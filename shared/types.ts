@@ -811,8 +811,10 @@ export interface LandState {
   brokers: LandBroker[];
   /** Targets counted from the broker cards, never typed by hand. */
   counters: { key: string; label: string; n: number; target: number; by: string }[];
-  /** Worked back from your deadline (empty until you give one). */
-  checkpoints: { label: string; date: string; passed: boolean }[];
+  /** A realistic timeline counted forward from the outreach start (typical ranges, not promises). */
+  checkpoints: { label: string; earliest: string; likely: string; done: boolean; late: boolean }[];
+  /** How your deadline compares with that timeline (null without a deadline). */
+  deadlineNote?: string | null;
   /** Real decisions only: the deadline question, exclusive rights asked, the review's "widen the search?". */
   decisions: { key: string; text: string; choices: string[] }[];
   start: string;

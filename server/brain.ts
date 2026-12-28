@@ -82,7 +82,8 @@ export function brainFacts(db: DB, today: string): BrainFacts | null {
       deadline: land.deadline ? day(land.deadline) : "not set: ask by what date the money is needed",
       targets: land.counters.map((c) => `${c.label}: ${c.n} of ${c.target} (by ${day(c.by)})`),
       brokers: land.brokers.map((b) => `${b.name}${b.place ? ` (${b.place})` : ""}: ${b.stage.replace(/_/g, " ")}${b.feeTerms ? `, fee ${b.feeTerms}` : ""}`),
-      checkpoints: land.checkpoints.map((c) => `${c.label}: ${day(c.date)}${c.passed ? " (passed)" : ""}`),
+      checkpoints: land.checkpoints.map((c) => (c.done ? `${c.label}: done` : `${c.label}: earliest ${day(c.earliest)}, likely ${day(c.likely)}${c.late ? " (running late)" : ""}`)),
+      deadline_check: land.deadlineNote ?? null,
     };
     for (const d of land.decisions) if (d.key === "deadline") asks.push(d.text);
   }

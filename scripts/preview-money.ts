@@ -98,6 +98,7 @@ if (process.env.PREVIEW_SCENARIO === "feb") {
   ledger.setMoratorium(db, { status: "pending", from: null, until: null, written: false }, "2026-12-17");
   const land = await import("../server/land.js");
   land.addBrokers(db, "Example Realty, Town One, A\nSample Lands, Town Two, A\nDemo Homes, Town Three, A\nTest Plots, Town Four, B");
+  if (process.env.PREVIEW_LANDDEADLINE) land.saveLandSettings(db, { deadline: process.env.PREVIEW_LANDDEADLINE });
   const { syncPlanWindow } = await import("../server/money/plan.js");
   syncPlanWindow(db, today, true);
   land.syncLandTasks(db, today);
