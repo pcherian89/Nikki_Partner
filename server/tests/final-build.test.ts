@@ -381,3 +381,16 @@ test("expert review 28 Dec: the loan pause's end is watched against the land sal
   assert.deepEqual(m.cardInterest, { low: 140000, high: 150000 });
   assert.ok(m.advice.lines.some((l: string) => l.startsWith("Your cards cost about ₹1,400 a month in interest.")));
 });
+
+test("live check 28 Dec: no pause end date means no loan pause warning, and a move fund range never shows ₹NaN", async () => {
+  const plan = examplePlan("2027-02");
+  plan.goals = [{ goal_id: "EX-FAMILY", name: "Move", metric_contracts: [{ milestone_id: "MOVE-01", metric: "Savings for the move, reserve included", unit: "INR range", target: [90000, 110000], target_date: null }] }] as never;
+  await api("POST", "/api/plan/load", plan);
+  await api("POST", "/api/money/relief", { status: "approved", written: false });
+  assert.ok(!watchLines(getDb("personal"), "2027-02-03").some((l) => l.includes("loan pause")), "the plan's end date is not the pause's end date");
+  await api("POST", "/api/money/balance", { amount: 20000 });
+  const m = (await api("GET", "/api/money")).json.money;
+  const line = m.goals.find((g: { id: string }) => g.id === "EX-FAMILY").line as string;
+  assert.ok(!line.includes("NaN"), line);
+  assert.match(line, /needs ₹90,000 or more/);
+});

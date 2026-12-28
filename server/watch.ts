@@ -3,7 +3,6 @@ import { listTasks } from "./db.js";
 import { moneyState } from "./money/summary.js";
 import { listProjects } from "./projects.js";
 import { getMoratorium, listTemplates } from "./money/ledger.js";
-import { getPlanMeta } from "./money/plan.js";
 import { landState } from "./land.js";
 import { rupees } from "./money/amount.js";
 
@@ -19,7 +18,8 @@ const longDay = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleString("en-US"
 export function loanPauseLine(db: DB, today: string): string | null {
   const m = getMoratorium(db);
   if (m.status !== "approved") return null;
-  const end = m.until ?? getPlanMeta(db)?.end ?? null;
+  // Only the pause's own end date counts: the plan file's end date is when its task list stops, not the loan pause.
+  const end = m.until;
   if (!end || today > end || addDays(today, 90) < end) return null;
   const emi = listTemplates(db).find((t) => t.condition === "moratorium" && t.direction === "out")?.amount ?? null;
   const land = landState(db, today);

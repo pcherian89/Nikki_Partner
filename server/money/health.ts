@@ -96,11 +96,12 @@ export function kindOf(goalId: string, c: Contract): Kind {
   if (/debt$/i.test(goalId) && /written|terms|relief|moratorium/.test(m)) return "relief";
   if (c.direction === "at_most" || /hours?/.test(u)) return "hours";
   if (money && /closing/.test(m)) return "closing";
+  // A money range (savings for a move) is checked before the reserve, even when its name mentions the reserve.
+  if (money && (Array.isArray(c.target) || /move|relocation/.test(m))) return "move";
   if (money && /reserve/.test(m)) return "reserve";
   if (/coverage/.test(m)) return "coverage";
   if (money && /salary|payroll/.test(m)) return "salary";
   if (money && /income/.test(m) && (c.checkpoints ?? []).some((x) => /^\d{4}-\d{2}$/.test(x.date))) return "income";
-  if (money && (Array.isArray(c.target) || /move|relocation/.test(m))) return "move";
   if (u !== "verified" && !money && typeof c.target === "number") return "count";
   return "verified";
 }
