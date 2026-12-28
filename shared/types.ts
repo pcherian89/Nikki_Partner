@@ -755,6 +755,8 @@ export interface MoneyState {
   cards: MoneyCard[];
   /** Total owed on cards whose balance you gave (null when none given). */
   cardDebt: number | null;
+  /** What carrying the card debt costs a month at the usual Indian card rates (3.5%–3.75% a month), an estimate. */
+  cardInterest?: { low: number; high: number } | null;
   /** Open tasks that take an answer right on the task (a small form), e.g. the card register. */
   fillIns: { taskId: string; kind: FillInKind }[];
   /** This month's spending by category (expenses you told Nikki about), largest first. */

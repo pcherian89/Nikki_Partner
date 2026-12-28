@@ -368,3 +368,15 @@ test("expert plans 28 Dec: if the review fails, Nikki says the draft isn't revie
   assert.match(last.text, /not yet reviewed/);
   assert.doesNotMatch(last.text, /Checked by my review panel/);
 });
+
+test("expert review 28 Dec: the loan pause's end is watched against the land sale, and card interest is estimated", async () => {
+  await api("POST", "/api/plan/load", examplePlan("2027-02"));
+  await api("POST", "/api/money/relief", { status: "approved", until: "2027-03-31", written: true });
+  const lines = watchLines(getDb("personal"), "2027-02-03");
+  assert.match(lines[0], /^The education loan pause ends March 31; then the ₹50,000 EMI is due again\. The land sale hasn't started in Nikki yet\. If there's no sale agreement by February 14, ask the bank about extending the pause\./);
+  assert.ok(!watchLines(getDb("personal"), "2026-12-20").some((l) => l.includes("loan pause")), "quiet until 90 days before");
+  await api("POST", "/api/money/cards", { cards: [{ name: "Card A", owed: 40000, minimum: 2000 }] });
+  const m = (await api("GET", "/api/money")).json.money;
+  assert.deepEqual(m.cardInterest, { low: 140000, high: 150000 });
+  assert.ok(m.advice.lines.some((l: string) => l.startsWith("Your cards cost about ₹1,400 a month in interest.")));
+});

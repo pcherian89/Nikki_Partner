@@ -54,6 +54,7 @@ export function brainFacts(db: DB, today: string): BrainFacts | null {
       next_bills: m.nextBills.map((b) => `${b.title} ${rupees(b.amount)} (${day(b.date)})${b.conditional ? " if the EMI isn't paused" : ""}`),
       cards: m.cards.map((c) => `${c.name}: ${c.owed !== null ? `${rupees(c.owed)} owed` : "balance not given"}${c.apr !== null ? `, ${c.apr}% APR` : ""}${c.minimum !== null ? `, minimum ${rupees(c.minimum)}` : ""}${c.dueDay ? `, due day ${c.dueDay}` : ""}`),
       card_debt_total: m.cardDebt !== null ? rupees(m.cardDebt) : "not given yet",
+      card_interest_estimate: m.cardInterest ? `about ${rupees(m.cardInterest.low)}–${rupees(m.cardInterest.high)} a month at usual card rates (estimate)` : null,
       pay_extra_first: m.advice?.extraTo ?? m.cards.find((c) => c.apr !== null)?.name ?? null,
       month_advice: m.advice
         ? `${m.advice.approved ? "Approved" : "Proposed, not approved yet"} for ${m.advice.month} (from ${m.advice.basedOn}'s real spending): everyday ${rupees(m.advice.budget)}${m.advice.reserve ? `, reserve ${rupees(m.advice.reserve)}` : ""}${m.advice.extra ? `, ${rupees(m.advice.extra)} to ${m.advice.extraTo}` : ""}. ${m.advice.lines.join(" ")}`.trim()
