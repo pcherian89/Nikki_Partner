@@ -118,3 +118,15 @@ test("one brain knows every goal: written in Context, remembered from chat, and 
   assert.deepEqual(g.stated, ["Run a half marathon", "Grow the coaching business"]);
   assert.deepEqual(g.remembered, ["Learn to swim"], "an outdated goal is left out");
 });
+
+test("starting outreach later moves the first-message tasks to the new days, and the timeline follows", () => {
+  land.addBrokers(db(), LIST);
+  land.syncLandTasks(db(), "2026-12-28");
+  land.saveLandSettings(db(), { start: "2027-01-02", review: "2027-01-13" });
+  land.syncLandTasks(db(), "2026-12-28");
+  const rows = db().prepare("SELECT title, planned_date FROM tasks WHERE deleted = 0 AND title LIKE 'Message %' ORDER BY planned_date, title").all();
+  assert.equal(rows.length, 5, "moved, not duplicated");
+  assert.deepEqual(rows.map((r: any) => r.planned_date), ["2027-01-02", "2027-01-02", "2027-01-02", "2027-01-04", "2027-01-04"]);
+  const s = land.landState(db(), "2026-12-28");
+  assert.equal(s.checkpoints[0].earliest, "2027-01-09");
+});

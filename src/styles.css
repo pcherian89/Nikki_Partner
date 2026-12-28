@@ -5221,3 +5221,40 @@ button.money-figure:hover { background: rgba(var(--hue), 0.15); }
 .fill-in-field .input { width: 100%; }
 
 .land-warn { color: var(--warn); font-weight: 600; }
+
+/* ---------- light mode review (28 Dec): colours you can see, one top bar on every screen ----------
+ * Area colours are bright pastels made for a dark page; on white they washed out and the icons were forced to black.
+ * In light mode each area gets a deeper "ink" version of its colour for icons and edges, and a stronger tint. */
+:root[data-theme="light"] .world-chip, :root[data-theme="light"] .world-area { --hue-ink: 77, 124, 15; }
+:root[data-theme="light"] [data-area="sutherland"] { --hue-ink: 37, 99, 235; }
+:root[data-theme="light"] [data-area="srtsu"] { --hue-ink: 219, 39, 119; }
+:root[data-theme="light"] [data-area="revivo"] { --hue-ink: 77, 124, 15; }
+:root[data-theme="light"] [data-area="avagama"] { --hue-ink: 180, 83, 9; }
+:root[data-theme="light"] [data-area="fitness"] { --hue-ink: 4, 120, 87; }
+:root[data-theme="light"] [data-area="personal"] { --hue-ink: 109, 40, 217; }
+:root[data-theme="light"] .world-chip { background: rgba(var(--hue), 0.2); border-color: rgba(var(--hue-ink), 0.45); }
+:root[data-theme="light"] .world-chip svg { color: rgb(var(--hue-ink)); }
+:root[data-theme="light"] .world-chip em { background: rgb(var(--hue-ink)); color: #fff; }
+:root[data-theme="light"] .world-area { border-color: rgba(var(--hue-ink), 0.3); background: linear-gradient(160deg, rgba(var(--hue), 0.26), #fff 66%); }
+:root[data-theme="light"] .world-area::after { background: rgb(var(--hue-ink)); opacity: 0.8; }
+:root[data-theme="light"] .world-area .world-dot { background: rgba(var(--hue-ink), 0.14); color: rgb(var(--hue-ink)); }
+:root[data-theme="light"] .world-area.alert .world-dot { background: rgb(var(--hue-ink)); color: #fff; }
+
+/* A button you can't press yet stays readable in light mode (it was pale lime with faint text). */
+:root[data-theme="light"] .btn:disabled { opacity: 1; background: var(--surface-3); border-color: var(--line-strong); color: var(--text-3); }
+
+/* Laptop: the section tabs sit straight on the top bar, as in dark mode (light mode drew a white box behind them).
+ * The light background is only for the phone's bottom bar. */
+@media (min-width: 761px) {
+  :root[data-theme="light"] .tabs-layout .tabbar { background: none; }
+}
+
+/* The sun/moon switch: a drawn icon, centred the same way on phone and laptop, in both modes. */
+.theme-quick { padding: 0; color: var(--accent-ink); }
+.theme-quick svg { width: 18px; height: 18px; display: block; }
+@media (max-width: 520px) { .theme-quick svg { width: 16px; height: 16px; } }
+:root[data-theme="light"] .theme-quick { background: var(--surface); color: #4d7c0f; border-color: rgba(77, 124, 15, 0.35); }
+:root[data-theme="light"] .area-tag, :root[data-theme="light"] .area-chip[data-area].on { filter: none; color: rgb(var(--hue-ink, var(--hue))); background: rgba(var(--hue), 0.18); border-color: rgba(var(--hue-ink, var(--hue)), 0.4); }
+:root[data-theme="light"] .area-view .area-title h1 { color: rgb(var(--hue-ink, var(--hue))); }
+:root[data-theme="light"] .area-view .area-badge { filter: none; color: rgb(var(--hue-ink, var(--hue))); background: rgba(var(--hue), 0.2); border-color: rgba(var(--hue-ink, var(--hue)), 0.4); }
+:root[data-theme="light"] .dash-tag.k-money { color: #c2410c; }
