@@ -552,7 +552,7 @@ export function applyProposal(db: DB, p: MoneyProposal, today: string): MoneyRep
         for (const it of p.items) if (it.amount !== null) ids.push({ id: addDueTemplate(db, { direction: "out", title: it.title, category: "subscriptions", essential: false, amount: it.amount, dayOfMonth: p.day, confirmed: true, origin: "chat" }), amount: it.amount });
         ensureOccurrences(db, today);
         for (const { id } of ids) settleFirstMonth(db, id, p.paidOn ?? null, today);
-        done = `Added ${p.items.map((i) => i.title).join(" and ")} to your monthly bills${p.day ? `, on the ${ord(p.day)}` : ""}. They count in your money every month from now on.`;
+        done = `Added ${p.items.map((i) => i.title).join(" and ")} to your monthly bills${p.day ? `, on the ${ord(p.day)}` : ""}. ${p.items.length > 1 ? "They count" : "It counts"} in your money every month from now on.`;
         break;
       }
       case "due":
