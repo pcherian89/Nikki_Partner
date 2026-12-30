@@ -67,6 +67,14 @@ export function syncBillTasks(db: DB, today: string, tz: string): number {
  * you untick after it paid the bill puts the bill back to unpaid (27 Dec: before, Nikki ticked it again and you could
  * never reopen it).
  */
+/** A payment you took back (Undo) left its bill due again: its "Pay …" task, ticked by that payment, opens again too. */
+export function reopenBillTask(db: DB, billId: string): void {
+  const taskId = readMap(db)[billId];
+  const bill = db.prepare("SELECT status FROM fin_due WHERE id = ?").get(billId) as { status: string } | undefined;
+  const task = taskId ? getTask(db, taskId) : null;
+  if (bill?.status === "open" && task?.status === "done" && !readPaidByTask(db)[billId]) updateTask(db, taskId, { status: "open" });
+}
+
 export function settleBillTasks(db: DB, today: string): void {
   const map = readMap(db);
   const byTask = readPaidByTask(db);
