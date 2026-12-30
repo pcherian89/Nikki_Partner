@@ -174,7 +174,7 @@ export function weekReview(db: DB, today: string, goals: GoalStatusView[]): Week
  * we can take an extra step to achieve it earlier or save more"). Everyday spending so far this month against the
  * plan's allowance for the same number of days; when under, the saving and where it would help most.
  */
-function vsPlan(db: DB, today: string, entries: { kind: string; date: string; amount: number }[]): string[] {
+function vsPlan(db: DB, today: string, entries: { kind: string; date: string; amount: number; category: string; dueId?: string | null }[]): string[] {
   const monthly = getLivingMonthly(db);
   if (!monthly) return [];
   const month = today.slice(0, 7);
@@ -182,7 +182,7 @@ function vsPlan(db: DB, today: string, entries: { kind: string; date: string; am
   const [y, m] = month.split("-").map(Number);
   const days = new Date(Date.UTC(y, m, 0)).getUTCDate();
   const allowed = Math.round((monthly * dayNo) / days);
-  const spent = entries.filter((e) => e.kind === "expense" && e.date.startsWith(month) && e.date <= today).reduce((a, e) => a + e.amount, 0);
+  const spent = entries.filter((e) => e.kind === "expense" && e.category !== "subscriptions" && !e.dueId && e.date.startsWith(month) && e.date <= today).reduce((a, e) => a + e.amount, 0);
   const r = (p: number) => `₹${Math.round(p / 100).toLocaleString("en-IN")}`;
   if (spent > allowed) return [`Everyday spending this month: ${r(spent)}, which is ${r(spent - allowed)} more than your plan allows by today (${r(allowed)}). Holding back the rest of the month keeps the plan on track.`];
   const under = allowed - spent;

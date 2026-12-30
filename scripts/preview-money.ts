@@ -150,4 +150,11 @@ if (!process.env.PREVIEW_EMPTY && !process.env.PREVIEW_NOPLAN && !process.env.PR
   addMessage(db, { role: "assistant", text: a!.text, meta: { kind: "chat", ...a!.meta } });
 }
 
+if (process.env.PREVIEW_AUTOPAY) {
+  // Invented autopay email, to show Nikki's offer in chat.
+  const { offerAutopays, parseAutopay } = await import("../server/money/autopay.js");
+  const d = new Date(Date.now() - 2 * 864e5).toISOString();
+  await offerAutopays(db, today, "Asia/Kolkata", async () => [parseAutopay("Auto Pay of INR 499.00 for EXAMPLEMUSIC* PREMIUM SUB processed", "", d)!]);
+}
+
 app.listen(5199, () => console.log("Preview on http://localhost:5199"));

@@ -1,10 +1,11 @@
 import { config } from "../config.js";
-import type { DB } from "../db.js";
+import { clockIso, setSetting, type DB } from "../db.js";
+import { autopayProposal, autopayQuestion, findAutopays } from "./autopay.js";
 import { getProvider } from "../provider/index.js";
 import { getBudget, spend } from "../system/budget.js";
 import { addDays } from "../time.js";
 import type { MoneyState } from "../../shared/types.js";
-import { syncBillTasks } from "./bills.js";
+import { reopenBillTask, syncBillTasks } from "./bills.js";
 import { notifyTz } from "../system/notifications.js";
 import { allAmounts, rupees } from "./amount.js";
 import { balanceGaps, type AccountKind, type EntryKind } from "./calc.js";
@@ -23,6 +24,7 @@ import {
   listOccurrences,
   listSnapshots,
   listTemplates,
+  markBillPaid,
   setLivingOverride,
   setMoratorium,
   setCardBill,
@@ -46,7 +48,7 @@ export type MoneyProposal =
   | { type: "entry"; kind: EntryKind; category: string; amount: number; date: string; account: string | null; toAccount: string | null; inSnapshot: boolean | null; note: string }
   | { type: "correct_snapshot"; snapshotId: string; from: number; to: number }
   /** A bill that repeats every month (subscriptions, auto-debits). amount null = given in dollars: ask the rupee amount. */
-  | { type: "monthly_due"; items: { title: string; amount: number | null }[]; day: number | null; dollars: number | null }
+  | { type: "monthly_due"; items: { title: string; amount: number | null }[]; day: number | null; dollars: number | null; paidOn?: string | null }
   | { type: "relief"; status: "approved" | "pending" | "denied"; until: string | null; written: boolean }
   | { type: "template_day"; templateId: string; title: string; day: number }
   | { type: "living_override"; amount: number; until: string }
@@ -79,7 +81,7 @@ const CATEGORIES: [string, RegExp][] = [
   ["groceries", /\b(?:grocer(?:y|ies)|supermarket|vegetables|bigbasket|blinkit|zepto|dmart)\b/i],
   ["rent", /\brent\b/i],
   ["food", /\b(?:food|lunch|dinner|breakfast|restaurant|swiggy|zomato|coffee|snacks?|beers?|drinks?|bar|pub)\b/i],
-  ["subscriptions", /\b(?:subscriptions?|netflix|spotify|netlify|hosting|domain|prime|hotstar|youtube premium|icloud|software)\b/i],
+  ["subscriptions", /\b(?:subscriptions?|netflix|spotify|netlify|hosting|domain|prime|hotstar|youtube premium|icloud|software|claude|anthropic|chat ?gpt|openai|google one)\b/i],
   ["fuel", /\b(?:fuel|petrol|diesel)\b/i],
   ["transport", /\b(?:uber|ola|taxi|cab|auto|metro|bus|train|flight|ticket)\b/i],
   ["utilities", /\b(?:electricity|water bill|gas bill|internet|wifi|broadband|phone bill|mobile bill|recharge)\b/i],
@@ -165,6 +167,7 @@ const TASK_LIKE = /^\s*(?:please\s+|can you\s+|could you\s+)?(?:follow[ -]?up|re
 export function isMoneyMessage(text: string): boolean {
   if (text.length > 400 || NOT_MONEY.test(text)) return false;
   if (AFFORD.test(text) || STATUS.test(text)) return true;
+  if (fromAutopayEmail(text)) return true;
   if (TASK_LIKE.test(text)) return false;
   if (CARD_DEBT.test(text) && BANKS.some(([re]) => re.test(text)) && allAmounts(text).length) return true;
   if (MONTHLY.test(text) && (DOLLARS.test(text) || allAmounts(text).length) && !/\b(?:remind|task|meeting|call)\b/i.test(text)) return true;
@@ -253,10 +256,12 @@ const DOLLARS = /\$\s?(\d+(?:\.\d+)?)|\b(\d+(?:\.\d+)?)\s?(?:dollars?|usd)\b/i;
 const ord = (d: number) => `${d}${d % 10 === 1 && d !== 11 ? "st" : d % 10 === 2 && d !== 12 ? "nd" : d % 10 === 3 && d !== 13 ? "rd" : "th"}`;
 const SPENT_NOW = /\b(?:spent|paid|bought)\b/i;
 const SERVICES: [RegExp, string][] = [
-  [/\bclaude\b/i, "Claude"], [/\bchat ?gpt\b|\bopenai\b/i, "ChatGPT"], [/\bnetflix\b/i, "Netflix"], [/\bspotify\b/i, "Spotify"],
+  [/\bclaude\b|\banthropic\b/i, "Claude"], [/\bchat ?gpt\b|\bopenai\b/i, "ChatGPT"], [/\bnetflix\b/i, "Netflix"], [/\bspotify\b/i, "Spotify"],
   [/\b(?:amazon )?prime\b/i, "Amazon Prime"], [/\bhotstar\b/i, "Hotstar"], [/\byoutube\b/i, "YouTube Premium"], [/\bicloud\b/i, "iCloud"],
   [/\bnetlify\b/i, "Netlify"], [/\bgoogle one\b/i, "Google One"], [/\bgym\b/i, "Gym"], [/\b(?:internet|broadband|wifi)\b/i, "Internet"], [/\b(?:phone (?:bill|plan)|mobile (?:bill|plan)|recharge)\b/i, "Phone"],
 ];
+/** A known service named in the text ("EXAMPLEMUSIC* PREMIUM" style names too), or null. */
+export const serviceName = (text: string) => SERVICES.find(([re]) => re.test(text))?.[1] ?? null;
 
 /**
  * "Claude and ChatGPT, $20 each, auto-debited every month" or "Netflix ₹649 every month on the 5th" (27 Dec): bills
@@ -454,6 +459,35 @@ export function answerAccount(db: DB, p: MoneyProposal, said: string, today: str
   return applyProposal(db, { ...p, scope: "account", account: cap(name), accountKind: kindForName(name) }, today);
 }
 
+/**
+ * A spend that is one of your monthly bills ("spent 499 on <service>" around its day): it pays that month's bill,
+ * so the bill isn't counted again and the spend isn't taken from your everyday budget (30 Dec).
+ */
+function monthlyBillFor(db: DB, p: { amount: number; date: string; note: string; category: string }) {
+  const said = `${p.note} ${p.category}`.toLowerCase();
+  const near = (d: { dueDate: string | null; month: string | null }) => (d.dueDate ? Math.abs(Date.parse(d.dueDate) - Date.parse(p.date)) <= 10 * 864e5 : d.month === p.date.slice(0, 7));
+  return listOccurrences(db).find((d) => {
+    if (d.status !== "open" || d.direction !== "out" || d.amount === null || d.condition || !near(d)) return false;
+    const named = d.title.toLowerCase().split(/\s+/).some((w) => w.length >= 3 && said.includes(w));
+    return named && Math.abs(d.amount - d.paid - p.amount) <= d.amount * 0.15;
+  });
+}
+
+/**
+ * A monthly bill you add after this month's payment already happened: this month's isn't left "due". A spend you told
+ * Nikki about pays it (nothing counted twice); otherwise the payment you saw (an autopay email) marks it paid.
+ */
+function settleFirstMonth(db: DB, templateId: string, paidOn: string | null, today: string) {
+  const occ = listOccurrences(db).find((d) => d.templateId === templateId && d.month === today.slice(0, 7) && d.status === "open");
+  if (!occ || occ.amount === null || !occ.dueDate || occ.dueDate > today) return;
+  const word = occ.title.toLowerCase().split(/\s+/)[0];
+  const spend = listEntries(db).find((e) => e.kind === "expense" && !e.dueId && e.date.slice(0, 7) === occ.month && Math.abs(e.amount - occ.amount!) <= occ.amount! * 0.15 && `${e.note} ${e.category}`.toLowerCase().includes(word));
+  if (spend) {
+    db.prepare("UPDATE fin_entries SET due_id = ?, category = 'subscriptions' WHERE id = ?").run(occ.id, spend.id);
+    db.prepare("UPDATE fin_due SET paid_paise = COALESCE(amount_paise, paid_paise), status = 'paid', updated_at = ? WHERE id = ?").run(clockIso(), occ.id);
+  } else if (paidOn && paidOn.slice(0, 7) === occ.month) markBillPaid(db, occ.id, today);
+}
+
 export function applyProposal(db: DB, p: MoneyProposal, today: string): MoneyReply {
   let done = "";
   let entryId: string | null = null;
@@ -472,8 +506,10 @@ export function applyProposal(db: DB, p: MoneyProposal, today: string): MoneyRep
         const acc = p.account ? ensureAccount(db, p.account, kindForName(p.account)) : null;
         const to = p.toAccount ? ensureAccount(db, p.toAccount, p.kind === "debt_payment" ? (/\bloan|emi\b/i.test(p.toAccount) ? "loan" : "card") : kindForName(p.toAccount)) : null;
         // A card or loan payment is set against that month's bill for it, if there is one.
-        const due = p.kind === "debt_payment" ? listOccurrences(db).find((d) => d.status === "open" && d.direction === "out" && (d.category === (p.category === "loan" ? "loan" : "card_minimum")) && (d.month === p.date.slice(0, 7) || (!d.dueDate && d.month === p.date.slice(0, 7)))) : undefined;
-        entryId = addEntry(db, { date: p.date, kind: p.kind, category: p.category, amount: p.amount, accountId: acc?.id ?? null, toAccountId: to?.id ?? null, inSnapshot: !!p.inSnapshot, note: p.note, dueId: due?.id ?? null });
+        const due = p.kind === "debt_payment" ? listOccurrences(db).find((d) => d.status === "open" && d.direction === "out" && (d.category === (p.category === "loan" ? "loan" : "card_minimum")) && (d.month === p.date.slice(0, 7) || (!d.dueDate && d.month === p.date.slice(0, 7)))) : p.kind === "expense" ? monthlyBillFor(db, p) : undefined;
+        entryId = addEntry(db, { date: p.date, kind: p.kind, category: p.kind === "expense" && due ? "subscriptions" : p.category, amount: p.amount, accountId: acc?.id ?? null, toAccountId: to?.id ?? null, inSnapshot: !!p.inSnapshot, note: p.note, dueId: due?.id ?? null });
+        // A monthly bill paid a little under or over its usual amount is still paid for the month.
+        if (p.kind === "expense" && due) db.prepare("UPDATE fin_due SET status = 'paid', updated_at = ? WHERE id = ?").run(clockIso(), due.id);
         done = p.inSnapshot ? `Recorded once. It was already in your balance, so your cash doesn't change.` : `Recorded.`;
         break;
       }
@@ -511,11 +547,14 @@ export function applyProposal(db: DB, p: MoneyProposal, today: string): MoneyRep
         done = `Saved. You owe ${rupees(owed)} on your cards in all (debt, not counted as cash).${top ? ` ${top.name} charges the most interest (${top.apr}%), so any extra payment goes there first.` : ""}${verified ? " I've ticked the card register step in your plan." : ""}${gaps.length ? ` Still missing for ${gaps.join(", ")}: the balance, APR, minimum or due day. Tell me when you have them.` : ""}`;
         break;
       }
-      case "monthly_due":
-        for (const it of p.items) if (it.amount !== null) addDueTemplate(db, { direction: "out", title: it.title, category: "subscriptions", essential: false, amount: it.amount, dayOfMonth: p.day, confirmed: true, origin: "chat" });
+      case "monthly_due": {
+        const ids: { id: string; amount: number }[] = [];
+        for (const it of p.items) if (it.amount !== null) ids.push({ id: addDueTemplate(db, { direction: "out", title: it.title, category: "subscriptions", essential: false, amount: it.amount, dayOfMonth: p.day, confirmed: true, origin: "chat" }), amount: it.amount });
         ensureOccurrences(db, today);
-        done = `Added ${p.items.map((i) => i.title).join(" and ")} to your monthly bills${p.day ? `, on the ${ord(p.day)}` : ""}. They count in your money every month from now on.`;
+        for (const { id } of ids) settleFirstMonth(db, id, p.paidOn ?? null, today);
+        done = `Added ${p.items.map((i) => i.title).join(" and ")} to your monthly bills${p.day ? `, on the ${ord(p.day)}` : ""}. ${p.items.length > 1 ? "They count" : "It counts"} in your money every month from now on.`;
         break;
+      }
       case "due":
         addOneOffDue(db, { direction: "out", title: p.title, category: p.category, essential: true, amount: p.amount, dueDate: p.date, confirmed: true });
         done = `Added ${p.title} (${rupees(p.amount)}, due ${nice(p.date, today)}) to your bills.`;
@@ -669,7 +708,22 @@ export async function aiParse(db: DB, text: string, today: string): Promise<Retu
 }
 
 /** The whole money step for one message. null = not a money message after all (the planner answers it). */
+/** "Add the autopay email as a monthly bill" / "add it every month on the date in the email": no amount typed. */
+const AUTOPAY_REF = /\b(?:e-?mails?|mail|auto ?pay|auto[ -]?debit(?:ed)?|mandate|standing instruction)\b/i;
+function fromAutopayEmail(text: string) {
+  return MONTHLY.test(text) && AUTOPAY_REF.test(text) && !allAmounts(text).length && !DOLLARS.test(text) && !/\b(?:remind|meeting|call|reply|draft)\b/i.test(text);
+}
+
 export async function moneyAnswer(db: DB, text: string, today: string): Promise<MoneyReply | null> {
+  // The bill is in an email Nikki can read: she takes what, how much and which day from it (30 Dec).
+  if (fromAutopayEmail(text)) {
+    const found = await findAutopays(db, notifyTz(db)).catch(() => []);
+    const named = serviceName(text);
+    const a = found.find((x) => named && x.title === named) ?? found.find((x) => text.toLowerCase().includes(x.title.toLowerCase().split(" ")[0])) ?? found[0];
+    if (!a) return { text: "I couldn't find an autopay email from the last 40 days. Tell me the name, amount and day, for example: “Example Music ₹499 every month on the 5th”, and I'll add it to your monthly bills.", meta: { money: true } };
+    setSetting(db, `autopay_asked:${a.key}`, today);
+    return { text: autopayQuestion(a, today), meta: { money: true, moneyProposal: autopayProposal(a), quickReplies: ["Yes, add it", "No"] } };
+  }
   const many = spendParts(text);
   if (many && many.length > 1) return recordSpends(db, many, text, today);
   let r = parseMoney(db, many ? many[0] : text, today);
@@ -722,7 +776,9 @@ export function answerUndo(db: DB, entryId: string, said: string, today: string)
   let removed = 0;
   for (const id of ids) {
     try {
+      const due = (db.prepare("SELECT due_id FROM fin_entries WHERE id = ?").get(id) as { due_id: string | null } | undefined)?.due_id;
       undoEntry(db, id);
+      if (due) reopenBillTask(db, due);
       removed++;
     } catch {
       /* already removed */

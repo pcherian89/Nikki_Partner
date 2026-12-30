@@ -14,6 +14,8 @@ import { recordStatuses } from "./health.js";
 import { moneyTidyV2, moneyTidyV3 } from "./rules.js";
 import { moneyState } from "./summary.js";
 import { landState } from "../land.js";
+import { offerAutopays } from "./autopay.js";
+import { serviceName } from "./chat.js";
 
 /**
  * Nikki's morning money check (7:30 AM your time, and on the first look at the app each day if the server was asleep):
@@ -78,8 +80,30 @@ export function registerMoneyDaily(db: DB) {
       morningNote(db, today, moneyState(db, today));
     }
   }
-  registerJobHandler("money.daily", async (d) => void (await moneyDaily(d, localNow(notifyTz(d)).date)));
+  subscriptionsRetagOnce(db);
+  const autopays = (d: DB) => offerAutopays(d, localNow(notifyTz(d)).date, notifyTz(d)).catch((e) => console.warn(`[autopay] ${(e as Error).message.slice(0, 120)}`));
+  registerJobHandler("money.daily", async (d) => {
+    await moneyDaily(d, localNow(notifyTz(d)).date);
+    await autopays(d);
+  });
+  // Right after a restart too (once a day at most), so a new autopay email doesn't wait for tomorrow morning.
+  setTimeout(() => void autopays(db), 30_000).unref();
   upsertJob(db, { id: "money.daily", kind: "money.daily", name: "Morning money check", schedule: { type: "daily", time: "07:30", tz: notifyTz(db) }, system: true, catchUp: "once", maxAttempts: 2 });
+}
+
+/**
+ * Once (30 Dec): spends you told Nikki about for a named subscription ("spent … on <service>") were filed under the
+ * service's name and taken from your everyday budget. They're subscriptions: a bill, not everyday spending.
+ */
+export function subscriptionsRetagOnce(db: DB) {
+  if (getSetting(db, "subs_retag_v1")) return;
+  setSetting(db, "subs_retag_v1", "1");
+  const rows = db.prepare("SELECT id, category, note FROM fin_entries WHERE kind = 'expense' AND status = 'active' AND category != 'subscriptions'").all() as { id: string; category: string; note: string }[];
+  const set = db.prepare("UPDATE fin_entries SET category = 'subscriptions' WHERE id = ?");
+  for (const r of rows) {
+    const name = serviceName(`${r.category} ${r.note}`);
+    if (name && !["Gym", "Internet", "Phone"].includes(name)) set.run(r.id);
+  }
 }
 
 /**

@@ -31,7 +31,8 @@ function compute(db: DB, today: string) {
   const since = cash.asOfDate && cash.asOfDate <= today ? cash.asOfDate : today;
   // Spent since the balance: on the balance's own day, only what was told after it (the rest is already in it).
   const spent = entries
-    .filter((e) => e.kind === "expense" && e.date <= today && (cash.asOfDate && cash.asOf && since === cash.asOfDate ? isAfter(e, { asOfDate: since, asOf: cash.asOf }) : e.date >= since))
+    // Monthly bills you paid (subscriptions, autopays) are bills, not everyday spending: they never lower your limit.
+    .filter((e) => e.kind === "expense" && e.category !== "subscriptions" && !e.dueId && e.date <= today && (cash.asOfDate && cash.asOf && since === cash.asOfDate ? isAfter(e, { asOfDate: since, asOf: cash.asOf }) : e.date >= since))
     .reduce((a, e) => a + e.amount, 0);
   const safe = safeToSpend({ cash, dues, earmarks: listEarmarks(db), today, livingMonthly: getLivingMonthly(db), livingOverride: getLivingOverride(db), moratorium, spentSince: { since, amount: spent } });
   return { accounts, snaps, entries, cash, moratorium, dues, safe };
